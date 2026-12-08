@@ -90,12 +90,13 @@ func (r Repository) Create(ctx context.Context, p *domain.Plan) error {
 	return err
 }
 
-// Update 更新 Plan（organization_id 取自实体；0 行受影响 → NotFound）。
+// Update 以 expected revision=p.Revision-1 更新 Plan，并区分 404/412 零行结果。
 func (r Repository) Update(ctx context.Context, p *domain.Plan) error {
 	providers, _ := json.Marshal(p.PaymentProviders)
+	expectedRevision := p.Revision - 1
 	res, err := r.db.ExecContext(ctx, queryUpdatePlan,
 		p.DisplayName, p.Description, p.Price, p.Currency, p.Period, p.Product, providers,
-		p.State, p.IsExclusive, p.Role, p.UpdatedAt, p.Revision, p.ID, p.OrganizationID,
+		p.State, p.IsExclusive, p.Role, p.UpdatedAt, p.Revision, p.ID, p.OrganizationID, expectedRevision,
 	)
 	if err != nil {
 		return err
@@ -105,8 +106,10 @@ func (r Repository) Update(ctx context.Context, p *domain.Plan) error {
 		return err
 	}
 	if n == 0 {
-		// 实体已在 app 层按租户读取：0 行只可能是同一租户内的行已消失。
-		return apperrors.NewNotFound("plan not found")
+		return mysqlshared.ClassifyRevisionZeroRows(
+			ctx, r.db, querySelectRevision, "plan", "plan not found",
+			expectedRevision, p.ID, p.OrganizationID,
+		)
 	}
 	return nil
 }

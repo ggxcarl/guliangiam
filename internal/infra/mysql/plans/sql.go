@@ -28,8 +28,11 @@ const queryCountPlans = `SELECT COUNT(*) FROM ` + btPlans + ` WHERE (CASE WHEN ?
 
 const queryInsertPlan = `INSERT INTO ` + btPlans + ` (id, organization_id, name, display_name, description, price, currency, period, product, payment_providers, state, is_exclusive, role, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-// queryUpdatePlan 占位符：SET 12 + id + organization_id = 14；organization_id 取自实体。
-const queryUpdatePlan = `UPDATE ` + btPlans + ` SET display_name=?, description=?, price=?, currency=?, period=?, product=?, payment_providers=?, state=?, is_exclusive=?, role=?, updated_at=?, revision=? WHERE id=? AND organization_id=?`
+// queryUpdatePlan 占位符：SET 12 + id + organization_id + expected revision = 15。
+const queryUpdatePlan = `UPDATE ` + btPlans + ` SET display_name=?, description=?, price=?, currency=?, period=?, product=?, payment_providers=?, state=?, is_exclusive=?, role=?, updated_at=?, revision=? WHERE id=? AND organization_id=? AND revision=?`
+
+// querySelectRevision 在零行后探测同租户当前版本：id(1)、organization_id(2)。
+const querySelectRevision = `SELECT revision FROM ` + btPlans + ` WHERE id = ? AND organization_id = ?`
 
 // queryDeletePlan 占位符：id(1)、organization_id(2)
 const queryDeletePlan = `DELETE FROM ` + btPlans + ` WHERE id = ? AND organization_id = ?`

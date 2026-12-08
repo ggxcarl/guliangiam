@@ -40,7 +40,7 @@ func TestRepository_GetByIDForOrganization_BindsOrganizationPredicate(t *testing
 	assert.Equal(t, []any{"server-1", "org-1"}, capturedArgs)
 }
 
-func TestRepository_Update_OrganizationPredicateAndZeroRows(t *testing.T) {
+func TestRepository_Update_OrganizationPredicateAndMissingRow(t *testing.T) {
 	var capturedSQL string
 	var capturedArgs []any
 	mockDB := &shared.MockDBTX{
@@ -49,16 +49,22 @@ func TestRepository_Update_OrganizationPredicateAndZeroRows(t *testing.T) {
 			capturedArgs = args
 			return pgconn.NewCommandTag("UPDATE 0"), nil
 		},
+		QueryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
+			assert.Equal(t, querySelectRevision, sql)
+			assert.Equal(t, []any{"server-1", "org-1"}, args)
+			return shared.NewMockRow(nil, pgx.ErrNoRows)
+		},
 	}
 	repo := NewRepository(mockDB)
 
-	err := repo.Update(context.Background(), &domain.McpServer{ID: "server-1", OrganizationID: "org-1"})
+	err := repo.Update(context.Background(), &domain.McpServer{ID: "server-1", OrganizationID: "org-1", Revision: 2})
 
 	requireNotFound(t, err)
 	assert.Contains(t, capturedSQL, "organization_id")
-	require.Len(t, capturedArgs, 10)
+	require.Len(t, capturedArgs, 11)
 	assert.Equal(t, "server-1", capturedArgs[8])
 	assert.Equal(t, "org-1", capturedArgs[9])
+	assert.Equal(t, int64(1), capturedArgs[10])
 }
 
 func TestRepository_Delete_OrganizationPredicateAndZeroRows(t *testing.T) {

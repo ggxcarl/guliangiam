@@ -89,12 +89,13 @@ func (r Repository) Create(ctx context.Context, ra *domain.RadiusAccounting) err
 	return err
 }
 
-// Update 更新 RadiusAccounting 的计费字段（organization_id 谓词防止跨租户写入）。
+// Update 以 expected revision=p.Revision-1 更新计费字段，并区分 404/412 零行结果。
 func (r Repository) Update(ctx context.Context, ra *domain.RadiusAccounting) error {
+	expectedRevision := ra.Revision - 1
 	res, err := r.db.ExecContext(ctx, queryUpdateRA,
 		ra.AcctSessionTime, ra.AcctInputTotal, ra.AcctOutputTotal, ra.AcctInputPackets,
 		ra.AcctOutputPackets, ra.AcctTerminateCause, ra.AcctStopTime, ra.LastUpdate,
-		ra.UpdatedAt, ra.Revision, ra.ID, ra.OrganizationID,
+		ra.UpdatedAt, ra.Revision, ra.ID, ra.OrganizationID, expectedRevision,
 	)
 	if err != nil {
 		return err
@@ -104,7 +105,10 @@ func (r Repository) Update(ctx context.Context, ra *domain.RadiusAccounting) err
 		return err
 	}
 	if affected == 0 {
-		return apperrors.NewNotFound("radius accounting not found")
+		return mysqlshared.ClassifyRevisionZeroRows(
+			ctx, r.db, querySelectRevision, "radius accounting", "radius accounting not found",
+			expectedRevision, ra.ID, ra.OrganizationID,
+		)
 	}
 	return nil
 }

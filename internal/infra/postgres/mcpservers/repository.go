@@ -78,12 +78,13 @@ func (r Repository) Update(ctx context.Context, s *domain.McpServer) error {
 	if err != nil {
 		return err
 	}
-	tag, err := r.db.Exec(ctx, QueryUpdate, s.DisplayName, s.URL, token, s.Application, tools, s.IsEnabled, s.UpdatedAt, s.Revision, s.ID, s.OrganizationID)
+	expectedRevision := s.Revision - 1
+	tag, err := r.db.Exec(ctx, QueryUpdate, s.DisplayName, s.URL, token, s.Application, tools, s.IsEnabled, s.UpdatedAt, s.Revision, s.ID, s.OrganizationID, expectedRevision)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return apperrors.NewNotFound("mcp server not found")
+		return shared.ClassifyRevisionZeroRows(ctx, r.db, querySelectRevision, "mcp server", "mcp server not found", expectedRevision, s.ID, s.OrganizationID)
 	}
 	return nil
 }

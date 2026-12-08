@@ -49,7 +49,7 @@ func TestRepository_GetByIDForOrganization_ForeignOrMissingIsNotFound(t *testing
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
-func TestRepository_Update_ZeroRowsIsNotFound(t *testing.T) {
+func TestRepository_Update_MissingRowIsNotFound(t *testing.T) {
 	db, mock := newMockDB(t)
 	defer db.Close()
 
@@ -57,9 +57,12 @@ func TestRepository_Update_ZeroRowsIsNotFound(t *testing.T) {
 		WithArgs(
 			"Updated", "https://new-mcp.example.com",
 			sealedMcpTokenArg{plaintext: "new-tok", serverID: testMcpID}, "new-app",
-			"[]", false, fixedNow5, int64(2), testMcpID, testOrgID5,
+			"[]", false, fixedNow5, int64(2), testMcpID, testOrgID5, int64(1),
 		).
 		WillReturnResult(sqlmock.NewResult(1, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectRevision)).
+		WithArgs(testMcpID, testOrgID5).
+		WillReturnRows(sqlmock.NewRows([]string{"revision"}))
 
 	r := NewRepository(db)
 	err := r.Update(context.Background(), &domain.McpServer{

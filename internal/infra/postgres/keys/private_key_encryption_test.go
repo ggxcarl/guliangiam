@@ -99,9 +99,9 @@ func TestRepository_Update_SealsPrivateKey(t *testing.T) {
 		},
 	}
 
-	k := &domain.Key{ID: "key-1", OrganizationID: "org-1", PrivateKey: testPrivateKeyMaterial}
+	k := &domain.Key{ID: "key-1", OrganizationID: "org-1", PrivateKey: testPrivateKeyMaterial, Revision: 2}
 	require.NoError(t, NewRepository(db).Update(context.Background(), k))
-	require.Len(t, captured, 10)
+	require.Len(t, captured, 11)
 
 	stored, ok := captured[2].(*string)
 	require.True(t, ok, "非空私钥必须写入密文，实际类型 %T", captured[2])

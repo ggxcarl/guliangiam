@@ -92,11 +92,12 @@ func (r Repository) Create(ctx context.Context, f *domain.Form) error {
 	return err
 }
 
-// Update 更新 Form。PG 版没有 RETURNING，MySQL 直接 ExecContext。
+// Update 按实体的新 revision 写入，并以其前一个 revision 作为乐观锁守卫。
 func (r Repository) Update(ctx context.Context, f *domain.Form) error {
+	expectedRevision := f.Revision - 1
 	res, err := r.db.ExecContext(ctx, queryUpdateForm,
 		f.DisplayName, f.Description, f.Type, f.Properties, f.IsEnabled,
-		f.UpdatedAt, f.Revision, f.ID, f.OrganizationID,
+		f.UpdatedAt, f.Revision, f.ID, f.OrganizationID, expectedRevision,
 	)
 	if err != nil {
 		return err
@@ -106,8 +107,10 @@ func (r Repository) Update(ctx context.Context, f *domain.Form) error {
 		return err
 	}
 	if n == 0 {
-		// 实体已在 app 层按租户读取：0 affected 表示行已被并发删除。
-		return apperrors.NewNotFound("form not found")
+		return mysqlshared.ClassifyRevisionZeroRows(
+			ctx, r.db, querySelectRevision, "form", "form not found",
+			expectedRevision, f.ID, f.OrganizationID,
+		)
 	}
 	return nil
 }

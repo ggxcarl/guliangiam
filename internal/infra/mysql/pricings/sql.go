@@ -26,8 +26,11 @@ const queryCountPricings = `SELECT COUNT(*) FROM ` + btPricings + ` WHERE (CASE 
 
 const queryInsertPricing = `INSERT INTO ` + btPricings + ` (id, organization_id, name, display_name, description, plans, is_enabled, trial_duration, application, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-// queryUpdatePricing 占位符：SET 8 + id + organization_id = 10；organization_id 取自实体。
-const queryUpdatePricing = `UPDATE ` + btPricings + ` SET display_name=?, description=?, plans=?, is_enabled=?, trial_duration=?, application=?, updated_at=?, revision=? WHERE id=? AND organization_id=?`
+// queryUpdatePricing 占位符：SET 8 + id + organization_id + expected revision = 11。
+const queryUpdatePricing = `UPDATE ` + btPricings + ` SET display_name=?, description=?, plans=?, is_enabled=?, trial_duration=?, application=?, updated_at=?, revision=? WHERE id=? AND organization_id=? AND revision=?`
+
+// querySelectRevision 在零行后探测同租户当前版本：id(1)、organization_id(2)。
+const querySelectRevision = `SELECT revision FROM ` + btPricings + ` WHERE id = ? AND organization_id = ?`
 
 // queryDeletePricing 占位符：id(1)、organization_id(2)
 const queryDeletePricing = `DELETE FROM ` + btPricings + ` WHERE id = ? AND organization_id = ?`

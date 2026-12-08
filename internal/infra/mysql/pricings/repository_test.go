@@ -13,6 +13,7 @@ import (
 	domain "github.com/guliangiam/guliangiam/internal/domain/pricings"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // ── 基础设施 ────────────────────────────────────────────────────
@@ -170,7 +171,7 @@ func TestRepository_Update(t *testing.T) {
 
 	mock.ExpectExec(regexp.QuoteMeta(queryUpdatePricing)).
 		WithArgs(
-			"Updated", "new-desc", []byte(`["plan3"]`), false, 7, "mobile", fixedNow5, int64(2), testPriID, testOrgID5,
+			"Updated", "new-desc", []byte(`["plan3"]`), false, 7, "mobile", fixedNow5, int64(2), testPriID, testOrgID5, int64(1),
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
@@ -209,15 +210,44 @@ func TestRepository_Delete(t *testing.T) {
 
 // ── 租户谓词 0 行受影响 ─────────────────────────────────────────
 
+func TestRepository_Update_ZeroRowsStaleRevisionIsPreconditionFailed(t *testing.T) {
+	db, mock := newPricingMockDB(t)
+	defer db.Close()
+
+	mock.ExpectExec(regexp.QuoteMeta(queryUpdatePricing)).
+		WithArgs(
+			"Updated", "new-desc", []byte(`["plan3"]`), false, 7, "mobile", fixedNow5, int64(2), testPriID, testOrgID5, int64(1),
+		).
+		WillReturnResult(sqlmock.NewResult(1, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectRevision)).
+		WithArgs(testPriID, testOrgID5).
+		WillReturnRows(sqlmock.NewRows([]string{"revision"}).AddRow(int64(7)))
+
+	err := NewRepository(db).Update(context.Background(), &domain.Pricing{
+		ID: testPriID, OrganizationID: testOrgID5, DisplayName: "Updated", Description: "new-desc",
+		Plans: []string{"plan3"}, IsEnabled: false, TrialDuration: 7, Application: "mobile",
+		UpdatedAt: fixedNow5, Revision: int64(2),
+	})
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, apperrors.CodePreconditionFailed, appErr.Code)
+	assert.Equal(t, 412, appErr.HTTPStatus())
+	assert.Equal(t, int64(7), appErr.Meta["revision"])
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestRepository_Update_ZeroRowsIsNotFound(t *testing.T) {
 	db, mock := newPricingMockDB(t)
 	defer db.Close()
 
 	mock.ExpectExec(regexp.QuoteMeta(queryUpdatePricing)).
 		WithArgs(
-			"Updated", "new-desc", []byte(`["plan3"]`), false, 7, "mobile", fixedNow5, int64(2), testPriID, testOrgID5,
+			"Updated", "new-desc", []byte(`["plan3"]`), false, 7, "mobile", fixedNow5, int64(2), testPriID, testOrgID5, int64(1),
 		).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectRevision)).
+		WithArgs(testPriID, testOrgID5).
+		WillReturnError(sql.ErrNoRows)
 
 	r := NewRepository(db)
 	err := r.Update(context.Background(), &domain.Pricing{
@@ -226,6 +256,24 @@ func TestRepository_Update_ZeroRowsIsNotFound(t *testing.T) {
 		UpdatedAt: fixedNow5, Revision: int64(2),
 	})
 	assertNotFoundCode(t, err)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_Update_ZeroRowsSameRevisionIsNoOpSuccess(t *testing.T) {
+	db, mock := newPricingMockDB(t)
+	defer db.Close()
+
+	mock.ExpectExec(regexp.QuoteMeta(queryUpdatePricing)).
+		WillReturnResult(sqlmock.NewResult(1, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectRevision)).
+		WithArgs(testPriID, testOrgID5).
+		WillReturnRows(sqlmock.NewRows([]string{"revision"}).AddRow(int64(1)))
+
+	err := NewRepository(db).Update(context.Background(), &domain.Pricing{
+		ID: testPriID, OrganizationID: testOrgID5, UpdatedAt: fixedNow5, Revision: 2,
+	})
+	require.NoError(t, err)
+	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestRepository_Delete_ZeroRowsIsNotFound(t *testing.T) {

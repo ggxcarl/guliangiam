@@ -102,12 +102,26 @@ func (r Repository) Create(ctx context.Context, e *domain.Entry) error {
 	return err
 }
 
-// Update 更新 Entry。PG 版没有 RETURNING，MySQL 直接 ExecContext。
+// Update 按实体的新 revision 写入，并以其前一个 revision 作为乐观锁守卫。
 func (r Repository) Update(ctx context.Context, e *domain.Entry) error {
-	_, err := r.db.ExecContext(ctx, queryUpdateEntry,
-		e.DisplayName, e.Message, e.UpdatedAt, e.Revision, e.ID, e.OrganizationID,
+	expectedRevision := e.Revision - 1
+	result, err := r.db.ExecContext(ctx, queryUpdateEntry,
+		e.DisplayName, e.Message, e.UpdatedAt, e.Revision, e.ID, e.OrganizationID, expectedRevision,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return mysqlshared.ClassifyRevisionZeroRows(
+			ctx, r.db, querySelectRevision, "entry", "entry not found",
+			expectedRevision, e.ID, e.OrganizationID,
+		)
+	}
+	return nil
 }
 
 // Delete 按 id + organization_id 删除 Entry；跨租户按不存在处理。

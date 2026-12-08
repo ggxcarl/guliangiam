@@ -29,8 +29,10 @@ const queryCountKeys = `SELECT COUNT(*) FROM ` + btKeys + ` WHERE (CASE WHEN ? =
 
 const queryInsertKey = `INSERT INTO ` + btKeys + ` (id, organization_id, name, display_name, key_type, public_key, private_key, algorithm, expires_at, is_enabled, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-// queryUpdateKey 占位符：SET 8 + id(9) + organization_id(10)
-const queryUpdateKey = `UPDATE ` + btKeys + ` SET display_name=?, public_key=?, private_key=?, algorithm=?, expires_at=?, is_enabled=?, updated_at=?, revision=? WHERE id=? AND organization_id=?`
+// queryUpdateKey 占位符：SET 8 + id(9) + organization_id(10) + expected revision(11)
+const queryUpdateKey = `UPDATE ` + btKeys + ` SET display_name=?, public_key=?, private_key=?, algorithm=?, expires_at=?, is_enabled=?, updated_at=?, revision=? WHERE id=? AND organization_id=? AND revision=?`
+
+const querySelectRevision = `SELECT revision FROM ` + btKeys + ` WHERE id=? AND organization_id=?`
 
 // queryDeleteKey 占位符：id(1)、organization_id(2)
 const queryDeleteKey = `DELETE FROM ` + btKeys + ` WHERE id = ? AND organization_id = ?`

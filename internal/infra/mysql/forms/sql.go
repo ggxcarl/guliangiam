@@ -28,6 +28,8 @@ const queryCountForms = `SELECT COUNT(*) FROM ` + btForms + ` WHERE (CASE WHEN ?
 
 const queryInsertForm = `INSERT INTO ` + btForms + ` (id, organization_id, name, display_name, description, type, properties, is_enabled, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-const queryUpdateForm = `UPDATE ` + btForms + ` SET display_name=?, description=?, type=?, properties=?, is_enabled=?, updated_at=?, revision=? WHERE id=? AND organization_id=?`
+const queryUpdateForm = `UPDATE ` + btForms + ` SET display_name=?, description=?, type=?, properties=?, is_enabled=?, updated_at=?, revision=? WHERE id=? AND organization_id=? AND revision=?`
+
+const querySelectRevision = `SELECT revision FROM ` + btForms + ` WHERE id=? AND organization_id=?`
 
 const queryDeleteForm = `DELETE FROM ` + btForms + ` WHERE id = ? AND organization_id = ?`

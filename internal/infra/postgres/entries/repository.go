@@ -68,8 +68,15 @@ func (r Repository) Create(ctx context.Context, e *domain.Entry) error {
 }
 
 func (r Repository) Update(ctx context.Context, e *domain.Entry) error {
-	_, err := r.db.Exec(ctx, QueryUpdate, e.DisplayName, e.Message, e.UpdatedAt, e.Revision, e.ID, e.OrganizationID)
-	return err
+	expectedRevision := e.Revision - 1
+	tag, err := r.db.Exec(ctx, QueryUpdate, e.DisplayName, e.Message, e.UpdatedAt, e.Revision, e.ID, e.OrganizationID, expectedRevision)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return shared.ClassifyRevisionZeroRows(ctx, r.db, querySelectRevision, "entry", "entry not found", expectedRevision, e.ID, e.OrganizationID)
+	}
+	return nil
 }
 
 func (r Repository) Delete(ctx context.Context, id, organizationID string) error {
