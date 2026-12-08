@@ -144,4 +144,6 @@ bash scripts/check-layers.sh
 
 ## 📄 License
 
-[Apache License 2.0](LICENSE). Copyright © 2026 The Beijing Gu Liang Technology Co., Ltd.
+ Copyright 2026 Beijing GuLiang Technology Co., Ltd. 
+ 
+ This product is licensed under the [Apache License 2.0](LICENSE). 

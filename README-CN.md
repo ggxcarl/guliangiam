@@ -144,4 +144,6 @@ bash scripts/check-layers.sh
 
 ## 📄 许可
 
-[Apache License 2.0](LICENSE)。Copyright © 2026 北京谷梁科技有限公司。
+Copyright 2026 北京谷梁科技有限公司
+
+本产品基于[Apache License 2.0](LICENSE)开源协议。
