@@ -31,6 +31,8 @@
 - `DB_DRIVER=mysql` 可正常启动完整服务（`internal/bootstrap/runtime_factory.go` 已移除无条件拒绝）；仓储/schema 一致性探针（`mysqlusers.Preflight`）不匹配时仍受控 fail-fast（`unavailable`，非 panic）——在镜像 SQL 与 DDL 漂移时拒绝带病提供服务是**设计内行为**。
 - 已修复的 nil-pool 路径（Outbox ChainWorker、WAF 规则仓储、PoolGuard、`/readyz`）仍然保留：它们保证任意方言下都不会因缺少 pgx 池而崩溃，且 PostgreSQL 行为不变。
 - MySQL 不因此获得 RLS、SECURITY DEFINER、分区等 PostgreSQL 独占能力；租户隔离在 MySQL 侧始终依赖仓储显式 `organization_id` 过滤。
+- 组合根必须按活动驱动选择对应仓储，禁止在 MySQL 分支保留依赖 nil pgxpool 的后台、授权或支付 handler。2026-12 复核发现 ReBAC namespace resolver 与支付仓储接线遗漏，已由 `OPEN-API-105` 跟踪修复后的真实 HTTP 验收；Outbox 领取/租约差异由 `OPEN-API-106` 跟踪。历史“可启动/指定仓储通过”的证据不外推为全路由、全 worker 等价。
+- 可执行 MySQL SQL 不得硬编码 `guliangiam.` schema 前缀，必须跟随 DSN 当前数据库；用于信封加密 AAD 的逻辑表名是密文上下文，不属于可随意删除的 SQL 前缀，二者不得混淆。
 - MySQL V1 是当前声明态重渲染，不是 V2+ 增量迁移链。修复只保证新建隔离库按最新生成基线初始化；既有 MySQL 数据库不会因重渲染自动获得列默认值或约束变化，升级必须在隔离库验证后单独执行受控迁移，不得把 V1 重渲染当作已应用数据库的升级脚本。
 
 ## 替代方案

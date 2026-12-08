@@ -1160,9 +1160,9 @@ items:
     surface: API
     severity: medium
     impact: "规范 §4.10 与 AC-DATA-001 要求纯 revision 前提不匹配统一返回 412 并携带当前 revision。历史上多个模块在 app 预检或仓储 CAS 零行分支返回 409 且缺少当前 revision；本批已统一其中具备真正 CAS 的路径，但仍有若干通用 CRUD 只写 revision、不在 WHERE 中守卫，应用层预检无法独立承担并发控制，客户端也无法依赖统一的冲突语义。"
-    gap: "剩余缺口已从‘错误码不统一’细化为两类：①通用 CRUD 仍只有 revision SET、WHERE 无版本守卫，应用层预检不能阻止两个并发请求同时通过；②webhook_events、payments/products 主表等内部或回调写入也需按是否允许并发覆盖逐路径确认。普通 entries/forms/keys/mcp_servers/plans/pricings/radiusaccountings/transactions 及 payments/products 主表在 PG 与 MySQL 的 Update SQL 均无 revision WHERE；其中 payments/products 还涉及回调与库存/订单状态语义，不能只追加守卫而不梳理调用方。真实 MySQL/GaussDB/KingbaseES 并发与前端逐实体刷新重试亦未全部验证。"
-    current_disposition: "2026-12-08 已完成同根因的一大批复核与修复：具备纯 revision WHERE 的 users、organizations、roles、orders、applications、providers、certs、gateway、invitations、webhooks、mfachallenges、platform_admins、aigateway、connectors、custom attributes、channel configs、recon batches 等统一为同租户可见行版本不符 412 + error.meta.revision、消失/跨租户 404；状态/额度/过期/单次消费混合谓词保留 409 或既有业务码。补齐 auth/LDAP/Syncer/SCIM/IDV 等 Revision-1 调用方恰好一次自增，MySQL 主 UoW 及 users/applications/organizations 自有写事务改 READ COMMITTED。真实 PG orders 两连接并发 5 轮、SCIM 用户/服务全路径、connectors 隔离库及全仓 Go/前端单 worker 测试通过。由于上述‘无 WHERE 守卫’清单仍存在，本项保持 open，不宣称全仓乐观锁已闭环。"
-    close_condition: "为剩余通用 CRUD 逐域确定 revision 前提与调用方自增/直接版本约定，在 PG/MySQL UPDATE 中补齐真正的 CAS 与零行 404/412 分类；payments/products/回调/事件写入需按业务并发语义完成调用链梳理，不能把无守卫 UPDATE 的 0 行简单改码。同步回归测试、OpenAPI/AC/设计文档与前端冲突处理，且目标包、registry strict、OpenAPI contract、真实 PG 并发用例及可执行的 MySQL 并发证据通过。若正式裁决某些内部写入保留最后写入获胜或混合条件 409，则必须在 §4.10、errors 注册表和对应 AC 中登记明确例外并说明为何不需要客户端版本前提。"
+    gap: "剩余范围是内部/回调写入的并发语义：payments、products 主表及 webhook_events 的普通 Update 仍只有 revision SET、WHERE 无版本谓词；payments/products 同时承载渠道回调、状态推进、库存等语义，需先区分管理写、回调幂等写、计量/内部任务，不能机械套用客户端 Revision-1。真实 MySQL/GaussDB/KingbaseES 并发与前端逐实体刷新重试亦未全部验证。"
+    current_disposition: "2026-12-09 提交 9ddde38 已为 entries/forms/keys/mcpservers/plans/pricings/radiusaccountings/transactions 的 PG/MySQL Update 补上 Revision-1 原子谓词、同租户 404/412 分类和 no-op 成功语义；8 域 24 个相关包合并测试、SQL args/columns 与全仓 Go 回归通过，plans 真实 PG stale→412/跨租户→404 通过。此前 2ba8764 已统一 users/organizations/roles/orders/applications/providers/certs/gateway/invitations/webhooks/mfachallenges/platform_admins/aigateway/connectors/custom attributes/channel configs/recon batches 等具备 CAS 的路径，并补齐调用方自增与 MySQL READ COMMITTED。OPEN-API-103 仅因上述内部写入与双方言并发验证保持 open，不再把已修复的 8 个管理 CRUD 列为无守卫。"
+    close_condition: "完成 payments/products/回调/事件写入的调用链分类：需要客户端版本的路径补真正 CAS 与 404/412；内部写入若保留最后写入获胜、状态/幂等/额度谓词或其他并发控制，必须在 §4.10、errors 注册表和 AC 中登记明确例外及理由。同步回归测试、OpenAPI/AC/设计文档与前端冲突处理，且 registry strict、OpenAPI contract、真实 PG 并发用例及可执行的 MySQL 并发证据通过；不得把无守卫 UPDATE 的 0 行简单改码后宣称完成。"
     code_reference: docs/GuliangIAM-开发规范.md §4.10 + docs/acceptance-criteria.md AC-DATA-001 + internal/app/orders/service.go + internal/app/users/update_user.go + internal/infra/postgres/shared/optimistic_lock.go + internal/infra/mysql
     closed: false
 
@@ -1176,6 +1176,28 @@ items:
     close_condition: "已满足：防枚举契约与 AC 同步；独立复审确认存在/不存在/无联系方式响应、真实 recipient 路径、共享限流、429 和内部故障边界成立；目标测试与全仓 Go 回归通过。真实网络残余时序仅作为部署监测边界，不作为关闭后新的代码缺口。"
     code_reference: internal/app/auth/password_reset_signup.go + internal/app/auth/verification_adapter.go + internal/transport/http/api/v1/auth/chi_password.go + docs/design/auth/login.md
     closed: true
+
+  - id: OPEN-API-105
+    status: open
+    surface: API
+    severity: high
+    impact: "MySQL 组合根曾遗漏 ReBAC namespace resolver 与支付/对账/历史/Charge 的方言选择：普通管理请求可能在 Casbin allow 后因 resolver=nil 返回 503，支付请求则可能持有 pool=nil 的 PG 仓储。该问题不属于历史 OPEN-API-37 已验证的仓储集成测试范围，也不能由 mysql 包测试发现。"
+    gap: "提交 3638958 已修复静态接线并补仓储选择/ReBAC 单测，但未在真实 MySQL 8.4 上完成登录→受保护管理读→支付/对账读写→拒绝路径的 HTTP 闭环；支付后台 query/reconcile scheduler 仍仅在 PG 启动。真实非默认库名的幂等/DPoP/region/crypto SQL 也尚未复跑。"
+    current_disposition: "2026-12-09 保持 open。已新增 mysqlrebac.NamespaceResolver（成功缓存、miss 不缓存、错误传播），按 driver 选择 resolver；selectPaymentRepositories 为六个支付相关仓储选择 PG/MySQL；对账审批、records、outbox 在 MySQL 同事务提交，legacy 审计失败不再吞成成功；移除四个可执行 SQL 包的硬编码 guliangiam schema 前缀。目标测试与全仓 Go 回归通过，真实 MySQL L6 未执行（MYSQL_DSN 未提供）。"
+    close_condition: "在独立 MySQL 8.4 + 生成 DDL 的非 guliangiam 库上：①真实登录后访问至少一个非 SkipReBAC 管理端点成功，跨租户拒绝仍成立；②支付历史、渠道配置、对账审批各完成一条真实读写，审计/outbox 同事务且审计故障回滚可复验；③幂等写与 DPoP/region/key 查询不依赖固定库名；④bootstrap 组合根/路由契约测试防止再次注入 nil PG 仓储。完成后更新 ADR-023 的镜像范围与证据。"
+    code_reference: internal/bootstrap/chi.go + internal/bootstrap/wire_commerce_workers.go + internal/bootstrap/wire_transport.go + internal/infra/mysql/rebac/namespace_resolver.go + internal/infra/mysql/payments/repo_channelconfigs_recon.go + internal/infra/mysql/idempotency/sql.go
+    closed: false
+
+  - id: OPEN-API-106
+    status: open
+    surface: DATA
+    severity: high
+    impact: "MySQL Outbox LockBatch 的领取/租约语义与 PG 不等价：当前先通过 r.db 执行 SELECT ... FOR UPDATE SKIP LOCKED，再 UPDATE；当 r.db 是 *sql.DB 时，SELECT 与 UPDATE 不保证同一连接/事务，行锁无法覆盖后续处理，且 lockTTL 未用于回收过期 processing。"
+    gap: "尚未用真实 MySQL 双 worker 或崩溃注入复现重复领取/滞留；需要核对当前驱动连接行为与平台 outbox 状态机，不能仅凭静态推演宣称线上已发生重复投递。"
+    current_disposition: "2026-12-09 登记为待实测的高风险镜像缺口。MySQL 请求/业务仓储测试通过不能覆盖 worker 租约；支付 query/reconcile 调度器未在 MySQL 启动，但通用 Outbox worker 的实际部署影响需在下一步确认。未在本批重写领取算法。"
+    close_condition: "在隔离 MySQL 8.4 上用两个 worker 并发领取验证同一事件不被同时持有；模拟 worker 崩溃后 lockTTL 到期可被重新领取；SELECT/UPDATE/owner/lease 更新处于同一事务或具备等价原子保证。补 sqlmock 与真实集成回归、死锁/断连测试，并同步 ADR-008/ADR-023 与 OPEN 证据。若正式裁决 MySQL 不运行 Outbox worker，则必须在组合根显式禁用并返回明确不支持，而非以默认配置启动。"
+    code_reference: internal/infra/mysql/outbox/repository.go + internal/infra/mysql/outbox/sql.go + internal/platform/outbox + internal/infra/postgres/outbox/sql.go
+    closed: false
 
 
 discipline:
