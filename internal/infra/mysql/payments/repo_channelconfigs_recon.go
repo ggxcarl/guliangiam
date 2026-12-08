@@ -6,7 +6,11 @@ import (
 	"encoding/json"
 	"time"
 
+	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
 	domain "github.com/guliangiam/guliangiam/internal/domain/payments"
+	domainrecords "github.com/guliangiam/guliangiam/internal/domain/records"
+	mysqloutbox "github.com/guliangiam/guliangiam/internal/infra/mysql/outbox"
+	mysqlrecords "github.com/guliangiam/guliangiam/internal/infra/mysql/records"
 	mysqlshared "github.com/guliangiam/guliangiam/internal/infra/mysql/shared"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
@@ -327,6 +331,64 @@ func (r ReconRepository) ApproveItemForOrganization(ctx context.Context, itemID,
 	}
 	return resolvedBy.String, nil
 }
+
+// ApproveItemWithAudit makes approval, the audit record and the outbox event
+// atomic on MySQL. A pool handle starts READ COMMITTED; a caller-supplied *sql.Tx
+// is reused so the surrounding UoW owns commit/rollback.
+func (r ReconRepository) ApproveItemWithAudit(
+	ctx context.Context,
+	itemID, organizationID, approver string,
+	buildAudit func(originalOperator string) (*domainrecords.Record, *domainoutbox.OutboxEvent, error),
+) (string, error) {
+	if beginner, ok := r.db.(mysqlshared.Beginner); ok {
+		tx, err := beginner.BeginTx(ctx, mysqlshared.TransactionOptions)
+		if err != nil {
+			return "", apperrors.WrapInternalf(err, "begin recon approval transaction")
+		}
+		defer func() { _ = tx.Rollback() }()
+		original, err := approveReconItemWithAuditOn(ctx, tx, itemID, organizationID, approver, buildAudit)
+		if err != nil {
+			return "", err
+		}
+		if err := tx.Commit(); err != nil {
+			return "", apperrors.WrapInternalf(err, "commit recon approval transaction")
+		}
+		return original, nil
+	}
+	return approveReconItemWithAuditOn(ctx, r.db, itemID, organizationID, approver, buildAudit)
+}
+
+func approveReconItemWithAuditOn(
+	ctx context.Context,
+	db mysqlshared.DBTX,
+	itemID, organizationID, approver string,
+	buildAudit func(originalOperator string) (*domainrecords.Record, *domainoutbox.OutboxEvent, error),
+) (string, error) {
+	original, err := (ReconRepository{db: db}).ApproveItemForOrganization(ctx, itemID, organizationID, approver)
+	if err != nil {
+		return "", err
+	}
+	if buildAudit == nil {
+		return original, nil
+	}
+	record, event, err := buildAudit(original)
+	if err != nil {
+		return "", apperrors.WrapInternalf(err, "build recon approval audit")
+	}
+	if record != nil {
+		if err := mysqlrecords.NewRepository(db).Create(ctx, record); err != nil {
+			return "", apperrors.WrapInternalf(err, "persist recon approval record")
+		}
+	}
+	if event != nil {
+		if err := mysqloutbox.NewRepository(db).Enqueue(ctx, event); err != nil {
+			return "", apperrors.WrapInternalf(err, "enqueue recon approval event")
+		}
+	}
+	return original, nil
+}
+
+var _ domain.ReconApprovalAuditor = ReconRepository{}
 
 func (r ReconRepository) ResolveItem(ctx context.Context, itemID, operator string) error {
 	now := time.Now().UTC()

@@ -26,11 +26,11 @@ import (
 
 	domainauth "github.com/guliangiam/guliangiam/internal/domain/auth"
 	domainnotifications "github.com/guliangiam/guliangiam/internal/domain/notifications"
+	domainpayments "github.com/guliangiam/guliangiam/internal/domain/payments"
 	domainradius "github.com/guliangiam/guliangiam/internal/domain/radius"
 
 	appprivacy "github.com/guliangiam/guliangiam/internal/app/privacy"
 	infrapayment "github.com/guliangiam/guliangiam/internal/infra/payment"
-	infrapgpayments "github.com/guliangiam/guliangiam/internal/infra/postgres/payments"
 	privacytransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/privacy"
 
 	appmessages "github.com/guliangiam/guliangiam/internal/app/messages"
@@ -130,9 +130,11 @@ func wireTransport(
 	ldapSyncService *appldapsync.Service,
 	paymentsReconService apppayments.ReconService,
 	paymentsChannelConfigService apppayments.ChannelConfigService,
-	paymentsAttemptsRepo infrapgpayments.AttemptsRepository,
-	paymentsRefundsRepo infrapgpayments.RefundsRepository,
-	paymentsCallbackReceiptsRepo infrapgpayments.CallbackReceiptsRepository,
+	paymentsAttemptsRepo domainpayments.AttemptsRepo,
+	paymentsRefundsRepo domainpayments.RefundsRepo,
+	paymentsCallbackReceiptsRepo domainpayments.CallbackReceiptsRepo,
+	paymentsRepo domainpayments.Repository,
+	paymentsChannelConfigRepo domainpayments.ChannelConfigsRepo,
 	rebacRepo apprebac.Repository,
 	rebacEngine *apprebac.Engine,
 	rebacService *apprebac.Service,
@@ -171,9 +173,9 @@ func wireTransport(
 	paymentGatewayRegistry := InitGatewayRegistry()
 	paymentChargeOrchestrator := apppayments.NewChargeOrchestrator(
 		clock.SystemClock{}, platformuuid.V7Generator{},
-		infrapgpayments.NewRepository(pool),
+		paymentsRepo,
 		paymentGatewayRegistry,
-		channelConfigResolver{repo: infrapgpayments.NewChannelConfigsRepository(pool)},
+		channelConfigResolver{repo: paymentsChannelConfigRepo},
 		chargeRunner{uow: unitOfWork},
 	)
 	paymentHandler := paymenttransport.NewHandler(services.PaymentService, jwtIssuer)

@@ -542,7 +542,7 @@ func NewRuntime(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, driver
 	sessionCleanupStopCh := startSessionCleanup(services.AuthService, services.SessionService, idempotencyRepo)
 
 	// ── Commerce domain workers + ldapSync（已在 wire_commerce_workers.go）──
-	commerce := wireCommerceWorkers(pool, unitOfWork, clockProvider, uuidGenerator, workersCtx)
+	commerce := wireCommerceWorkers(pool, mysqlDB, unitOfWork, clockProvider, uuidGenerator, workersCtx)
 	meteringAggregateWorker := commerce.MeteringAggregate
 	paymentsReconService := commerce.PaymentsRecon
 	paymentsChannelConfigService := commerce.PaymentsChannelConfig
@@ -593,6 +593,7 @@ func NewRuntime(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, driver
 		ldapSyncService,
 		paymentsReconService, paymentsChannelConfigService,
 		paymentsAttemptsRepo, paymentsRefundsRepo, paymentsCallbackReceiptsRepo,
+		commerce.PaymentsRepo, commerce.PaymentsChannelConfigs,
 		rebacRepo, rebacEngine, rebacService, uuidGenerator,
 		riskService, actionsService, meteringService, igaService, workloadService, webhookeventsService, idvStoreService,
 		scopeAuthorizer, unitOfWork,

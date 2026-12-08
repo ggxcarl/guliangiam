@@ -14,25 +14,25 @@ const (
 			       request_method, request_path, request_hash,
 			       status, response_status, response_body, content_type,
 			       completed_at, expires_at, created_at
-			FROM guliangiam.idempotency_keys
+			FROM idempotency_keys
 			WHERE scope = ? AND idempotency_key = ? AND expires_at > NOW()
 			LIMIT 1`
 
 	QueryDeleteExpiredByKey = `
-			DELETE FROM guliangiam.idempotency_keys
+			DELETE FROM idempotency_keys
 			WHERE scope = ? AND idempotency_key = ? AND expires_at <= NOW()`
 
 	// QueryReacquireFailed atomically transfers a failed same-hash row back to
 	// its owner. A concurrent loser reads the winner's in_progress/succeeded row.
 	QueryReacquireFailed = `
-				UPDATE guliangiam.idempotency_keys
+				UPDATE idempotency_keys
 				SET status = 'in_progress', request_method = ?, request_path = ?, request_hash = ?,
 				    response_status = NULL, response_body = NULL, content_type = NULL,
 				    completed_at = NULL, expires_at = DATE_ADD(NOW(), INTERVAL 24 HOUR), updated_at = NOW()
 				WHERE scope = ? AND idempotency_key = ? AND status = 'failed' AND expires_at > NOW()`
 
 	QueryComplete = `
-			UPDATE guliangiam.idempotency_keys
+			UPDATE idempotency_keys
 			SET status = ?, response_status = ?, response_body = ?,
 			    content_type = ?,
 			    completed_at = NOW(), updated_at = NOW()
@@ -42,7 +42,7 @@ const (
 // QueryTryAcquire — 方言敏感：UPSERT DoNothing 经 mysqlshared.Dialect.Upsert 生成
 // MySQL 无 RETURNING，调用方需在 Execute 后 SELECT 回读
 var QueryTryAcquire = `
-			INSERT INTO guliangiam.idempotency_keys
+			INSERT INTO idempotency_keys
 					(id, organization_id, scope, idempotency_key,
 					 request_method, request_path, request_hash,
 					 status, expires_at)

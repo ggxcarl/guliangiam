@@ -65,15 +65,15 @@ func (r Repository) ListActiveForOrg(ctx context.Context, orgID string) ([]*doma
 		        ek.key_material_ref, ek.key_fingerprint,
 		        ek.tenant_scope, ek.scope_id, ek.region_code, ek.sovereignty_mode,
 		        ek.revoked_at, ek.retired_at, ek.activated_at, ek.rotate_after
-		 FROM guliangiam.encryption_keys ek
+		 FROM encryption_keys ek
 		 WHERE ek.status IN ('active', 'retiring')
 		   AND (
 		     (ek.tenant_scope = 'organization' AND ek.scope_id = ?)
 		     OR (ek.tenant_scope = 'region' AND ek.scope_id = (
-		         SELECT o.region_code FROM guliangiam.organizations o WHERE o.id = ?
+		         SELECT o.region_code FROM organizations o WHERE o.id = ?
 		         UNION
-		         SELECT dr.region_code FROM guliangiam.tenant_instances ti
-		         JOIN guliangiam.deployment_regions dr ON ti.region_id = dr.id
+		         SELECT dr.region_code FROM tenant_instances ti
+		         JOIN deployment_regions dr ON ti.region_id = dr.id
 		         WHERE ti.organization_id = ? AND ti.is_primary = TRUE
 		         LIMIT 1
 		     ))
@@ -113,15 +113,15 @@ func (r Repository) ListForDecrypt(ctx context.Context, orgID string) ([]*domain
 		        ek.key_material_ref, ek.key_fingerprint,
 		        ek.tenant_scope, ek.scope_id, ek.region_code, ek.sovereignty_mode,
 		        ek.revoked_at, ek.retired_at, ek.activated_at, ek.rotate_after
-		 FROM guliangiam.encryption_keys ek
+		 FROM encryption_keys ek
 		 WHERE ek.status IN ('active', 'retiring', 'retired', 'revoked')
 		   AND (
 		     (ek.tenant_scope = 'organization' AND ek.scope_id = ?)
 		     OR (ek.tenant_scope = 'region' AND ek.scope_id = (
-		         SELECT o.region_code FROM guliangiam.organizations o WHERE o.id = ?
+		         SELECT o.region_code FROM organizations o WHERE o.id = ?
 		         UNION
-		         SELECT dr.region_code FROM guliangiam.tenant_instances ti
-		         JOIN guliangiam.deployment_regions dr ON ti.region_id = dr.id
+		         SELECT dr.region_code FROM tenant_instances ti
+		         JOIN deployment_regions dr ON ti.region_id = dr.id
 		         WHERE ti.organization_id = ? AND ti.is_primary = TRUE
 		         LIMIT 1
 		     ))
@@ -162,7 +162,7 @@ func (r Repository) GetByVersion(ctx context.Context, purpose string, keyVersion
 		        key_material_ref, key_fingerprint,
 		        tenant_scope, scope_id, region_code, sovereignty_mode,
 		        revoked_at, retired_at, activated_at, rotate_after
-		 FROM guliangiam.encryption_keys
+		 FROM encryption_keys
 		 WHERE purpose = ? AND key_version = ?
 		 LIMIT 1`,
 		purpose, keyVersion,

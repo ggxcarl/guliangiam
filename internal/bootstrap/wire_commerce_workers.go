@@ -7,6 +7,7 @@ package bootstrap
 
 import (
 	"context"
+	"database/sql"
 	"log/slog"
 	"time"
 
@@ -22,6 +23,8 @@ import (
 	aiuow "github.com/guliangiam/guliangiam/internal/app/uow/ai"
 
 	domainldaps "github.com/guliangiam/guliangiam/internal/domain/ldaps"
+	domainpayments "github.com/guliangiam/guliangiam/internal/domain/payments"
+	mysqlpayments "github.com/guliangiam/guliangiam/internal/infra/mysql/payments"
 	infrapg "github.com/guliangiam/guliangiam/internal/infra/postgres"
 	infraldapsync "github.com/guliangiam/guliangiam/internal/infra/postgres/ldapsync"
 	infrapgpayments "github.com/guliangiam/guliangiam/internal/infra/postgres/payments"
@@ -37,11 +40,43 @@ type commerceWorkers struct {
 	MeteringAggregate        *appmetering.AggregateWorker
 	PaymentsRecon            apppayments.ReconService
 	PaymentsChannelConfig    apppayments.ChannelConfigService
-	PaymentsAttempts         infrapgpayments.AttemptsRepository
-	PaymentsRefunds          infrapgpayments.RefundsRepository
-	PaymentsCallbackReceipts infrapgpayments.CallbackReceiptsRepository
+	PaymentsAttempts         domainpayments.AttemptsRepo
+	PaymentsRefunds          domainpayments.RefundsRepo
+	PaymentsCallbackReceipts domainpayments.CallbackReceiptsRepo
+	PaymentsRepo             domainpayments.Repository
+	PaymentsChannelConfigs   domainpayments.ChannelConfigsRepo
 	LDAPSync                 *appldapsync.Service
 	ProviderConsistency      *appproviders.ConsistencyWorker
+}
+
+type paymentRepositories struct {
+	payments      domainpayments.Repository
+	attempts      domainpayments.AttemptsRepo
+	refunds       domainpayments.RefundsRepo
+	callback      domainpayments.CallbackReceiptsRepo
+	recon         domainpayments.ReconRepo
+	channelConfig domainpayments.ChannelConfigsRepo
+}
+
+func selectPaymentRepositories(pool *pgxpool.Pool, mysqlDB *sql.DB) paymentRepositories {
+	if mysqlDB != nil {
+		return paymentRepositories{
+			payments:      mysqlpayments.NewRepository(mysqlDB),
+			attempts:      mysqlpayments.NewAttemptsRepository(mysqlDB),
+			refunds:       mysqlpayments.NewRefundsRepository(mysqlDB),
+			callback:      mysqlpayments.NewCallbackReceiptsRepository(mysqlDB),
+			recon:         mysqlpayments.NewReconRepository(mysqlDB),
+			channelConfig: mysqlpayments.NewChannelConfigsRepository(mysqlDB),
+		}
+	}
+	return paymentRepositories{
+		payments:      infrapgpayments.NewRepository(pool),
+		attempts:      infrapgpayments.NewAttemptsRepository(pool),
+		refunds:       infrapgpayments.NewRefundsRepository(pool),
+		callback:      infrapgpayments.NewCallbackReceiptsRepository(pool),
+		recon:         infrapgpayments.NewReconRepository(pool),
+		channelConfig: infrapgpayments.NewChannelConfigsRepository(pool),
+	}
 }
 
 // wireCommerceWorkers 构造并启动 Commerce 域后台 Worker + 配套 repo/service。
@@ -49,6 +84,7 @@ type commerceWorkers struct {
 // paymentsQueryWorker / paymentsReconWorker / providerConsistencyWorker 内部 Start()，ldapSyncService.StartScheduler().
 func wireCommerceWorkers(
 	pool *pgxpool.Pool,
+	mysqlDB *sql.DB,
 	unitOfWork appuow.UnitOfWork,
 	clockProvider clock.Clock,
 	uuidGenerator platformuuid.Generator,
@@ -68,23 +104,33 @@ func wireCommerceWorkers(
 		}
 	})
 
+	// Select the repository matching the active storage driver. In particular,
+	// MySQL HTTP handlers must not retain PostgreSQL repositories backed by a
+	// nil pool. Background query/reconcile scheduling remains PostgreSQL-only
+	// until the MySQL worker lease and concurrent channel paths are verified.
+	paymentRepos := selectPaymentRepositories(pool, mysqlDB)
+	paymentsRepo := paymentRepos.payments
+	paymentsAttemptsRepo := paymentRepos.attempts
+	paymentsRefundsRepo := paymentRepos.refunds
+	paymentsCallbackRepo := paymentRepos.callback
+	paymentsReconRepo := paymentRepos.recon
+	paymentsChannelConfigRepo := paymentRepos.channelConfig
+
 	// ── payments Query/Reconcile + provider consistency ─────────────────
-	// 这三个 worker 的仓储固定为 PostgreSQL 实现。MySQL 运行期 pool=nil；
-	// 若仍 Start，首轮 tick 会在后台 goroutine 以 nil pgxpool 触发 panic
-	// （虽被 recover 捕获，但会持续刷错误日志且任务不可能成功）。按
-	// OPEN-API-36 的「不支持模块不启动调度器」口径跳过。
+	// PostgreSQL workers start below. MySQL keeps its request paths wired but
+	// does not start these schedulers until real lease/concurrency evidence.
 	paymentsQueryRegistry := apppayments.NewGatewayRegistry()
 	paymentsQueryWorker := apppayments.NewQueryWorker(
-		infrapgpayments.NewRepository(pool),
-		infrapgpayments.NewAttemptsRepository(pool),
+		paymentsRepo,
+		paymentsAttemptsRepo,
 		clockProvider, uuidGenerator,
 		paymentsQueryRegistry,
 		60*time.Second, 50,
 	)
 	paymentsReconRegistry := apppayments.NewGatewayRegistry()
 	paymentsReconWorker := apppayments.NewReconcileWorker(
-		infrapgpayments.NewRepository(pool),
-		infrapgpayments.NewReconRepository(pool),
+		paymentsRepo,
+		paymentsReconRepo,
 		clockProvider, uuidGenerator,
 		paymentsReconRegistry,
 		5*time.Minute, 10,
@@ -114,14 +160,14 @@ func wireCommerceWorkers(
 	b2bVerifyWorker.Start(workersCtx)
 
 	paymentsReconService := apppayments.NewReconService(
-		infrapgpayments.NewReconRepository(pool),
+		paymentsReconRepo,
 		paymentsReconWorker,
 		uuidGenerator,
 		unitOfWork,
 	)
 
 	paymentsChannelConfigService := apppayments.NewChannelConfigService(
-		infrapgpayments.NewChannelConfigsRepository(pool),
+		paymentsChannelConfigRepo,
 		clockProvider,
 		// Reuse the process-wide field encryptor published by applyFieldEncryption.
 		// It implements the app-layer ChannelConfigCipher port; no second
@@ -129,12 +175,6 @@ func wireCommerceWorkers(
 		platformcrypto.GlobalFieldEncryptor(),
 		uuidGenerator,
 	)
-
-	// ── payments history sub-resources ────────────────────────────────────
-	// attempts timeline + refund list for admin UI debug.
-	paymentsAttemptsRepo := infrapgpayments.NewAttemptsRepository(pool)
-	paymentsRefundsRepo := infrapgpayments.NewRefundsRepository(pool)
-	paymentsCallbackReceiptsRepo := infrapgpayments.NewCallbackReceiptsRepository(pool)
 
 	// ── LDAP Sync scheduler ────────────────────────────────────────────────
 	// MySQL 分支 pool=nil：LDAP Sync 仓储只有 PostgreSQL 实现。注入「能力不可用」
@@ -158,7 +198,9 @@ func wireCommerceWorkers(
 		PaymentsChannelConfig:    paymentsChannelConfigService,
 		PaymentsAttempts:         paymentsAttemptsRepo,
 		PaymentsRefunds:          paymentsRefundsRepo,
-		PaymentsCallbackReceipts: paymentsCallbackReceiptsRepo,
+		PaymentsCallbackReceipts: paymentsCallbackRepo,
+		PaymentsRepo:             paymentsRepo,
+		PaymentsChannelConfigs:   paymentsChannelConfigRepo,
 		LDAPSync:                 ldapSyncService,
 		ProviderConsistency:      providerConsistencyWorker,
 	}

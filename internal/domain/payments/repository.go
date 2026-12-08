@@ -101,8 +101,9 @@ type ReconRepo interface {
 // ReconApprovalAuditor 是 ReconRepo 的可选能力（capability interface，先例：
 // TenantProvisioningUoW）：复核差异项与审计记录/Outbox 事件必须同事务提交
 // （BE-C-18）。buildAudit 在事务内、approve 成功后被调用，入参是原处置人；
-// 返回的 record/event 任一为 nil 则跳过对应写入。不支持原子提交的镜像仓储
-// （如 MySQL）不实现本接口，调用方回退到旧的两步路径。
+// 返回的 record/event 任一为 nil 则跳过对应写入。不支持原子提交的自定义
+// 测试/镜像仓储可以不实现本接口，调用方回退到独立审计事务并传播审计错误；
+// PG/MySQL 生产仓储均实现同事务审批、record 与 outbox。
 type ReconApprovalAuditor interface {
 	ApproveItemWithAudit(ctx context.Context, itemID, organizationID, approver string, buildAudit func(originalOperator string) (*domainrecords.Record, *domainoutbox.OutboxEvent, error)) (string, error)
 }

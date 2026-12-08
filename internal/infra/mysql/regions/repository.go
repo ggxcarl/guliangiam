@@ -32,7 +32,7 @@ var _ domain.RegionResolver = Repository{}
 func (r Repository) Resolve(ctx context.Context, orgID string) (string, error) {
 	var code sql.NullString
 	err := r.db.QueryRowContext(ctx,
-		"SELECT region_code FROM guliangiam.organizations WHERE id = ? AND region_code != ''", orgID,
+		"SELECT region_code FROM organizations WHERE id = ? AND region_code != ''", orgID,
 	).Scan(&code)
 	if err == nil && code.Valid {
 		return code.String, nil
@@ -44,8 +44,8 @@ func (r Repository) Resolve(ctx context.Context, orgID string) (string, error) {
 	var regionCode string
 	err = r.db.QueryRowContext(ctx,
 		`SELECT dr.region_code
-		 FROM guliangiam.tenant_instances ti
-		 JOIN guliangiam.deployment_regions dr ON ti.region_id = dr.id
+		 FROM tenant_instances ti
+		 JOIN deployment_regions dr ON ti.region_id = dr.id
 		 WHERE ti.organization_id = ? AND ti.is_primary = TRUE LIMIT 1`,
 		orgID,
 	).Scan(&regionCode)
@@ -82,13 +82,13 @@ func (r Repository) ResolveBatch(ctx context.Context, orgIDs []string) (map[stri
 		}
 
 		rows, err := r.db.QueryContext(ctx,
-			`SELECT o.id, o.region_code FROM guliangiam.organizations o WHERE o.id IN (`+ph+`) AND o.region_code != ''
+			`SELECT o.id, o.region_code FROM organizations o WHERE o.id IN (`+ph+`) AND o.region_code != ''
 			 UNION ALL
 			 SELECT ti.organization_id, dr.region_code
-			 FROM guliangiam.tenant_instances ti JOIN guliangiam.deployment_regions dr ON ti.region_id = dr.id
+			 FROM tenant_instances ti JOIN deployment_regions dr ON ti.region_id = dr.id
 			 WHERE ti.organization_id IN (`+ph+`) AND ti.is_primary = TRUE
 			   AND ti.organization_id NOT IN (
-			     SELECT o2.id FROM guliangiam.organizations o2 WHERE o2.id IN (`+ph+`) AND o2.region_code != ''
+			     SELECT o2.id FROM organizations o2 WHERE o2.id IN (`+ph+`) AND o2.region_code != ''
 			   )`,
 			append(append([]any{}, args...), append([]any{}, args...)...)...,
 		)

@@ -24,6 +24,7 @@ import (
 	httpmw "github.com/guliangiam/guliangiam/internal/transport/http/middleware"
 	httputil "github.com/guliangiam/guliangiam/internal/transport/http/util"
 
+	mysqlrebac "github.com/guliangiam/guliangiam/internal/infra/mysql/rebac"
 	rebacpostgres "github.com/guliangiam/guliangiam/internal/infra/postgres/rebac"
 	actionstransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/actions"
 	"github.com/guliangiam/guliangiam/internal/transport/http/api/v1/adapters"
@@ -340,8 +341,11 @@ func NewChiRouter(runtime *Runtime) chi.Router {
 	protected.Use(httpmw.TenantResolutionMiddlewareWithRegionGuard(runtime.Middleware.OrganizationSlugResolver, runtime.Middleware.RegionResolver, runtime.Middleware.RegionResidencyMode))
 	var nsResolver auth.NamespaceResolver = runtime.Middleware.ReBACNamespaceResolver
 	if nsResolver == nil {
-		if resolver := rebacpostgres.NewNamespaceResolver(runtime.DB.Pool); resolver != nil {
-			nsResolver = resolver
+		switch runtime.DB.Driver {
+		case driverMySQL:
+			nsResolver = mysqlrebac.NewNamespaceResolver(runtime.DB.MySQLPool)
+		default:
+			nsResolver = rebacpostgres.NewNamespaceResolver(runtime.DB.Pool)
 		}
 	}
 	// 强制改密门禁：默认 enforce（未设置时）；warn 只计数+结构化日志；enforce 对非豁免路由分别返回

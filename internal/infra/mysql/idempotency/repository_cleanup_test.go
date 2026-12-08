@@ -69,7 +69,7 @@ func TestRepository_TryAcquireReclaimsExpiredRecordBeforeRetry(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(QueryTryAcquire)).
 		WithArgs("rec-new", nil, scope, key, "POST", "/api/v1/orders", "h1").
 		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM guliangiam.idempotency_keys
+	mock.ExpectExec(regexp.QuoteMeta(`DELETE FROM idempotency_keys
 			WHERE scope = ? AND idempotency_key = ? AND expires_at <= NOW()`)).
 		WithArgs(scope, key).
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -113,7 +113,7 @@ func TestRepository_TryAcquireFailedSameHashReacquired(t *testing.T) {
 			"rec-1", nil, scope, key, "POST", "/api/v1/orders", "h1", "failed",
 			500, `{"error":true}`, "application/json", now, now.Add(time.Hour), now,
 		))
-	mock.ExpectExec(regexp.QuoteMeta(`UPDATE guliangiam.idempotency_keys
+	mock.ExpectExec(regexp.QuoteMeta(`UPDATE idempotency_keys
 				SET status = 'in_progress', request_method = ?, request_path = ?, request_hash = ?,
 				    response_status = NULL, response_body = NULL, content_type = NULL,
 				    completed_at = NULL, expires_at = DATE_ADD(NOW(), INTERVAL 24 HOUR), updated_at = NOW()

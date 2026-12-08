@@ -5,9 +5,13 @@ import (
 	"errors"
 	"testing"
 
+	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	appuowmock "github.com/guliangiam/guliangiam/internal/app/uow/mock"
 	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
 	domain "github.com/guliangiam/guliangiam/internal/domain/payments"
 	domainrecords "github.com/guliangiam/guliangiam/internal/domain/records"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 // ─── BE-C-18：ApproveItem 优先走原子能力，审计失败不得吞掉 ─────────────────
@@ -84,8 +88,16 @@ func (r *legacyReconRepo) ApproveItemForOrganization(ctx context.Context, itemID
 }
 
 func TestReconService_ApproveItem_LegacyFallbackStillWorks(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	uow := appuowmock.NewAuditUnitOfWork(ctrl)
+	uow.EXPECT().WithinTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context, appuow.UnitOfWork) error) error {
+			return fn(ctx, uow)
+		},
+	)
+
 	repo := &legacyReconRepo{}
-	svc := NewReconService(repo, nil, fixedUUID{s: "audit-1"})
+	svc := NewReconService(repo, nil, fixedUUID{s: "audit-1"}, uow)
 
 	if err := svc.ApproveItem(context.Background(), "org-1", "item-1", "approver-1"); err != nil {
 		t.Fatalf("unexpected err: %v", err)
@@ -93,4 +105,29 @@ func TestReconService_ApproveItem_LegacyFallbackStillWorks(t *testing.T) {
 	if repo.approveCalls != 1 {
 		t.Fatalf("legacy approve calls = %d, want 1", repo.approveCalls)
 	}
+}
+
+func TestReconService_ApproveItem_LegacyAuditFailureIsReturned(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	uow := appuowmock.NewAuditUnitOfWork(ctrl)
+	uow.EXPECT().WithinTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context, appuow.UnitOfWork) error) error {
+			return fn(ctx, uow)
+		},
+	)
+	uow.RecordsOrNoop(nil).(*appuowmock.RecordingRecords).SetErrorForTest(errors.New("audit unavailable"))
+
+	repo := &legacyReconRepo{}
+	svc := NewReconService(repo, nil, fixedUUID{s: "audit-1"}, uow)
+
+	err := svc.ApproveItem(context.Background(), "org-1", "item-1", "approver-1")
+	require.ErrorContains(t, err, "audit unavailable")
+	require.Equal(t, 1, repo.approveCalls, "approval already committed; error must not be hidden")
+}
+
+func TestReconService_ApproveItem_LegacyWithoutAuditUoWIsUnavailable(t *testing.T) {
+	repo := &legacyReconRepo{}
+	svc := NewReconService(repo, nil, fixedUUID{s: "audit-1"})
+	err := svc.ApproveItem(context.Background(), "org-1", "item-1", "approver-1")
+	require.ErrorContains(t, err, "audit transaction is unavailable")
 }
