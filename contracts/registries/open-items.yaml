@@ -1189,15 +1189,15 @@ items:
     closed: false
 
   - id: OPEN-API-106
-    status: closed
+    status: open
     surface: DATA
     severity: high
     impact: "MySQL Outbox LockBatch 曾将 SELECT ... FOR UPDATE SKIP LOCKED、UPDATE 与回读分散在 *sql.DB 的隐式连接上，且 lockTTL 未参与过期 processing 回收，存在领取锁失效与崩溃事件滞留风险。"
-    gap: "已完成单事务领取与租约回收；真实死锁/断连注入和生产双实例消息投递 E2E 不包含在本轮关闭证据内，作为部署验证边界保留。"
-    current_disposition: "2026-12-10 关闭。LockBatch 在 READ COMMITTED 事务内完成选取、owner/lease 更新、回读与提交，TTL 以微秒绑定；pending 到期行及 locked_at 过期/NULL 的 processing 行均可领取。真实 MySQL 8.4.13 用 4 worker/12 事件验证无重复，活跃租约不被抢占，过期与 NULL 租约均可回收；sqlmock 断言 BEGIN/COMMIT，死信冲突子句修正为 MySQL 可执行的 ON DUPLICATE KEY UPDATE id=id。全量 internal/infra/mysql/... 真实库回归通过。"
-    close_condition: "已满足：隔离 MySQL 8.4 双 worker 并发无重复、过期/孤儿租约可回收、SELECT/UPDATE/回读同事务，并有 sqlmock 与真实集成回归。"
+    gap: "单事务领取、过期/NULL 租约回收和并发无重复已修复并实测；原关闭条件要求的真实死锁/断连注入尚未执行，生产双实例消息投递 E2E 也未完成，因此不能关闭。"
+    current_disposition: "2026-12-10 保持 open。LockBatch 在 READ COMMITTED 事务内完成选取、owner/lease 更新、回读与提交，TTL 以微秒绑定；pending 到期行及 locked_at 过期/NULL 的 processing 行均可领取。真实 MySQL 8.4.13 用 4 worker/12 事件验证无重复，活跃租约不被抢占，过期与 NULL 租约均可回收；sqlmock 断言 BEGIN/COMMIT，死信冲突子句修正为 MySQL 可执行的 ON DUPLICATE KEY UPDATE id=id。全量 internal/infra/mysql/... 真实库回归通过。下一轮补死锁/连接中断/提交结果未知时的恢复测试与双实例投递 E2E，再按原条件复核关闭。"
+    close_condition: "在隔离 MySQL 8.4 上用两个 worker 并发领取验证同一事件不被同时持有；模拟 worker 崩溃后 lockTTL 到期可被重新领取；SELECT/UPDATE/owner/lease 更新处于同一事务或具备等价原子保证。补 sqlmock 与真实集成回归、死锁/断连测试，并同步 ADR-008/ADR-023 与 OPEN 证据。若正式裁决 MySQL 不运行 Outbox worker，则必须在组合根显式禁用并返回明确不支持，而非以默认配置启动。"
     code_reference: internal/infra/mysql/outbox/repository.go + internal/infra/mysql/outbox/sql.go + internal/infra/mysql/outbox/lock_integration_test.go + internal/platform/outbox + internal/infra/postgres/outbox/sql.go
-    closed: true
+    closed: false
 
 
 discipline:
