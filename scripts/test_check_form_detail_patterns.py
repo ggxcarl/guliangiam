@@ -12,6 +12,8 @@ _SPEC = importlib.util.spec_from_file_location(
 )
 assert _SPEC is not None and _SPEC.loader is not None
 checker = importlib.util.module_from_spec(_SPEC)
+# dataclasses 在 Python 3.12+ 处理带注解的类时会按 __module__ 回查 sys.modules。
+sys.modules[_SPEC.name] = checker
 _SPEC.loader.exec_module(checker)
 
 

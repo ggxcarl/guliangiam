@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
 import unittest
 from pathlib import Path
 
@@ -16,6 +17,7 @@ _MODULE_PATH = Path(__file__).resolve().with_name("check-permission-keys.py")
 _SPEC = importlib.util.spec_from_file_location("check_permission_keys", _MODULE_PATH)
 assert _SPEC is not None and _SPEC.loader is not None
 check_permissions = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = check_permissions
 _SPEC.loader.exec_module(check_permissions)
 
 SAMPLE_REGISTRY = """

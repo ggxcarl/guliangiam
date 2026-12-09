@@ -29,7 +29,7 @@ echo "========================================"
 
 if ! command -v gosec &> /dev/null; then
   echo "📥 Installing gosec..."
-  go install github.com/securego/gosec/v2/cmd/gosec@latest
+  go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
 fi
 
 # gosec 配置：排除低置信度规则，保留全部 high/medium 级别
@@ -42,18 +42,27 @@ OUTDIR="tests/security/reports"
 mkdir -p "$OUTDIR"
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 
+REPORT="$OUTDIR/gosec-${TIMESTAMP}.json"
+set +e
 gosec \
-  -severity "${SEVERITY}+" \
+  -severity "$SEVERITY" \
   -confidence medium \
-  -logfile "$OUTDIR/gosec-${TIMESTAMP}.json" \
-  -no-fail \
-  -format json \
+  -fmt json \
+  -out "$REPORT" \
   "$TARGET"
+SCAN_STATUS=$?
+set -e
+# gosec 发现达标问题时返回 1；报告仍会生成。保留真实退出码，不能用 -no-fail
+# 把高危扫描变成只打印摘要的“假绿”。参数/工具错误（>=2）同样阻断。
+if [ "$SCAN_STATUS" -ne 0 ] && [ "$SCAN_STATUS" -ne 1 ]; then
+  exit "$SCAN_STATUS"
+fi
 
 echo ""
 echo "✅ gosec 完成，报告写入 $OUTDIR/"
 
 # 输出摘要
+SUMMARY_STATUS=0
 if [ -s "$OUTDIR/gosec-${TIMESTAMP}.json" ]; then
   python3 -c "
 import json, sys
@@ -72,8 +81,19 @@ for sev, count in sorted(by_sev.items()):
     emoji = {'high': '🔴', 'medium': '🟡', 'low': '🟢'}.get(sev, '⚪')
     print(f'    {emoji} {sev}: {count}')
 print('')
-print('  ⚠️  CI 门禁配置需在 .github/workflows/ci.yml 中设置 fail_on=high')
-"
+if issues:
+    print('  ❌ 存在达标安全问题，扫描门禁失败')
+    sys.exit(1)
+" || SUMMARY_STATUS=$?
+  if [ "${SUMMARY_STATUS:-0}" -ne 0 ]; then
+    exit 1
+  fi
+  if [ "$SCAN_STATUS" -ne 0 ]; then
+    exit "$SCAN_STATUS"
+  fi
 else
   echo "  ✅ 无发现"
+  if [ "$SCAN_STATUS" -ne 0 ]; then
+    exit "$SCAN_STATUS"
+  fi
 fi

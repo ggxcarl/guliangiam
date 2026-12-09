@@ -179,7 +179,9 @@ export default function TicketCreatePage() {
     const file = consumePendingCapture();
     if (!file) return;
     captureConsumedRef.current = true;
-    void addAttachmentFile(file);
+    // 上传会同步更新列表状态；延后到 effect 之外执行，避免级联渲染。
+    // 一次性截图已从全局队列消费，StrictMode 的第一次 cleanup 不得取消上传。
+    window.setTimeout(() => void addAttachmentFile(file), 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
