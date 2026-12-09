@@ -81,7 +81,9 @@ func cleanupLockTestEvents(t *testing.T, db *sql.DB, ids []string) {
 	for i, id := range ids {
 		args[i] = id
 	}
+	//nolint:gosec // placeholders 仅由 len(ids) 生成，所有 ID 均通过 args 参数绑定。
 	_, _ = db.ExecContext(ctx, `DELETE FROM outbox_dead_letters WHERE id IN (`+placeholders+`)`, args...)
+	//nolint:gosec // placeholders 仅由 len(ids) 生成，所有 ID 均通过 args 参数绑定。
 	_, err := db.ExecContext(ctx, `DELETE FROM outbox WHERE id IN (`+placeholders+`)`, args...)
 	assert.NoError(t, err)
 }
