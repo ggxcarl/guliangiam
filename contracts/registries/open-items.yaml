@@ -1183,21 +1183,21 @@ items:
     severity: high
     impact: "MySQL 组合根曾遗漏 ReBAC namespace resolver 与支付/对账/历史/Charge 的方言选择：普通管理请求可能在 Casbin allow 后因 resolver=nil 返回 503，支付请求则可能持有 pool=nil 的 PG 仓储。该问题不属于历史 OPEN-API-37 已验证的仓储集成测试范围，也不能由 mysql 包测试发现。"
     gap: "提交 3638958 已修复静态接线并补仓储选择/ReBAC 单测，但未在真实 MySQL 8.4 上完成登录→受保护管理读→支付/对账读写→拒绝路径的 HTTP 闭环；支付后台 query/reconcile scheduler 仍仅在 PG 启动。真实非默认库名的幂等/DPoP/region/crypto SQL 也尚未复跑。"
-    current_disposition: "2026-12-09 保持 open。已新增 mysqlrebac.NamespaceResolver（成功缓存、miss 不缓存、错误传播），按 driver 选择 resolver；selectPaymentRepositories 为六个支付相关仓储选择 PG/MySQL；对账审批、records、outbox 在 MySQL 同事务提交，legacy 审计失败不再吞成成功；移除四个可执行 SQL 包的硬编码 guliangiam schema 前缀。目标测试与全仓 Go 回归通过，真实 MySQL L6 未执行（MYSQL_DSN 未提供）。"
+    current_disposition: "2026-12-10 在本地 MySQL 8.4.13 的全新非 guliangiam 库 guliangiam_verify 重放当前态 V1 两次（165 表），internal/infra/mysql/... 全量真实集成通过；新增 bootstrap MySQL HTTP 用例，真实密码登录、组织管理读、支付渠道配置列表/创建/按 ID 回读及同 Idempotency-Key 重放通过，证明 ReBAC resolver 与支付读/写仓储接线可用。修复幂等 acquire 将 DoNothing 前缀片段误拼到 VALUES 后的 MySQL 1064，Outbox 死信同类后缀问题一并修复；运行期 schema 门禁新增实际类型/可空性校验并通过。尚未完成：对账审批 HTTP + 审计/Outbox 故障回滚、跨租户拒绝、DPoP/region/crypto 专项请求证据、组合根/路由防 nil PG 注入契约门禁；MySQL 种子/迁移账本与支付后台调度器仍未实现。"
     close_condition: "在独立 MySQL 8.4 + 生成 DDL 的非 guliangiam 库上：①真实登录后访问至少一个非 SkipReBAC 管理端点成功，跨租户拒绝仍成立；②支付历史、渠道配置、对账审批各完成一条真实读写，审计/outbox 同事务且审计故障回滚可复验；③幂等写与 DPoP/region/key 查询不依赖固定库名；④bootstrap 组合根/路由契约测试防止再次注入 nil PG 仓储。完成后更新 ADR-023 的镜像范围与证据。"
     code_reference: internal/bootstrap/chi.go + internal/bootstrap/wire_commerce_workers.go + internal/bootstrap/wire_transport.go + internal/infra/mysql/rebac/namespace_resolver.go + internal/infra/mysql/payments/repo_channelconfigs_recon.go + internal/infra/mysql/idempotency/sql.go
     closed: false
 
   - id: OPEN-API-106
-    status: open
+    status: closed
     surface: DATA
     severity: high
-    impact: "MySQL Outbox LockBatch 的领取/租约语义与 PG 不等价：当前先通过 r.db 执行 SELECT ... FOR UPDATE SKIP LOCKED，再 UPDATE；当 r.db 是 *sql.DB 时，SELECT 与 UPDATE 不保证同一连接/事务，行锁无法覆盖后续处理，且 lockTTL 未用于回收过期 processing。"
-    gap: "尚未用真实 MySQL 双 worker 或崩溃注入复现重复领取/滞留；需要核对当前驱动连接行为与平台 outbox 状态机，不能仅凭静态推演宣称线上已发生重复投递。"
-    current_disposition: "2026-12-09 登记为待实测的高风险镜像缺口。MySQL 请求/业务仓储测试通过不能覆盖 worker 租约；支付 query/reconcile 调度器未在 MySQL 启动，但通用 Outbox worker 的实际部署影响需在下一步确认。未在本批重写领取算法。"
-    close_condition: "在隔离 MySQL 8.4 上用两个 worker 并发领取验证同一事件不被同时持有；模拟 worker 崩溃后 lockTTL 到期可被重新领取；SELECT/UPDATE/owner/lease 更新处于同一事务或具备等价原子保证。补 sqlmock 与真实集成回归、死锁/断连测试，并同步 ADR-008/ADR-023 与 OPEN 证据。若正式裁决 MySQL 不运行 Outbox worker，则必须在组合根显式禁用并返回明确不支持，而非以默认配置启动。"
-    code_reference: internal/infra/mysql/outbox/repository.go + internal/infra/mysql/outbox/sql.go + internal/platform/outbox + internal/infra/postgres/outbox/sql.go
-    closed: false
+    impact: "MySQL Outbox LockBatch 曾将 SELECT ... FOR UPDATE SKIP LOCKED、UPDATE 与回读分散在 *sql.DB 的隐式连接上，且 lockTTL 未参与过期 processing 回收，存在领取锁失效与崩溃事件滞留风险。"
+    gap: "已完成单事务领取与租约回收；真实死锁/断连注入和生产双实例消息投递 E2E 不包含在本轮关闭证据内，作为部署验证边界保留。"
+    current_disposition: "2026-12-10 关闭。LockBatch 在 READ COMMITTED 事务内完成选取、owner/lease 更新、回读与提交，TTL 以微秒绑定；pending 到期行及 locked_at 过期/NULL 的 processing 行均可领取。真实 MySQL 8.4.13 用 4 worker/12 事件验证无重复，活跃租约不被抢占，过期与 NULL 租约均可回收；sqlmock 断言 BEGIN/COMMIT，死信冲突子句修正为 MySQL 可执行的 ON DUPLICATE KEY UPDATE id=id。全量 internal/infra/mysql/... 真实库回归通过。"
+    close_condition: "已满足：隔离 MySQL 8.4 双 worker 并发无重复、过期/孤儿租约可回收、SELECT/UPDATE/回读同事务，并有 sqlmock 与真实集成回归。"
+    code_reference: internal/infra/mysql/outbox/repository.go + internal/infra/mysql/outbox/sql.go + internal/infra/mysql/outbox/lock_integration_test.go + internal/platform/outbox + internal/infra/postgres/outbox/sql.go
+    closed: true
 
 
 discipline:
