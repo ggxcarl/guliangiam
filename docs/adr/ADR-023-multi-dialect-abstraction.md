@@ -17,7 +17,7 @@
    - 仓储接口、UoW 端口、`mysqluow` 子仓储必须与 PostgreSQL 实现同接口同语义（`docs/architecture/layers.md` B8）。
    - 生成 DDL（`db/mysql/V1__guliangiam_schema_init.sql`）是当前结构终态的生成产物；**Go 仓储 SQL 是它的消费者，不是第二事实源**，唯一声明源仍是 `contracts/schema/*.yaml`（ADR-022）。
    - 不承诺 MySQL 具备 RLS、平台管理员跨租户仓储等 PostgreSQL 独占能力；合规审计 `records`/`audit_chain_anchors` 哈希链仍为 PostgreSQL-only。MySQL `authorization_audit` 已实现 `prev_hash → hash` 授权审计链，不得将其与合规审计链混为同一能力边界（ADR-031）；缺失能力必须返回明确的「能力不支持」，不得伪造。
-   - MySQL 8.4 的 JSON、TEXT、BLOB 与 PostgreSQL 数组默认值统一渲染为表达式默认值；无法无歧义转换时生成器失败，不静默丢弃。TIMESTAMP 仅接受 `CURRENT_TIMESTAMP` 及其显式 `INTERVAL` 表达式。`TEXT`/`LONGTEXT` 不新增默认值仍是项目策略，但不是 MySQL 能力限制。
+   - MySQL 8.4 的 JSON、TEXT、BLOB 与 PostgreSQL 数组默认值统一渲染为表达式默认值；无法无歧义转换时生成器失败，不静默丢弃。`TIMESTAMPTZ`/`TIMESTAMP` 映射为 `TIMESTAMP(6)`，`now()` 与时间默认值使用 `CURRENT_TIMESTAMP(6)`，避免秒级截断破坏同秒审计与事件排序；TIMESTAMP 默认值仅接受 `CURRENT_TIMESTAMP(6)` 及其显式 `INTERVAL` 表达式。`TEXT`/`LONGTEXT` 不新增默认值仍是项目策略，但不是 MySQL 能力限制。
    - MySQL 禁止 CHECK 直接引用带 `ON UPDATE`/`ON DELETE` 动作的外键列。生成器为这类列增加 `VIRTUAL INVISIBLE` 投影列并让 CHECK 引用投影列，保留原外键删除语义与硬约束，同时不改变 `SELECT *` 的可见列。不得通过删除 CHECK 或把 `SET NULL` 改成 `RESTRICT` 绕过。
 3. **镜像的启用条件是运行期证据，不是编译通过**：
    - 新增或修改 `internal/infra/mysql/**` 的仓储 SQL 时，必须在真实 MySQL 8.4 + 生成 DDL 上跑通至少一条读、一条写与一条拒绝路径。

@@ -53,7 +53,18 @@ func TestGatewayService_Chat_MySQLUsage(t *testing.T) {
 	require.NoError(t, err)
 	_, err = db.ExecContext(ctx, `INSERT IGNORE INTO llm_model_aliases (id, organization_id, alias) VALUES ('a-1', ?, 'gpt-4')`, orgID)
 	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT IGNORE INTO llm_price_versions
+		(id, organization_id, model_id, version_no, input_price_per_1m, output_price_per_1m, currency, effective_from)
+		VALUES ('pv-1', ?, 'm-1', 1, 5, 15, 'USD', NOW(6))`, orgID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT IGNORE INTO llm_api_keys
+		(id, organization_id, name, key_prefix, key_hash)
+		VALUES ('k-1', ?, 'mysql-verify-key', 'verify', 'verify-hash')`, orgID)
+	require.NoError(t, err)
 	t.Cleanup(func() {
+		_, _ = db.Exec(`DELETE FROM llm_usage_logs WHERE organization_id = ? AND model_id = 'm-1'`, orgID)
+		_, _ = db.Exec(`DELETE FROM llm_api_keys WHERE id = 'k-1'`)
+		_, _ = db.Exec(`DELETE FROM llm_price_versions WHERE id = 'pv-1'`)
 		_, _ = db.Exec(`DELETE FROM llm_model_aliases WHERE id = 'a-1'`)
 		_, _ = db.Exec(`DELETE FROM llm_models WHERE id = 'm-1'`)
 		_, _ = db.Exec(`DELETE FROM llm_providers WHERE id = 'p-1'`)
@@ -62,7 +73,7 @@ func TestGatewayService_Chat_MySQLUsage(t *testing.T) {
 	outbox := mysqloutbox.NewRepository(db)
 	svc := NewGatewayService(
 		mockClock{t: time.Date(2026, 10, 14, 0, 0, 0, 0, time.UTC)},
-		mockUUID{s: "uuid-fixed"}, &mockRouter{res: resolution}, registry,
+		mockUUID{s: "01a0ea76-0c00-7000-8000-00000000f101"}, &mockRouter{res: resolution}, registry,
 		&stubQuotaRepo{},
 		&mockPriceRepo{pv: &domain.LlmPriceVersion{ID: "pv-1", OrganizationID: orgID, ModelID: "m-1", InputPricePer1M: 5, OutputPricePer1M: 15, Currency: "USD"}},
 		usageLogs,
@@ -82,7 +93,7 @@ func TestGatewayService_Chat_MySQLUsage(t *testing.T) {
 	require.Equal(t, domain.UsageStatusSucceeded, latest.Status)
 	t.Cleanup(func() {
 		_, _ = db.Exec(`DELETE FROM llm_usage_logs WHERE id = ?`, latest.ID)
-		_, _ = db.Exec(`DELETE FROM outbox_events WHERE aggregate_type = 'llm_usage' AND aggregate_id = ?`, latest.ID)
+		_, _ = db.Exec(`DELETE FROM outbox WHERE aggregate_type = 'llm_usage' AND aggregate_id = ?`, latest.ID)
 	})
 
 	failureUpstream := &mockUpstream{
@@ -92,7 +103,7 @@ func TestGatewayService_Chat_MySQLUsage(t *testing.T) {
 	failureRegistry.Register("openai", failureUpstream)
 	failureService := NewGatewayService(
 		mockClock{t: time.Date(2026, 10, 14, 0, 0, 0, 0, time.UTC)},
-		mockUUID{s: "uuid-fixed-2"}, &mockRouter{res: resolution}, failureRegistry,
+		mockUUID{s: "01a0ea76-0c00-7000-8000-00000000f102"}, &mockRouter{res: resolution}, failureRegistry,
 		&stubQuotaRepo{},
 		&mockPriceRepo{pv: &domain.LlmPriceVersion{ID: "pv-1", OrganizationID: orgID, ModelID: "m-1", InputPricePer1M: 5, OutputPricePer1M: 15, Currency: "USD"}},
 		usageLogs,
