@@ -2,11 +2,13 @@
 # Verify the MySQL mirror against a real MySQL 8.4+ database.
 #
 # Required:
-#   MYSQL_DSN   go-sql-driver DSN, e.g. root:root@tcp(127.0.0.1:3306)/guliangiam_mysql_test?parseTime=true
+#   MYSQL_DSN   go-sql-driver DSN, e.g. root:root@tcp(127.0.0.1:3306)/guliangiam_verify?parseTime=true
 #
 # The database must first replay db/mysql/V1__guliangiam_schema_init.sql.
-# This script is evidence tooling for OPEN-API-37; it does not claim full MySQL
-# runtime support (AI Gateway/payments/audit/SSF wiring is still PostgreSQL-only).
+# Use an isolated *_verify database: the HTTP composition-root test refuses
+# other database names and cleans only its fixed fixture organization/IDs.
+# This script is evidence tooling for the MySQL mirror; it does not claim full
+# parity (seed/migration ledger, payment schedulers and some external E2E remain open).
 set -euo pipefail
 
 : "${MYSQL_DSN:?MYSQL_DSN is required (point it at a migrated MySQL 8.4+ database)}"
@@ -41,7 +43,10 @@ go test -count=1 -run TestGatewayService_Chat_MySQLUsage ./internal/app/aigatewa
 echo "== SSF MySQL delivery =="
 go test -count=1 -run TestHandlerDeliversThroughMySQLReceiverRegistry ./internal/outbound/ssf/
 
-echo "== MySQL composition root =="
-go test -count=1 -run TestMySQLRuntimeStarts ./internal/bootstrap/
+echo "== MySQL outbox lease and idempotency SQL =="
+go test -count=1 ./internal/infra/mysql/outbox/ ./internal/infra/mysql/idempotency/
 
-echo "PASS: MySQL identity/organization/policy-store integration suites"
+echo "== MySQL composition root + real HTTP login/management/payment =="
+go test -count=1 -timeout=3m -run '^(TestMySQLRuntimeStarts|TestMySQLHTTPLoginManagementReadAndPaymentConfig)$' ./internal/bootstrap/
+
+echo "PASS: selected MySQL identity/commerce/outbox/HTTP integration suites"
