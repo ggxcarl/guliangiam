@@ -741,8 +741,10 @@ MYSQL_TYPE_MAP = {
     "INT": "INT",
     "INTEGER": "INT",
     "BOOLEAN": "TINYINT(1)",
-    "TIMESTAMPTZ": "TIMESTAMP",
-    "TIMESTAMP": "TIMESTAMP",
+    # PG TIMESTAMPTZ 保留微秒；MySQL 不带精度的 TIMESTAMP 会截断到秒，让同秒
+    # 审计/事件时间线失去稳定排序。TIMESTAMP(6) 同时保留既有 UTC 时区转换语义。
+    "TIMESTAMPTZ": "TIMESTAMP(6)",
+    "TIMESTAMP": "TIMESTAMP(6)",
     "DATE": "DATE",
     "JSONB": "JSON",
     "JSON": "JSON",
@@ -974,8 +976,13 @@ def _mysql_clean_default(val: str, logical_type: str = "") -> str:
     # 去掉 PostgreSQL 类型转换：::jsonb, ::text, ::uuid, ::timestamptz 等
     while "::" in v:
         v = v.rsplit("::", 1)[0]
-    # PostgreSQL now() → MySQL CURRENT_TIMESTAMP
-    v = re.sub(r'\bnow\(\)', 'CURRENT_TIMESTAMP', v, flags=re.IGNORECASE)
+    # PostgreSQL now() → 与目标时间列精度一致的 MySQL CURRENT_TIMESTAMP(6)。
+    v = re.sub(
+        r'\bnow\(\)',
+        'CURRENT_TIMESTAMP(6)' if mysql_type.startswith("TIMESTAMP(6)") else 'CURRENT_TIMESTAMP',
+        v,
+        flags=re.IGNORECASE,
+    )
     # PostgreSQL INTERVAL '24 hours' / '1 day' → MySQL INTERVAL 24 HOUR / INTERVAL 1 DAY
     def _fix_interval(m):
         num = m.group(1)
@@ -984,15 +991,16 @@ def _mysql_clean_default(val: str, logical_type: str = "") -> str:
         unit = unit.replace("S", "")  # hours → HOUR, days → DAY
         return f"INTERVAL {num} {unit}"
     v = re.sub(r"INTERVAL\s+'(\d+)\s+(\w+)'", _fix_interval, v, flags=re.IGNORECASE)
-    if mysql_type.startswith("TIMESTAMP") and v != "CURRENT_TIMESTAMP":
+    current_timestamp = "CURRENT_TIMESTAMP(6)" if mysql_type.startswith("TIMESTAMP(6)") else "CURRENT_TIMESTAMP"
+    if mysql_type.startswith("TIMESTAMP") and v != current_timestamp:
         interval_default = re.fullmatch(
-            r"CURRENT_TIMESTAMP\s*([+-])\s*INTERVAL\s+(\d+)\s+"
+            r"CURRENT_TIMESTAMP(?:\(\d+\))?\s*([+-])\s*INTERVAL\s+(\d+)\s+"
             r"(MICROSECOND|SECOND|MINUTE|HOUR|DAY|WEEK|MONTH|QUARTER|YEAR)",
             v,
         )
         if interval_default is None:
             raise SchemaError(f"MySQL TIMESTAMP 默认值必须为 CURRENT_TIMESTAMP 或其 INTERVAL 表达式: {val}")
-        return f"((CURRENT_TIMESTAMP {interval_default.group(1)} INTERVAL {interval_default.group(2)} {interval_default.group(3)}))"
+        return f"(({current_timestamp} {interval_default.group(1)} INTERVAL {interval_default.group(2)} {interval_default.group(3)}))"
     return v
 
 

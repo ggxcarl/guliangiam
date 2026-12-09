@@ -3,7 +3,6 @@ package outbox
 import (
 	"fmt"
 
-	"github.com/guliangiam/guliangiam/internal/infra/dialect"
 	mysqlshared "github.com/guliangiam/guliangiam/internal/infra/mysql/shared"
 )
 
@@ -23,11 +22,15 @@ INSERT INTO ` + "`outbox`" + ` (
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW(), 1)
 `
 
-	// sqlLockBatch_Pick — 先 SELECT 哪些行要锁（方言敏感：锁语法经 Dialect 生成）
+	// sqlLockBatch_Pick — 在当前事务内选中并锁定待领取/租约过期的行。
+	// 第一个参数是 TTL 微秒数，最后一个参数是 LIMIT；FOR UPDATE SKIP LOCKED
+	// 必须与后续 UPDATE/回读处于同一事务和连接，否则行锁无法保护领取过程。
 	sqlLockBatch_Pick = `
 SELECT id
 FROM ` + "`outbox`" + `
-WHERE status = 'pending' AND available_at <= NOW()
+WHERE (status = 'pending' AND available_at <= NOW(6))
+   OR (status = 'processing'
+       AND (locked_at IS NULL OR locked_at < DATE_SUB(NOW(6), INTERVAL ? MICROSECOND)))
 ORDER BY created_at ASC
 LIMIT ?
 ` + mysqlshared.Dialect.ForUpdateSkipLocked() + `
@@ -39,8 +42,8 @@ UPDATE ` + "`outbox`" + `
 SET
     status      = 'processing',
     locked_by   = ?,
-    locked_at   = NOW(),
-    updated_at  = NOW(),
+    locked_at   = NOW(6),
+    updated_at  = NOW(6),
     revision    = revision + 1
 WHERE id IN (__PICKED_IDS__)
 `
@@ -89,7 +92,7 @@ FROM %s
 WHERE id = ?
 %s
 `, "`outbox_dead_letters`", "`outbox`",
-		mysqlshared.Dialect.Upsert(dialect.DialectUpsert{DoNothing: true}, nil))
+		"ON DUPLICATE KEY UPDATE id = id")
 
 	sqlMarkDead_Outbox = `
 UPDATE ` + "`outbox`" + `

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,12 @@ func newMockDB(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
 	db, mock, err := sqlmock.New()
 	assert.NoError(t, err)
 	return db, mock
+}
+
+func TestQueryTryAcquireUsesSuffixConflictClause(t *testing.T) {
+	upper := strings.ToUpper(QueryTryAcquire)
+	assert.NotContains(t, upper, "VALUES\nINSERT IGNORE")
+	assert.Contains(t, upper, "ON DUPLICATE KEY UPDATE ID = ID")
 }
 
 func TestRepository_TryAcquireInsertUsesExecAndReadsCreatedRecord(t *testing.T) {

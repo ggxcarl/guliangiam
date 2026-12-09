@@ -112,9 +112,11 @@ func TestRepository_LockBatch_Empty(t *testing.T) {
 	db, mock := newMockDB(t)
 	defer db.Close()
 
+	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id\nFROM `outbox`")).
-		WithArgs(10).
+		WithArgs(int64(30_000_000), 10).
 		WillReturnRows(sqlmock.NewRows([]string{"id"})) // 空结果
+	mock.ExpectCommit()
 
 	r := NewRepository(db)
 	items, err := r.LockBatch(context.Background(), 10, "worker-1", 30*time.Second)
@@ -126,9 +128,10 @@ func TestRepository_LockBatch_HappyPath(t *testing.T) {
 	db, mock := newMockDB(t)
 	defer db.Close()
 
+	mock.ExpectBegin()
 	// Step 1: pick IDs
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id\nFROM `outbox`")).
-		WithArgs(5).
+		WithArgs(int64(30_000_000), 5).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).
 			AddRow("evt-1").
 			AddRow("evt-2"))
@@ -144,6 +147,7 @@ func TestRepository_LockBatch_HappyPath(t *testing.T) {
 		WillReturnRows(sqlmock.NewRows(outboxCols).
 			AddRow(newOutboxRow("evt-1", "org-1", "webhook", "wh-1", "wh.created")...).
 			AddRow(newOutboxRow("evt-2", "org-1", "webhook", "wh-2", "wh.created")...))
+	mock.ExpectCommit()
 
 	r := NewRepository(db)
 	items, err := r.LockBatch(context.Background(), 5, "worker-1", 30*time.Second)

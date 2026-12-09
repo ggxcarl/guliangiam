@@ -10,14 +10,24 @@ gen_schema.py 的单元测试 — 验证新增列等可加性变更支持
 from __future__ import annotations
 
 import copy
+import importlib.util
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from scripts import gen_schema  # noqa: E402
+
+_SCHEMA_DB_SPEC = importlib.util.spec_from_file_location(
+    "check_schema_vs_db", Path(__file__).with_name("check-schema-vs-db.py")
+)
+assert _SCHEMA_DB_SPEC is not None and _SCHEMA_DB_SPEC.loader is not None
+check_schema_vs_db = importlib.util.module_from_spec(_SCHEMA_DB_SPEC)
+sys.modules[_SCHEMA_DB_SPEC.name] = check_schema_vs_db
+_SCHEMA_DB_SPEC.loader.exec_module(check_schema_vs_db)
 
 
 class RollbackSafetyTests(unittest.TestCase):
@@ -582,7 +592,51 @@ class MysqlDefaultAndCheckRenderingTests(unittest.TestCase):
             "name": "expires_at", "type": "TIMESTAMPTZ", "nullable": False,
             "default": "now() + INTERVAL '24 hours'",
         })
-        self.assertIn("DEFAULT ((CURRENT_TIMESTAMP + INTERVAL 24 HOUR))", rendered)
+        self.assertIn("TIMESTAMP(6)", rendered)
+        self.assertIn("DEFAULT ((CURRENT_TIMESTAMP(6) + INTERVAL 24 HOUR))", rendered)
+
+    def test_timestamp_defaults_match_microsecond_precision(self) -> None:
+        rendered = gen_schema.render_column_mysql({
+            "name": "created_at", "type": "TIMESTAMPTZ", "nullable": False,
+            "default": "now()",
+        })
+        self.assertIn("TIMESTAMP(6)", rendered)
+        self.assertIn("DEFAULT CURRENT_TIMESTAMP(6)", rendered)
+
+    def test_runtime_mysql_audit_detects_timestamp_precision_and_nullability(self) -> None:
+        yaml_tables = {
+            "audit_records": {
+                "rls": False,
+                "cols": {"created_at"},
+                "columns": {
+                    "created_at": {
+                        "name": "created_at", "type": "TIMESTAMPTZ", "nullable": False,
+                    },
+                },
+            },
+        }
+        db_tables = {"audit_records": {"rls": False, "frls": False}}
+        db_cols = {"audit_records": {"created_at"}}
+        valid = {
+            ("audit_records", "created_at"): {
+                "type": "timestamp(6)", "nullable": False,
+            },
+        }
+        issues, _, _, _, _ = check_schema_vs_db.audit(
+            yaml_tables, db_tables, db_cols, "mysql", valid,
+        )
+        self.assertEqual([], issues)
+
+        drifted = {
+            ("audit_records", "created_at"): {
+                "type": "timestamp", "nullable": True,
+            },
+        }
+        issues, _, _, _, _ = check_schema_vs_db.audit(
+            yaml_tables, db_tables, db_cols, "mysql", drifted,
+        )
+        self.assertTrue(any("类型 [audit_records.created_at]" in item for item in issues))
+        self.assertTrue(any("可空性 [audit_records.created_at]" in item for item in issues))
 
     def test_unsupported_timestamp_expression_is_rejected(self) -> None:
         with self.assertRaises(gen_schema.SchemaError):

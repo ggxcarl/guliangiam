@@ -1,10 +1,5 @@
 package idempotency
 
-import (
-	"github.com/guliangiam/guliangiam/internal/infra/dialect"
-	mysqlshared "github.com/guliangiam/guliangiam/internal/infra/mysql/shared"
-)
-
 // MySQL 8.4+ SQL for idempotency_keys.
 // Mirrors internal/infra/postgres/idempotency/sql.go.
 
@@ -47,7 +42,7 @@ var QueryTryAcquire = `
 					 request_method, request_path, request_hash,
 					 status, expires_at)
 			VALUES (?, ?, ?, ?, ?, ?, ?, 'in_progress', DATE_ADD(NOW(), INTERVAL 24 HOUR))
-` + mysqlshared.Dialect.Upsert(dialect.DialectUpsert{DoNothing: true}, nil) + `
+ON DUPLICATE KEY UPDATE id = id
 `
 
 // QueryDeleteExpired removes expired idempotency rows in bounded batches.

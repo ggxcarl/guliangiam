@@ -17,4 +17,10 @@ func TestMarkDeadLetterCopiesOrganizationID(t *testing.T) {
 	if !strings.Contains(sqlMarkDead_Letter, selectLine) {
 		t.Fatalf("dead letter SELECT 未复制 organization_id: %s", sqlMarkDead_Letter)
 	}
+	if !strings.Contains(sqlMarkDead_Letter, "ON DUPLICATE KEY UPDATE id = id") {
+		t.Fatalf("dead letter 必须使用 MySQL 后缀冲突子句: %s", sqlMarkDead_Letter)
+	}
+	if strings.Contains(sqlMarkDead_Letter, "INSERT IGNORE") {
+		t.Fatalf("DoNothing 方言片段是前缀，不能拼在 SELECT 之后: %s", sqlMarkDead_Letter)
+	}
 }
