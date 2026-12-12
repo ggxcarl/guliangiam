@@ -32,6 +32,12 @@ const (
 	mysqlVerifyRuleID      = "01a0ea76-0c00-7000-8000-00000000f008"
 	mysqlVerifyChannelID   = "01a0ea76-0c00-7000-8000-00000000f009"
 	mysqlVerifyIdempotency = "01a0ea76-0c00-7000-8000-00000000f00a"
+	mysqlVerifyUser2ID     = "01a0ea76-0c00-7000-8000-00000000f00b"
+	mysqlVerifyAdmin2ID    = "01a0ea76-0c00-7000-8000-00000000f00c"
+	mysqlVerifyScope2ID    = "01a0ea76-0c00-7000-8000-00000000f00d"
+	mysqlVerifyPaymentID   = "01a0ea76-0c00-7000-8000-00000000f00e"
+	mysqlVerifyBatchID     = "01a0ea76-0c00-7000-8000-00000000f00f"
+	mysqlVerifyItemID      = "01a0ea76-0c00-7000-8000-00000000f010"
 	mysqlVerifyPassword    = "MySQL-Verify-2026!"
 )
 
@@ -106,6 +112,38 @@ m = g(r.sub, p.sub, r.dom) && r.dom == p.dom && r.obj == p.obj && r.act == p.act
 		(id, enforcer_id, ptype, v0, v1, v2, v3)
 		VALUES (?, ?, 'p', 'mysql-admin', 'mysql-verify', '*', '*')`,
 		mysqlVerifyRuleID, mysqlVerifyEnforcerID)
+
+	// Second distinct platform admin for the recon maker/checker approval.
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO users
+		(id, organization_id, username, user_type, status, is_admin, is_verified)
+		VALUES (?, ?, 'mysql-approver', 'human', 'active', true, true)`, mysqlVerifyUser2ID, mysqlVerifyOrgID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO user_credentials
+		(user_id, password_hash, password_algo, password_updated_at, need_update_password)
+		VALUES (?, ?, 'argon2id', NOW(6), false)`, mysqlVerifyUser2ID, hash)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO platform_admins (id, user_id, created_by, is_active)
+		VALUES (?, ?, ?, true)`, mysqlVerifyAdmin2ID, mysqlVerifyUser2ID, mysqlVerifyUserID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO platform_admin_scopes
+		(id, platform_admin_id, scope_type, target_tenants, expires_at, approved_by, approved_at, is_bootstrap)
+		VALUES (?, ?, 'all', JSON_ARRAY(), DATE_ADD(NOW(6), INTERVAL 1 YEAR), NULL, NULL, true)`,
+		mysqlVerifyScope2ID, mysqlVerifyAdmin2ID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO casbin_rules
+		(id, enforcer_id, ptype, v0, v1, v2, v3)
+		VALUES (?, ?, 'p', 'mysql-approver', 'mysql-verify', '*', '*')`,
+		"01a0ea76-0c00-7000-8000-00000000f011", mysqlVerifyEnforcerID)
+
+	// Payment history and a resolved-ready reconciliation item.
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO payments
+		(id, organization_id, name, display_name, provider, type, products, currency, price, status, created_at, updated_at, revision)
+		VALUES (?, ?, 'http-payment', 'HTTP Payment', 'alipay', 'one-time', JSON_ARRAY(), 'CNY', 10.0000, 'succeeded', NOW(6), NOW(6), 1)`,
+		mysqlVerifyPaymentID, mysqlVerifyOrgID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO pay_recon_batches
+		(id, organization_id, channel, batch_date, status, diff_count, created_at, updated_at, revision)
+		VALUES (?, ?, 'alipay', CURDATE(), 'completed', 1, NOW(6), NOW(6), 1)`,
+		mysqlVerifyBatchID, mysqlVerifyOrgID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO pay_recon_items
+		(id, batch_id, diff_type, local_payment_id, channel_amount, local_amount, resolved, resolution_state, created_at)
+		VALUES (?, ?, 'amount_mismatch', ?, 11.0000, 10.0000, false, 'pending', NOW(6))`,
+		mysqlVerifyItemID, mysqlVerifyBatchID, mysqlVerifyPaymentID)
 }
 
 func cleanupMySQLVerifyAdmin(t *testing.T, db *sql.DB) {
@@ -118,18 +156,21 @@ func cleanupMySQLVerifyAdmin(t *testing.T, db *sql.DB) {
 		args  []any
 	}{
 		{`DELETE FROM idempotency_keys WHERE idempotency_key = ? OR organization_id = ?`, []any{mysqlVerifyIdempotency, mysqlVerifyOrgID}},
+		{`DELETE FROM pay_recon_items WHERE batch_id = ?`, []any{mysqlVerifyBatchID}},
+		{`DELETE FROM pay_recon_batches WHERE id = ? OR organization_id = ?`, []any{mysqlVerifyBatchID, mysqlVerifyOrgID}},
+		{`DELETE FROM payments WHERE id = ? OR organization_id = ?`, []any{mysqlVerifyPaymentID, mysqlVerifyOrgID}},
 		{`DELETE FROM pay_channel_configs WHERE id = ? OR organization_id = ?`, []any{mysqlVerifyChannelID, mysqlVerifyOrgID}},
 		{`DELETE FROM casbin_rules WHERE enforcer_id = ?`, []any{mysqlVerifyEnforcerID}},
 		{`DELETE FROM enforcers WHERE id = ?`, []any{mysqlVerifyEnforcerID}},
 		{`DELETE FROM models WHERE id = ?`, []any{mysqlVerifyModelID}},
-		{`DELETE FROM platform_admin_scopes WHERE platform_admin_id = ?`, []any{mysqlVerifyAdminID}},
-		{`DELETE FROM platform_admins WHERE id = ?`, []any{mysqlVerifyAdminID}},
-		{`DELETE FROM sessions WHERE user_id = ?`, []any{mysqlVerifyUserID}},
-		{`DELETE FROM user_credentials WHERE user_id = ?`, []any{mysqlVerifyUserID}},
-		{`DELETE FROM user_profiles WHERE user_id = ?`, []any{mysqlVerifyUserID}},
+		{`DELETE FROM platform_admin_scopes WHERE platform_admin_id IN (?, ?)`, []any{mysqlVerifyAdminID, mysqlVerifyAdmin2ID}},
+		{`DELETE FROM platform_admins WHERE id IN (?, ?)`, []any{mysqlVerifyAdminID, mysqlVerifyAdmin2ID}},
+		{`DELETE FROM sessions WHERE user_id IN (?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID}},
+		{`DELETE FROM user_credentials WHERE user_id IN (?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID}},
+		{`DELETE FROM user_profiles WHERE user_id IN (?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID}},
 		{`DELETE FROM records WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM outbox WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
-		{`DELETE FROM users WHERE id = ?`, []any{mysqlVerifyUserID}},
+		{`DELETE FROM users WHERE id IN (?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID}},
 		{`DELETE FROM applications WHERE id = ?`, []any{mysqlVerifyAppID}},
 		{`DELETE FROM organizations WHERE id = ?`, []any{mysqlVerifyOrgID}},
 	}
@@ -250,4 +291,83 @@ func TestMySQLHTTPLoginManagementReadAndPaymentConfig(t *testing.T) {
 	getBody, _ := io.ReadAll(getResp.Body)
 	_ = getResp.Body.Close()
 	require.Equal(t, http.StatusOK, getResp.StatusCode, string(getBody))
+
+	// Payment history must use the MySQL repository and trusted tenant scope.
+	paymentsResp := mysqlVerifyRequest(t, client, http.MethodGet,
+		server.URL+"/api/v1/payments?organizationId="+mysqlVerifyOrgID+"&page=1&pageSize=10", csrf, "", nil)
+	paymentsBody, _ := io.ReadAll(paymentsResp.Body)
+	_ = paymentsResp.Body.Close()
+	require.Equal(t, http.StatusOK, paymentsResp.StatusCode, string(paymentsBody))
+	require.Contains(t, string(paymentsBody), mysqlVerifyPaymentID)
+
+	resolveResp := mysqlVerifyRequest(t, client, http.MethodPost,
+		server.URL+"/api/v1/pay-recon-items/"+mysqlVerifyItemID+":resolve?organizationId="+mysqlVerifyOrgID,
+		csrf, "01a0ea76-0c00-7000-8000-00000000f012", map[string]any{"note": "verified against channel report"})
+	resolveBody, _ := io.ReadAll(resolveResp.Body)
+	_ = resolveResp.Body.Close()
+	require.Equal(t, http.StatusOK, resolveResp.StatusCode, string(resolveBody))
+
+	// The resolver cannot self-approve; the distinct approver must log in and
+	// complete the second-person review through the real HTTP stack.
+	selfApproveResp := mysqlVerifyRequest(t, client, http.MethodPost,
+		server.URL+"/api/v1/pay-recon-items/"+mysqlVerifyItemID+":approve?organizationId="+mysqlVerifyOrgID,
+		csrf, "01a0ea76-0c00-7000-8000-00000000f013", map[string]any{})
+	_, _ = io.Copy(io.Discard, selfApproveResp.Body)
+	_ = selfApproveResp.Body.Close()
+	require.Equal(t, http.StatusUnprocessableEntity, selfApproveResp.StatusCode)
+
+	approverJar, err := cookiejar.New(nil)
+	require.NoError(t, err)
+	approverClient := &http.Client{Jar: approverJar, Timeout: 20 * time.Second}
+	approverCSRFResp := mysqlVerifyRequest(t, approverClient, http.MethodGet, server.URL+"/api/v1/auth/contact", "", "", nil)
+	_, _ = io.Copy(io.Discard, approverCSRFResp.Body)
+	_ = approverCSRFResp.Body.Close()
+	var approverCSRF string
+	for _, cookie := range approverCSRFResp.Cookies() {
+		if cookie.Name == "csrf_token" {
+			approverCSRF = cookie.Value
+		}
+	}
+	require.NotEmpty(t, approverCSRF)
+	approverLoginResp := mysqlVerifyRequest(t, approverClient, http.MethodPost, server.URL+"/api/v1/auth/login", approverCSRF, "", map[string]string{
+		"applicationId": mysqlVerifyAppID, "organizationSlug": "mysql-verify",
+		"username": "mysql-approver", "password": mysqlVerifyPassword,
+	})
+	approverLoginBody, _ := io.ReadAll(approverLoginResp.Body)
+	_ = approverLoginResp.Body.Close()
+	require.Equal(t, http.StatusOK, approverLoginResp.StatusCode, string(approverLoginBody))
+
+	approveResp := mysqlVerifyRequest(t, approverClient, http.MethodPost,
+		server.URL+"/api/v1/pay-recon-items/"+mysqlVerifyItemID+":approve?organizationId="+mysqlVerifyOrgID,
+		approverCSRF, "01a0ea76-0c00-7000-8000-00000000f014", map[string]any{})
+	approveBody, _ := io.ReadAll(approveResp.Body)
+	_ = approveResp.Body.Close()
+	require.Equal(t, http.StatusOK, approveResp.StatusCode, string(approveBody))
+
+	var resolutionState, approvedBy string
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT resolution_state, approved_by FROM pay_recon_items WHERE id=?`, mysqlVerifyItemID).
+		Scan(&resolutionState, &approvedBy))
+	require.Equal(t, "approved", resolutionState)
+	require.Equal(t, mysqlVerifyUser2ID, approvedBy)
+	var approvalRecords, approvalOutbox int
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM records WHERE organization_id=? AND action='payment.recon.item.approved' AND resource_id=?`,
+		mysqlVerifyOrgID, mysqlVerifyItemID).Scan(&approvalRecords))
+	require.Equal(t, 1, approvalRecords)
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM outbox WHERE organization_id=? AND event_type='payment.recon.item.approved' AND aggregate_id=?`,
+		mysqlVerifyOrgID, mysqlVerifyItemID).Scan(&approvalOutbox))
+	require.Equal(t, 1, approvalOutbox)
+
+	// A forged organization query must not expose the batch items to another
+	// tenant. Use a second nonexistent-but-well-formed UUID: MySQL has no RLS,
+	// so the explicit organization predicate is the boundary under test.
+	forgedResp := mysqlVerifyRequest(t, client, http.MethodGet,
+		server.URL+"/api/v1/pay-recon-batches/"+mysqlVerifyBatchID+"/items?organizationId=00000000-0000-7000-8000-000000009999",
+		csrf, "", nil)
+	_, _ = io.Copy(io.Discard, forgedResp.Body)
+	_ = forgedResp.Body.Close()
+	require.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, forgedResp.StatusCode,
+		"a forged foreign organization must be rejected before or at the tenant-scoped query")
 }
