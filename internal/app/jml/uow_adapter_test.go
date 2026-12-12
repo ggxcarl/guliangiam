@@ -132,6 +132,16 @@ func TestSafeUserPayload_ForbiddenIsInactive(t *testing.T) {
 	assert.Equal(t, false, payload["active"])
 }
 
+func TestSafeUserPayload_DisabledStatusIsInactive(t *testing.T) {
+	raw := SafeUserPayload(&usersdomain.User{
+		ID:     "u-1",
+		Status: string(usersdomain.UsersStateDisabled_State),
+	})
+	var payload map[string]any
+	require.NoError(t, json.Unmarshal(raw, &payload))
+	assert.Equal(t, false, payload["active"])
+}
+
 // ── roleBindingAdapter 能力断言 ─────────────────────────────────────────
 
 func TestNewRoleBindingAdapter_CapabilityMissing(t *testing.T) {

@@ -38,6 +38,7 @@ func TestService_DeleteUser_DeactivatesAndRevokesCredentials(t *testing.T) {
 
 	tokensRepo := tokensmock.NewMockRepository(ctrl)
 	uowMock.EXPECT().Tokens().Return(tokensRepo)
+	tokensRepo.EXPECT().RevokeRefreshByUser(gomock.Any(), "user-1", scimTestNow).Return(int64(2), nil)
 	tokensRepo.EXPECT().RevokeByQuery(gomock.Any(), gomock.Any(), scimTestNow).Return(int64(3), nil)
 
 	require.NoError(t, svc.DeleteUser(context.Background(), "org-1", "user-1"))

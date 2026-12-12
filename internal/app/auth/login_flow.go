@@ -114,7 +114,7 @@ func (s *Service) Login(ctx context.Context, command LoginCommand) (*LoginResult
 				}
 
 				// Pre-login checks before password verification.
-				if !isUserAllowedToLogin(preUser.Status, preUser.IsForbidden) {
+				if !preUser.CanLogin() {
 					return apperrors.NewUnauthorized("user cannot sign in")
 				}
 				if preOrg.DisableSignin {

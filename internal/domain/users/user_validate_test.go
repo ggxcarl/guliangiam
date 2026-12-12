@@ -60,6 +60,32 @@ func TestUser_CanLogin(t *testing.T) {
 		assert.False(t, u.CanLogin())
 	})
 
+	t.Run("deleted_flag_cannot_login", func(t *testing.T) {
+		u := User{IsDeleted: true}
+		assert.False(t, u.CanLogin())
+	})
+
+	t.Run("inactive_directory_states_cannot_login", func(t *testing.T) {
+		for _, status := range []string{
+			string(UsersStateDisabled_State),
+			string(UsersStateLocked_State),
+			string(UsersStatePendingVerification_State),
+		} {
+			u := User{Status: status}
+			assert.False(t, u.CanLogin(), "status %q must not login", status)
+		}
+	})
+
+	t.Run("active_status_is_case_insensitive", func(t *testing.T) {
+		u := User{Status: " AcTiVe "}
+		assert.True(t, u.CanLogin())
+	})
+
+	t.Run("nil_user_cannot_login", func(t *testing.T) {
+		var u *User
+		assert.False(t, u.CanLogin())
+	})
+
 	t.Run("forbidden_and_deleted_cannot_login", func(t *testing.T) {
 		now := time.Now()
 		u := User{IsForbidden: true, DeletedAt: &now}

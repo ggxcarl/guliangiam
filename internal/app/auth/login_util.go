@@ -36,7 +36,7 @@ func checkLoginAdmission(ctx context.Context, tx appuow.UnitOfWork, organization
 	if locked {
 		return genericLoginFailureError()
 	}
-	if !isUserAllowedToLogin(user.Status, user.IsForbidden) {
+	if !user.CanLogin() {
 		return apperrors.NewUnauthorized("user cannot sign in")
 	}
 	if organization.DisableSignin {

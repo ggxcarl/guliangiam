@@ -1,6 +1,7 @@
 package users
 
 import (
+	"strings"
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
@@ -233,9 +234,23 @@ func (u *User) SoftDeleted() bool {
 	return u.DeletedAt != nil
 }
 
-// CanLogin returns true if the user is allowed to login (not forbidden, not deleted).
+// IsActiveDirectoryState applies the shared login admission rule to the
+// account status field. Empty/active is allowed; disabled, locked and
+// pending_verification are not. Callers still check IsForbidden/DeletedAt.
+func (u *User) IsActiveDirectoryState() bool {
+	if u == nil {
+		return false
+	}
+	status := strings.TrimSpace(u.Status)
+	return status == "" || strings.EqualFold(status, string(UsersStateActive_State))
+}
+
+// CanLogin returns true if the user is allowed to establish or refresh a
+// session: not forbidden, not soft-deleted (either representation) and in an
+// active directory state. It is the single admission rule shared by every
+// login channel, session liveness and token refresh.
 func (u *User) CanLogin() bool {
-	return !u.IsForbidden && !u.SoftDeleted()
+	return u != nil && !u.IsForbidden && !u.IsDeleted && !u.SoftDeleted() && u.IsActiveDirectoryState()
 }
 
 // IsVerifiedIdentified returns true if the user has passed real-name verification.

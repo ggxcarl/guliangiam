@@ -181,6 +181,10 @@ func wireDomains(
 	authService.Outbox = outboxRepo
 
 	ldapService := appldaps.NewService(clockProvider, uuidGenerator, unitOfWork)
+	// Directory disable must trigger the same transactional Leaver/revocation
+	// as SCIM and management user updates; MySQL without role-binding
+	// capability falls back to direct session/token revocation inside ldaps.
+	ldapService.JML = jmlLifecycleFor(unitOfWork, clockProvider)
 	ldapService.LDAPClient = infraldap.NewClient()
 	ldapService.LDAPSyncer = infraldap.NewSyncer()
 	agentService := appagents.NewService(clockProvider, uuidGenerator, unitOfWork)

@@ -299,7 +299,7 @@ func (s *Service) loginWithProviderInTx(ctx context.Context, tx appuow.UnitOfWor
 	}
 
 	// 7. Check if user is allowed to login.
-	if !isUserAllowedToLogin(user.Status, user.IsForbidden) {
+	if !user.CanLogin() {
 		return nil, apperrors.NewForbidden("user cannot sign in")
 	}
 	if err := checkPaidUserSubscription(ctx, tx, user, now); err != nil {

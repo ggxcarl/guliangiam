@@ -143,19 +143,35 @@ func TestInvalidChallengeError(t *testing.T) {
 	}
 }
 
-func TestIsUserAllowedToLogin(t *testing.T) {
-	if !isUserAllowedToLogin("active", false) {
-		t.Error("expected true for active status")
+func TestLoginAdmissionUsesSharedUserRule(t *testing.T) {
+	cases := []struct {
+		name string
+		user *userdomain.User
+		want bool
+	}{
+		{name: "active", user: &userdomain.User{Status: "active"}, want: true},
+		{name: "empty status legacy", user: &userdomain.User{}, want: true},
+		{name: "case and whitespace insensitive", user: &userdomain.User{Status: " ACTIVE "}, want: true},
+		{name: "forbidden", user: &userdomain.User{Status: "active", IsForbidden: true}, want: false},
+		{name: "disabled", user: &userdomain.User{Status: "disabled"}, want: false},
+		{name: "locked", user: &userdomain.User{Status: "locked"}, want: false},
+		{name: "pending verification", user: &userdomain.User{Status: "pending_verification"}, want: false},
+		{name: "soft deleted timestamp", user: &userdomain.User{Status: "active", DeletedAt: ptrTime()}, want: false},
+		{name: "deleted flag", user: &userdomain.User{Status: "active", IsDeleted: true}, want: false},
+		{name: "nil user", user: nil, want: false},
 	}
-	if !isUserAllowedToLogin("", false) {
-		t.Error("expected true for empty status")
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.user.CanLogin(); got != tc.want {
+				t.Fatalf("CanLogin() = %v, want %v", got, tc.want)
+			}
+		})
 	}
-	if isUserAllowedToLogin("active", true) {
-		t.Error("expected false for forbidden")
-	}
-	if isUserAllowedToLogin("suspended", false) {
-		t.Error("expected false for suspended")
-	}
+}
+
+func ptrTime() *time.Time {
+	now := time.Now()
+	return &now
 }
 
 func TestCheckApplicationTagAccess_NoTags(t *testing.T) {

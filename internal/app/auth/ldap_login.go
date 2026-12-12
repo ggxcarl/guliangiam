@@ -189,7 +189,7 @@ func (s *Service) LoginWithLDAP(ctx context.Context, command LdapLoginCommand) (
 		}
 
 		// 6. Check if user is allowed to login.
-		if !isUserAllowedToLogin(user.Status, user.IsForbidden) {
+		if !user.CanLogin() {
 			return apperrors.NewForbidden("user cannot sign in")
 		}
 

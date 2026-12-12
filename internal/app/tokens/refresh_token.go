@@ -96,8 +96,7 @@ func (s *Service) RefreshAccessToken(ctx context.Context, command RefreshAccessT
 		if err != nil {
 			return err
 		}
-		if user == nil || user.SoftDeleted() || user.IsForbidden ||
-			(strings.TrimSpace(user.Status) != "" && !strings.EqualFold(strings.TrimSpace(user.Status), "active")) {
+		if !user.CanLogin() {
 			// Disabling/locking/deleting a user must invalidate the refresh
 			// grant even when a revocation worker failed or the state came from
 			// SCIM/directory sync. Return the same invalid-grant shape as a

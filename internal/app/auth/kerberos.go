@@ -87,7 +87,7 @@ func (s *Service) KerberosLogin(ctx context.Context, command KerberosLoginComman
 			return apperrors.NewUnauthorized("user not found for Kerberos principal")
 		}
 
-		if !isUserAllowedToLogin(user.Status, user.IsForbidden) {
+		if !user.CanLogin() {
 			return apperrors.NewForbidden("user cannot sign in")
 		}
 		if err := checkPaidUserSubscription(ctx, tx, user, now); err != nil {

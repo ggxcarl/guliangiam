@@ -85,7 +85,7 @@ func (s *Service) DeleteUser(ctx context.Context, command DeleteUserCommand) err
 			if err := s.JML.OnUserDeactivated(ctx, tx, user.ID, user.OrganizationID, jml.SafeUserPayload(user)); err != nil {
 				return err
 			}
-		} else if err := revokeUserAccess(tx, ctx, user, now); err != nil {
+		} else if err := jml.RevokeUserAccessWithoutLeaver(ctx, tx, user.ID, now); err != nil {
 			return err
 		}
 

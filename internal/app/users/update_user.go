@@ -2,12 +2,9 @@ package users
 
 import (
 	"context"
-	"strings"
-	"time"
 
 	"github.com/guliangiam/guliangiam/internal/app/jml"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
-	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
@@ -221,7 +218,7 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 				if err := s.JML.OnUserDeactivated(ctx, tx, user.ID, user.OrganizationID, jml.SafeUserPayload(user)); err != nil {
 					return err
 				}
-			} else if err := revokeUserAccess(tx, ctx, user, s.Clock.Now()); err != nil {
+			} else if err := jml.RevokeUserAccessWithoutLeaver(ctx, tx, user.ID, s.Clock.Now()); err != nil {
 				return err
 			}
 		}
@@ -232,33 +229,5 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 // userDeactivated mirrors the login admission rule: empty/active may sign in;
 // disabled, locked, pending verification, forbidden and deleted may not.
 func userDeactivated(user *userdomain.User) bool {
-	if user == nil || user.IsForbidden || user.SoftDeleted() || user.IsDeleted {
-		return true
-	}
-	status := strings.TrimSpace(user.Status)
-	return status != "" && !strings.EqualFold(status, string(userdomain.UsersStateActive_State))
-}
-
-// revokeUserAccess is the MySQL/no-JML fallback for the same security effect
-// JML provides on PostgreSQL: all sessions, refresh tokens and access tokens
-// die in the same transaction as the user-state write.
-func revokeUserAccess(tx appuow.UnitOfWork, ctx context.Context, user *userdomain.User, now time.Time) error {
-	// A nil repository means this composed UoW/test fixture does not expose the
-	// capability. Production PostgreSQL/MySQL always wires both; the session
-	// liveness check additionally rejects users whose state is inactive even
-	// when a deployment lacks the eager revocation capability.
-	if tx.Sessions() != nil {
-		if _, err := tx.Sessions().RevokeByUserExcept(ctx, user.ID, "", now); err != nil {
-			return err
-		}
-	}
-	if tx.Tokens() != nil {
-		if _, err := tx.Tokens().RevokeRefreshByUser(ctx, user.ID, now); err != nil {
-			return err
-		}
-		if _, err := tx.Tokens().RevokeByQuery(ctx, tokendomain.RevokeQuery{UserID: user.ID}, now); err != nil {
-			return err
-		}
-	}
-	return nil
+	return user == nil || user.IsForbidden || user.SoftDeleted() || user.IsDeleted || !user.IsActiveDirectoryState()
 }

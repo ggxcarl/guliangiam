@@ -38,15 +38,14 @@ func validateSessionUserLiveness(ctx context.Context, tx appuow.UnitOfWork, sess
 		}
 		return err
 	}
-	if user == nil || user.OrganizationID != session.OrganizationID || user.SoftDeleted() ||
-		!isUserAllowedToLogin(user.Status, user.IsForbidden) {
+	if user == nil || user.OrganizationID != session.OrganizationID || !user.CanLogin() {
 		return apperrors.NewUnauthorized("session user is inactive")
 	}
 	return nil
 }
 
 func validateAccountUserActive(user *userdomain.User) error {
-	if user == nil || user.SoftDeleted() || !isUserAllowedToLogin(user.Status, user.IsForbidden) {
+	if !user.CanLogin() {
 		return apperrors.NewUnauthorized("user account is inactive")
 	}
 	return nil

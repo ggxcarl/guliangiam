@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/guliangiam/guliangiam/internal/app/jml"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	"github.com/guliangiam/guliangiam/internal/domain/groups"
 	domain "github.com/guliangiam/guliangiam/internal/domain/ldaps"
@@ -211,6 +212,7 @@ func (s Service) upsertLDAPUser(ctx context.Context, orgID, ldapProviderID strin
 	}
 
 	if existingUser != nil {
+		wasDeactivated := !existingUser.CanLogin()
 		existingUser.Profile.DisplayName = mu.DisplayName
 		existingUser.Profile.Email = mu.Email
 		existingUser.Profile.Phone = mu.Phone
@@ -251,6 +253,16 @@ func (s Service) upsertLDAPUser(ctx context.Context, orgID, ldapProviderID strin
 			existingUser.Revision++
 			if err := tx.Users().Update(ctx, existingUser); err != nil {
 				return apperrors.WrapInternal(err, "update user")
+			}
+			// Directory disable is an authoritative active→inactive
+			// transition: revoke existing sessions/tokens in the same
+			// transaction instead of waiting for session liveness reads.
+			if !wasDeactivated && !existingUser.CanLogin() {
+				now := s.Clock.Now()
+				if s.JML != nil {
+					return s.JML.OnUserDeactivated(ctx, tx, existingUser.ID, orgID, jml.SafeUserPayload(existingUser))
+				}
+				return jml.RevokeUserAccessWithoutLeaver(ctx, tx, existingUser.ID, now)
 			}
 			return nil
 		})

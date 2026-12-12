@@ -235,7 +235,7 @@ func (s *Service) resolveQrScanner(ctx context.Context, tx appuow.UnitOfWork, qr
 		if err != nil || user == nil {
 			return nil, false, "", apperrors.NewUnauthorized("scanning account not found")
 		}
-		if !isUserAllowedToLogin(user.Status, user.IsForbidden) {
+		if !user.CanLogin() {
 			return nil, false, "", apperrors.NewForbidden("user cannot sign in")
 		}
 		// 二维码会话的组织即被登录应用的组织：不允许跨组织把会话换给别的组织的账号。
