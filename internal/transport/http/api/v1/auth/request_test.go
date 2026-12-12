@@ -385,6 +385,17 @@ func TestJwtBearerTokenRequest_ToCommand(t *testing.T) {
 	})
 }
 
+func TestDecodeTokenExchangeRequest_JSONWithoutContentType(t *testing.T) {
+	body := `{"grant_type":"urn:ietf:params:oauth:grant-type:token-exchange","subject_token":"subject","subject_token_type":"urn:ietf:params:oauth:token-type:access_token","client_id":"client","client_secret":"secret"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/tokens/token-exchange", strings.NewReader(body))
+	decoded, err := decodeTokenExchangeRequest(req)
+	assert.NoError(t, err)
+	assert.Equal(t, "subject", decoded.SubjectToken)
+	assert.Equal(t, "client", decoded.ClientID)
+	assert.Equal(t, "secret", decoded.ClientSecret)
+	assert.Equal(t, "client_secret_post", decoded.ClientAuthMethod)
+}
+
 func TestTokenExchangeRequest_ToCommand(t *testing.T) {
 	t.Run("maps_fields_correctly", func(t *testing.T) {
 		r := TokenExchangeRequest{

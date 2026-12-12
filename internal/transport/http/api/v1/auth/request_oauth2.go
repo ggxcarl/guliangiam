@@ -337,11 +337,11 @@ func (r TokenExchangeRequest) toCommand(httpRequest *http.Request) appauth.GetTo
 func decodeTokenExchangeRequest(r *http.Request) (TokenExchangeRequest, error) {
 	var request TokenExchangeRequest
 	contentType := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
-	if strings.HasPrefix(contentType, "application/json") {
-		if err := route.DecodeJSON(r, &request); err != nil {
-			return TokenExchangeRequest{}, err
-		}
-	} else {
+	// Preserve the original JSON convenience behavior for absent/non-form
+	// content types. Only the two standard form encodings use ParseForm; an
+	// empty header must not turn a JSON body into an empty request.
+	if strings.HasPrefix(contentType, "application/x-www-form-urlencoded") ||
+		strings.HasPrefix(contentType, "multipart/form-data") {
 		if err := r.ParseForm(); err != nil {
 			return TokenExchangeRequest{}, apperrors.NewInvalidArgument(err.Error())
 		}
@@ -360,6 +360,8 @@ func decodeTokenExchangeRequest(r *http.Request) (TokenExchangeRequest, error) {
 			ClientAssertionType: strings.TrimSpace(r.Form.Get("client_assertion_type")),
 			RequestedTokenType:  strings.TrimSpace(r.Form.Get("requested_token_type")),
 		}
+	} else if err := route.DecodeJSON(r, &request); err != nil {
+		return TokenExchangeRequest{}, err
 	}
 
 	basicClientID, basicClientSecret, hasBasic, basicErr := parseBasicClientCredentials(r)

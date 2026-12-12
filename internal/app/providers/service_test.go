@@ -580,14 +580,20 @@ func TestService_UpdateProviderConfig_PreservesMaskedSecret(t *testing.T) {
 		providers: []*domain.Provider{{ID: "prov-1", OrganizationID: "org-1", Name: "radius"}},
 		configs: []*domain.ProviderConfig{{
 			ProviderID: "prov-1", ConfigType: "radius",
-			Config: map[string]any{"sharedSecret": "real-secret", "timeout": 5},
+			Config: map[string]any{
+				"sharedSecret": "real-secret", "timeout": 5,
+				"items": []any{map[string]any{"sharedSecret": "real-secret"}},
+			},
 		}},
 	}
 	svc := Service{Clock: fakeClock{fixedTime: time.Now()}, UOW: &testUnitOfWork{providerRepo: repo}}
 
 	err := svc.UpdateProviderConfig(context.Background(), UpdateProviderConfigCommand{
 		ProviderID: "prov-1", OrganizationID: "org-1", ConfigType: "radius",
-		Config: map[string]any{"sharedSecret": maskedSecretSentinel, "timeout": 10},
+		Config: map[string]any{
+			"sharedSecret": maskedSecretSentinel, "timeout": 10,
+			"items": []any{map[string]any{"sharedSecret": maskedSecretSentinel}},
+		},
 	})
 	if err != nil {
 		t.Fatalf("UpdateProviderConfig() error = %v", err)
@@ -597,6 +603,10 @@ func TestService_UpdateProviderConfig_PreservesMaskedSecret(t *testing.T) {
 	}
 	if got := repo.configs[0].Config["timeout"]; got != 10 {
 		t.Fatalf("timeout = %v, want 10", got)
+	}
+
+	if got := repo.configs[0].Config["items"].([]any)[0].(map[string]any)["sharedSecret"]; got != "real-secret" {
+		t.Fatalf("array sharedSecret = %v, want preserved real value", got)
 	}
 
 	err = svc.UpdateProviderConfig(context.Background(), UpdateProviderConfigCommand{

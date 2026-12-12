@@ -508,25 +508,48 @@ func maskedConfigValue(value any) any {
 // intentionally; a new non-mask value rotates it. Keys omitted from a full
 // replacement are intentionally dropped, matching UpdateConfig semantics.
 func preserveMaskedProviderSecrets(stored, submitted map[string]any) map[string]any {
+	return preserveMaskedProviderSecretsWithin(stored, submitted, false)
+}
+
+func preserveMaskedProviderSecretsWithin(stored, submitted map[string]any, inheritedSensitive bool) map[string]any {
 	if submitted == nil {
 		return nil
 	}
 	result := make(map[string]any, len(submitted))
 	for key, submittedValue := range submitted {
 		storedValue, exists := stored[key]
-		if isSensitiveConfigKey(key) && exists && configValueUnchanged(submittedValue) {
+		sensitive := inheritedSensitive || isSensitiveConfigKey(key)
+		if sensitive && exists && configValueUnchanged(submittedValue) {
 			result[key] = storedValue
 			continue
 		}
-		if storedMap, storedOK := storedValue.(map[string]any); storedOK {
-			if submittedMap, submittedOK := submittedValue.(map[string]any); submittedOK {
-				result[key] = preserveMaskedProviderSecrets(storedMap, submittedMap)
-				continue
-			}
-		}
-		result[key] = submittedValue
+		result[key] = preserveMaskedProviderSecretValue(storedValue, submittedValue, sensitive)
 	}
 	return result
+}
+
+func preserveMaskedProviderSecretValue(stored, submitted any, sensitive bool) any {
+	switch submittedValue := submitted.(type) {
+	case map[string]any:
+		storedMap, _ := stored.(map[string]any)
+		return preserveMaskedProviderSecretsWithin(storedMap, submittedValue, sensitive)
+	case []any:
+		storedItems, _ := stored.([]any)
+		items := make([]any, len(submittedValue))
+		for i, item := range submittedValue {
+			var storedItem any
+			if i < len(storedItems) {
+				storedItem = storedItems[i]
+			}
+			items[i] = preserveMaskedProviderSecretValue(storedItem, item, sensitive)
+		}
+		return items
+	default:
+		if sensitive && configValueUnchanged(submitted) && stored != nil {
+			return stored
+		}
+		return submitted
+	}
 }
 
 func configValueUnchanged(value any) bool {

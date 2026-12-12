@@ -144,6 +144,7 @@ func (s *Service) GetTokenExchangeToken(ctx context.Context, command GetTokenExc
 			command.Scope,
 			command.ClientID,
 			command.ClientSecret,
+			caller.IsConfidential,
 		)
 		if err != nil {
 			return nil, err
