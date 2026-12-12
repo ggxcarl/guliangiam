@@ -50,6 +50,8 @@ func TestSessionRepository_Integration(t *testing.T) {
 			Revision:         1,
 		}
 
+		session.Sid = "sid-" + session.ID
+		session.TokenHash = domain.HashCredential("integration-" + session.ID)
 		if err := repo.Create(ctx, session); err != nil {
 			t.Fatalf("Create() error = %v", err)
 		}
@@ -104,6 +106,8 @@ func TestSessionRepository_Integration(t *testing.T) {
 			UpdatedAt:        now,
 			Revision:         1,
 		}
+		session.Sid = "sid-" + session.ID
+		session.TokenHash = domain.HashCredential("integration-" + session.ID)
 		if err := repo.Create(ctx, session); err != nil {
 			t.Fatalf("Create() error = %v", err)
 		}
@@ -142,6 +146,8 @@ func TestSessionRepository_Integration(t *testing.T) {
 			UpdatedAt:        now,
 			Revision:         1,
 		}
+		session.Sid = "sid-" + session.ID
+		session.TokenHash = domain.HashCredential("integration-" + session.ID)
 		if err := repo.Create(ctx, session); err != nil {
 			t.Fatalf("Create() error = %v", err)
 		}
@@ -149,6 +155,57 @@ func TestSessionRepository_Integration(t *testing.T) {
 		touchedAt := now.Add(5 * time.Minute)
 		if err := repo.Touch(ctx, session.ID, touchedAt); err != nil {
 			t.Fatalf("Touch() error = %v", err)
+		}
+	})
+
+	t.Run("RevokeByUserExcept", func(t *testing.T) {
+		if err := testutil.TruncateAllAndSeedSessionPrerequisites(ctx, pool); err != nil {
+			t.Fatalf("truncate: %v", err)
+		}
+		newSession := func(id string) *domain.Session {
+			return &domain.Session{
+				ID:             id,
+				UserID:         testutil.TestUserID,
+				OrganizationID: testutil.TestOrganizationID,
+				ApplicationID:  testutil.TestApplicationID,
+				SessionState:   "active",
+				ExpiresAt:      expiresAt,
+				CreatedAt:      now,
+				LastSeenAt:     now,
+				UpdatedAt:      now,
+				Revision:       1,
+				Sid:            "sid-" + id,
+				TokenHash:      domain.HashCredential("integration-" + id),
+			}
+		}
+		kept := newSession("01900000-0000-7000-8000-000000000006")
+		revoked := newSession("01900000-0000-7000-8000-000000000007")
+		for _, session := range []*domain.Session{kept, revoked} {
+			if err := repo.Create(ctx, session); err != nil {
+				t.Fatalf("Create(%s) error = %v", session.ID, err)
+			}
+		}
+
+		n, err := repo.RevokeByUserExcept(ctx, kept.UserID, kept.ID, now.Add(time.Minute))
+		if err != nil {
+			t.Fatalf("RevokeByUserExcept() error = %v", err)
+		}
+		if n != 1 {
+			t.Fatalf("RevokeByUserExcept() count = %d, want 1", n)
+		}
+		gotKept, err := repo.GetByID(ctx, kept.ID)
+		if err != nil {
+			t.Fatalf("get kept session: %v", err)
+		}
+		if gotKept.RevokedAt != nil {
+			t.Fatal("excluded current session must not be revoked")
+		}
+		gotRevoked, err := repo.GetByID(ctx, revoked.ID)
+		if err != nil {
+			t.Fatalf("get revoked session: %v", err)
+		}
+		if gotRevoked.RevokedAt == nil || gotRevoked.SessionState != domain.StateRevoked {
+			t.Fatalf("other session must be revoked: state=%s revokedAt=%v", gotRevoked.SessionState, gotRevoked.RevokedAt)
 		}
 	})
 
@@ -173,6 +230,8 @@ func TestSessionRepository_Integration(t *testing.T) {
 				UpdatedAt:        now,
 				Revision:         1,
 			}
+			session.Sid = "sid-" + session.ID
+			session.TokenHash = domain.HashCredential("integration-" + session.ID)
 			if err := repo.Create(ctx, session); err != nil {
 				t.Fatalf("Create(%d) error = %v", i, err)
 			}
@@ -210,6 +269,8 @@ func TestSessionRepository_Integration(t *testing.T) {
 			UpdatedAt:        now,
 			Revision:         1,
 		}
+		session.Sid = "sid-" + session.ID
+		session.TokenHash = domain.HashCredential("integration-" + session.ID)
 		if err := repo.Create(ctx, session); err != nil {
 			t.Fatalf("Create() error = %v", err)
 		}
@@ -244,6 +305,8 @@ func TestSessionRepository_Integration(t *testing.T) {
 			UpdatedAt:        now,
 			Revision:         1,
 		}
+		session.Sid = "sid-" + session.ID
+		session.TokenHash = domain.HashCredential("integration-" + session.ID)
 		if err := repo.Create(ctx, session); err != nil {
 			t.Fatalf("Create() error = %v", err)
 		}

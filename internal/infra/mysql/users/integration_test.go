@@ -186,6 +186,18 @@ func TestIntegration_UsersAggregateRoundTrip(t *testing.T) {
 	require.NoError(t, Preflight(ctx, db))
 	require.NoError(t, PreflightWrite(ctx, db, userID))
 
+	live, err := repo.GetLivenessByIDForOrganization(ctx, userID, orgID)
+	require.NoError(t, err)
+	require.True(t, live.CanLogin())
+	_, err = db.Exec("UPDATE `users` SET status = 'locked' WHERE id = ?", userID)
+	require.NoError(t, err)
+	live, err = repo.GetLivenessByIDForOrganization(ctx, userID, orgID)
+	require.NoError(t, err)
+	require.Equal(t, "locked", live.Status)
+	require.False(t, live.CanLogin())
+	_, err = repo.GetLivenessByIDForOrganization(ctx, userID, uuid.NewString())
+	require.Error(t, err)
+
 	require.NoError(t, repo.Delete(ctx, userID, orgID))
 	_, err = repo.GetByID(ctx, userID)
 	require.True(t, errors.As(err, &appErr))

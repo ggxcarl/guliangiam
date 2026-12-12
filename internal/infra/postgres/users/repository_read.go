@@ -252,9 +252,9 @@ func (r Repository) loadAggregateBatched(ctx context.Context, pool *pgxpool.Pool
 		}
 	}
 
-	// Read credentials result
-	var credRow userCredentialsRow
-	err = br.QueryRow().Scan(&credRow.UserID, &credRow.PasswordHash, &credRow.PasswordAlgo, &credRow.PasswordUpdatedAt, &credRow.AccessKey, &credRow.AccessSecretHash, &credRow.AccessSecretRotatedAt, &credRow.NeedUpdatePassword)
+	// Read credentials result through the same target list as the non-batch
+	// path; query columns and Scan destinations must never drift apart.
+	credRow, err := scanUserCredentialsRow(br.QueryRow())
 	if err != nil && err != pgx.ErrNoRows {
 		return nil, apperrors.NewInternal("load user credentials")
 	}
@@ -397,10 +397,9 @@ func (r Repository) loadProfile(ctx context.Context, user *domain.User) error {
 }
 
 func (r Repository) loadCredentials(ctx context.Context, user *domain.User) error {
-	var row userCredentialsRow
-	err := r.db.QueryRow(ctx, queryGetUserCredentialsByUserID, user.ID).Scan(&row.UserID, &row.PasswordHash, &row.PasswordAlgo, &row.PasswordUpdatedAt, &row.AccessKey, &row.AccessSecretHash, &row.AccessSecretRotatedAt, &row.NeedUpdatePassword, &row.AccessSecretHashPrev, &row.AccessSecretPrevExpiresAt)
+	row, err := scanUserCredentialsRow(r.db.QueryRow(ctx, queryGetUserCredentialsByUserID, user.ID))
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		return apperrors.NewInternal("load user credentials")
@@ -408,6 +407,30 @@ func (r Repository) loadCredentials(ctx context.Context, user *domain.User) erro
 
 	applyCredentials(user, row)
 	return nil
+}
+
+// credentialScanTargets is the single ordered destination list for
+// queryGetUserCredentialsByUserID. Both GetByID and the batched aggregate
+// loader must use it so newly added columns cannot break only one read path.
+func credentialScanTargets(row *userCredentialsRow) []any {
+	return []any{
+		&row.UserID,
+		&row.PasswordHash,
+		&row.PasswordAlgo,
+		&row.PasswordUpdatedAt,
+		&row.AccessKey,
+		&row.AccessSecretHash,
+		&row.AccessSecretRotatedAt,
+		&row.NeedUpdatePassword,
+		&row.AccessSecretHashPrev,
+		&row.AccessSecretPrevExpiresAt,
+	}
+}
+
+func scanUserCredentialsRow(row pgx.Row) (userCredentialsRow, error) {
+	var credRow userCredentialsRow
+	err := row.Scan(credentialScanTargets(&credRow)...)
+	return credRow, err
 }
 
 func (r Repository) loadIdentities(ctx context.Context, user *domain.User) error {

@@ -315,6 +315,11 @@ func TestUserRepository_Integration(t *testing.T) {
 		if got.Credentials.PasswordAlgo != "argon2id" {
 			t.Errorf("got.Credentials.PasswordAlgo = %q, want %q", got.Credentials.PasswordAlgo, "argon2id")
 		}
+		// The batched aggregate read must consume the previous-secret
+		// columns too; a column/scan mismatch fails the whole GetByID.
+		if got.Credentials.AccessSecretHashPrev != "" || got.Credentials.AccessSecretPrevExpiresAt != nil {
+			t.Errorf("empty previous access secret must round-trip as empty, got %+v", got.Credentials)
+		}
 	})
 
 	t.Run("Delete_SoftDelete", func(t *testing.T) {
@@ -348,6 +353,69 @@ func TestUserRepository_Integration(t *testing.T) {
 		appErr, ok := err.(*apperrors.Error)
 		if !ok || appErr.Code != apperrors.CodeNotFound {
 			t.Errorf("error = %v, want not_found", err)
+		}
+	})
+
+	t.Run("LivenessProjectionTracksAdmissionState", func(t *testing.T) {
+		if err := testutil.TruncateAllAndSeedOrganization(ctx, pool); err != nil {
+			t.Fatalf("truncate: %v", err)
+		}
+		user := &domain.User{
+			ID:             "01900000-0000-7000-8000-000000000009",
+			OrganizationID: orgID,
+			Username:       "livenessuser",
+			UserType:       "normal",
+			Status:         "active",
+			CreatedAt:      now,
+			UpdatedAt:      now,
+			Revision:       1,
+		}
+		if err := repo.Create(ctx, user); err != nil {
+			t.Fatalf("Create() error = %v", err)
+		}
+		live, err := repo.GetLivenessByIDForOrganization(ctx, user.ID, orgID)
+		if err != nil {
+			t.Fatalf("GetLivenessByIDForOrganization() error = %v", err)
+		}
+		if !live.CanLogin() {
+			t.Fatal("active liveness projection must allow login")
+		}
+		if _, err := repo.GetLivenessByIDForOrganization(ctx, user.ID, "01900000-0000-7000-8000-000000000299"); err == nil {
+			t.Fatal("cross-organization liveness read must not succeed")
+		}
+
+		if _, err := pool.Exec(ctx, `UPDATE guliangiam.users SET status='disabled' WHERE id=$1::uuid`, user.ID); err != nil {
+			t.Fatalf("disable user: %v", err)
+		}
+		live, err = repo.GetLivenessByIDForOrganization(ctx, user.ID, orgID)
+		if err != nil {
+			t.Fatalf("read disabled liveness: %v", err)
+		}
+		if live.Status != "disabled" || live.CanLogin() {
+			t.Fatalf("disabled projection must reject login: %+v", live)
+		}
+
+		if _, err := pool.Exec(ctx, `UPDATE guliangiam.users SET status='active', is_forbidden=true WHERE id=$1::uuid`, user.ID); err != nil {
+			t.Fatalf("forbid user: %v", err)
+		}
+		live, err = repo.GetLivenessByIDForOrganization(ctx, user.ID, orgID)
+		if err != nil {
+			t.Fatalf("read forbidden liveness: %v", err)
+		}
+		if !live.IsForbidden || live.CanLogin() {
+			t.Fatalf("forbidden projection must reject login: %+v", live)
+		}
+
+		if _, err := pool.Exec(ctx, `UPDATE guliangiam.users SET is_forbidden=false, deleted_at=NOW() WHERE id=$1::uuid`, user.ID); err != nil {
+			t.Fatalf("soft-delete user: %v", err)
+		}
+		live, err = repo.GetLivenessByIDForOrganization(ctx, user.ID, orgID)
+		if err == nil {
+			t.Fatalf("soft-deleted user must be absent from liveness read, got %+v", live)
+		}
+		deletedErr, deletedIsApp := err.(*apperrors.Error)
+		if !deletedIsApp || deletedErr.Code != apperrors.CodeNotFound {
+			t.Fatalf("deleted liveness error = %v, want not_found", err)
 		}
 	})
 
