@@ -1107,10 +1107,21 @@ items:
     surface: API
     severity: medium
     impact: "组织管理侧的「MFA 方法」清单（settings.mfaItems 的 SMS/Email/TOTP/RADIUS/Push/WebAuthn × Required/Optional/Disabled）在服务端没有任何强制点：管理员把某方法置为 Disabled，用户仍可在注册仪式与 PUT /users/{id}/mfa-methods 中注册并启用该因子；置为 Required 也不会强制用户注册。控制台显示的范围限制只是前端门控，绕过控制台（直接调 API）即失效。"
-    gap: "登录链只读 security.mfaPolicy 的布尔 required（internal/app/auth/login_mfa.go:51-55），响应 RequiredMfa 由用户已绑定方法派生（internal/app/auth/mapper.go:183、:227），从不读 org.Settings.MfaItems；用户侧注册/替换（internal/app/users/mfa_setup.go、replace_mfa_methods.go、validation.go）只校验类型闭集与 verified/revision，同样不查组织设置。settings.mfaItems 在服务端仅三处出现：organizations/mapper.go:47 只读投影、infra 序列化（postgres/mysql organizations repository/mapper）、organizations/policy_inheritance.go:83-87 的继承预览只读路径。把它变成强制点需按组织树解析有效值并与既有 mfaPolicy 布尔语义共存，属跨面契约变更。"
-    current_disposition: "FE 批次（2026-11-28，用户详情页 MFA）只在控制台侧收敛：新增 web/src/pages/users/tabs/user-mfa-methods.ts 以 org mfaItems 计算可注册类型并引导走 /mfa/setup 注册仪式，Disabled 类型不再出现在「添加验证方式」下拉；不改服务端授权面，避免无设计口径的强制扩张。"
-    close_condition: "落地服务端裁决并附回归证据：①POST /users/{id}/mfa-setup/{initiate,verify,enable} 与 PUT /users/{id}/mfa-methods 按「组织树解析后的有效 mfaItems」拒绝 Disabled 类型、并对 Required 缺失给出可观测错误码；②登录 RequiredMfa 纳入 per-type rule（与 mfaPolicy.required 的优先级写入 docs/design/auth/mfa.md）；③openapi 错误码与 contracts/registries 同批登记；④跨租户/父组织切换 Enabled↔Disabled 的集成用例覆盖既有已绑定因子的处置口径。"
-    code_reference: internal/app/auth/login_mfa.go + internal/app/auth/mapper.go + internal/app/users/mfa_setup.go + internal/app/organizations/policy_inheritance.go + web/src/pages/users/tabs/user-mfa-methods.ts
+    gap: "Disabled 已在服务端注册/启用节点生效：users 的 initiate/verify/enable、PUT mfa-methods、管理端与自助 WebAuthn begin/finish 均经 internal/app/mfa/policy.go 解析有效 mfaItems；继承复用 ResolvePolicy，PG 通过根连接 system 作用域仅读取精确 ID 的 id/parent_id/mfa_items 与规则，避免普通成员 RLS 看不到祖先，MySQL 有同构窄读取；父链缺失读取器/循环/超深会失败关闭。存量已启用因子保持可登录、可关闭/删除，PUT 原样保留 enabled=true 不被误伤。剩余缺口：①Required per-type 登录与注册强制仍未实现，security.mfaPolicy.required 与 mfaItems.Required 的优先级仍需产品/安全裁决并写入 docs/design/auth/mfa.md；②跨租户/父组织切换 Enabled↔Disabled 的真实 PostgreSQL 非超级用户集成与跨租户拒绝矩阵尚未执行（MySQL 已补真实 inherit/override/lock 数据用例，PG 仅有连接作用域 sqlmock）；③OPEN 完整关闭条件中的 Required 可观测错误码与登录响应契约未完成；④公共 /auth/verification-code/send 同时服务注册、登录、找回密码、联系信息绑定与 MFA 发码，请求没有可信用途/挑战绑定，不能按 MFA Disabled 一刀切拒绝（否则会阻断其他合法流程）；当前最终注册/验证/启用节点会拒绝，但禁用因子仍可能通过该公共端点产生短信/邮件发送，需另行设计服务端签发的短期 setup-purpose 凭证或等价绑定并同步公开契约。"
+    current_disposition: "2026-12-11 本批只实施用户已批准的 Disabled 最小兼容口径，不扩大到 Required。新增直接 API 回归：禁用 TOTP/app 时 initiate 返回 403 reason=mfa_method_disabled，且不生成 secret/挑战；PUT 禁止新启用/重新启用但允许存量保持、关闭和删除。WebAuthn finish 在凭据写入前复核当前策略。组织树 inherit/override/lock 由领域测试覆盖；真实 MySQL 8.4 隔离库已验证三级链继承、子级 override 与祖先 lock（TestDisabledMethodsMySQLResolvesOrganizationTree），真实 PostgreSQL 数据集成仍列为剩余验证。"
+    close_condition: "落地服务端裁决并附回归证据：①POST /users/{id}/mfa-setup/{initiate,verify,enable} 与 PUT /users/{id}/mfa-methods 按「组织树解析后的有效 mfaItems」拒绝 Disabled 类型、并对 Required 缺失给出可观测错误码；②登录 RequiredMfa 纳入 per-type rule（与 mfaPolicy.required 的优先级写入 docs/design/auth/mfa.md）；③openapi 错误码与 contracts/registries 同批登记；④跨租户/父组织切换 Enabled↔Disabled 的集成用例覆盖既有已绑定因子的处置口径。当前仅 Disabled 子集完成，不能关闭本项。"
+    code_reference: internal/app/mfa/policy.go + internal/app/users/mfa_setup.go + internal/app/users/replace_mfa_methods.go + internal/app/users/webauthn_admin.go + internal/app/auth/webauthn_register.go + internal/infra/mysql/organizations/policy_inheritance.go + web/src/pages/users/tabs/user-mfa-methods.ts
+
+  - id: OPEN-API-107
+    status: open
+    surface: API
+    severity: high
+    impact: "组织树重挂载曾只校验自引用/成环/深度，不校验旧链祖先 lock 与新父级根：持 organizations:write 的普通租户管理员可清空 parentId 或挂到另一根，从而脱离祖先 Disabled/其他 lock；MySQL 父链读取也缺少同根约束。"
+    gap: "2026-12-12 已按用户裁决实施平衡口径：实际 parentId 变化时，普通租户若旧链存在任一祖先 lock 则 403 parent_change_locked；候选父级通过窄链读取且必须与旧根相同，外部根与不存在统一 422 parent_not_found，再通过成环/深度校验；platform/system 保留跨根运维能力。新增 GET /organizations/{id}/parent-move-constraints 提供 root、allowCrossRoot、locked keys 与同根拓扑，PG 以已授权 rootID 系统作用域递归子树（带 path 防环），MySQL 读取后按 root 过滤；前端选择器禁用跨根选项、lock/加载失败时禁用父级编辑，platform 不受同根/lock 禁用。已有应用单测与前端选择器测试；真实 PG 非超级用户递归子树/RLS、真实 MySQL 跨根集成尚未执行，CreateOrganization 的跨根创建授权未统一收紧。并发 A→B、B→A 重挂载在不同节点无共同锁，单次链校验不能排除同时成环；需 root 级串行化、父链锁或数据库环保护及并发回归，故本项不能关闭。"
+    current_disposition: "保持 open，直至双方言真实库验证普通成员只能看到/挂载同根、跨根 ID 不可枚举，且创建组织时的 parentId 授权口径完成产品/安全复核。不得把该接口当作通用跨租户组织搜索。"
+    close_condition: "①真实 PG 非超级角色与 MySQL 隔离库覆盖同根重挂载、清空根、跨根/不可见父级、祖先 lock、platform 跨根五类用例；②创建与 PATCH 的 parentId 授权口径一致或有明确的平台专属创建裁决；③前端约束查询失败关闭与跨根禁用有组件/E2E 证据；④文档/OPEN/CHANGELOG 同步。"
+    code_reference: internal/app/organizations/parent_move.go + internal/app/organizations/update_organization.go + internal/infra/postgres/organizations/policy_inheritance.go + internal/infra/mysql/organizations/policy_inheritance.go + web/src/shared/ui/OrganizationSelect.tsx
+    closed: false
 
   - id: OPEN-API-99
     status: open
@@ -1193,8 +1204,8 @@ items:
     surface: DATA
     severity: high
     impact: "MySQL Outbox LockBatch 曾将 SELECT ... FOR UPDATE SKIP LOCKED、UPDATE 与回读分散在 *sql.DB 的隐式连接上，且 lockTTL 未参与过期 processing 回收，存在领取锁失效与崩溃事件滞留风险。"
-    gap: "单事务领取、过期/NULL 租约回收和并发无重复已修复并实测；原关闭条件要求的真实死锁/断连注入尚未执行，生产双实例消息投递 E2E 也未完成，因此不能关闭。"
-    current_disposition: "2026-12-10 保持 open。LockBatch 在 READ COMMITTED 事务内完成选取、owner/lease 更新、回读与提交，TTL 以微秒绑定；pending 到期行及 locked_at 过期/NULL 的 processing 行均可领取。真实 MySQL 8.4.13 用 4 worker/12 事件验证无重复，活跃租约不被抢占，过期与 NULL 租约均可回收；sqlmock 断言 BEGIN/COMMIT，死信冲突子句修正为 MySQL 可执行的 ON DUPLICATE KEY UPDATE id=id。全量 internal/infra/mysql/... 真实库回归通过。下一轮补死锁/连接中断/提交结果未知时的恢复测试与双实例投递 E2E，再按原条件复核关闭。"
+    gap: "单事务领取、过期/NULL 租约回收、并发无重复已修复并实测；2026-12-11 补齐 PG/MySQL owner+revision fencing：MarkSuccess/Retry/Dead 必须匹配 LockBatch 返回的 locked_by、revision 与 processing，零行返回 ErrLeaseLost，死信先确认租约再复制且同事务回滚。真实 MySQL 8.4 已验证旧 owner ACK 被拒、新 owner 成功。原关闭条件要求的真实死锁/断连/未知提交结果注入尚未执行，生产双实例消息投递 E2E 也未完成，因此不能关闭。"
+    current_disposition: "2026-12-11 保持 open。真实隔离库 guliangiam_outbox_fence_verify（MySQL 8.4.13，165 表）通过 4 worker/12 事件无重复、活跃租约不被抢、过期/NULL 租约回收及 stale ACK 拒绝；sqlmock 覆盖零行成功/重试/死信路径。Worker 对 ErrLeaseLost 记录 warn 并停止旧 item 的后续确认。该 fencing 只防止旧 worker 修改 outbox 状态，不消除 handler 已执行后的 at-least-once 重复副作用；下一轮补死锁/连接中断/提交结果未知恢复与双实例真实投递 E2E，再按原条件复核关闭。"
     close_condition: "在隔离 MySQL 8.4 上用两个 worker 并发领取验证同一事件不被同时持有；模拟 worker 崩溃后 lockTTL 到期可被重新领取；SELECT/UPDATE/owner/lease 更新处于同一事务或具备等价原子保证。补 sqlmock 与真实集成回归、死锁/断连测试，并同步 ADR-008/ADR-023 与 OPEN 证据。若正式裁决 MySQL 不运行 Outbox worker，则必须在组合根显式禁用并返回明确不支持，而非以默认配置启动。"
     code_reference: internal/infra/mysql/outbox/repository.go + internal/infra/mysql/outbox/sql.go + internal/infra/mysql/outbox/lock_integration_test.go + internal/platform/outbox + internal/infra/postgres/outbox/sql.go
     closed: false

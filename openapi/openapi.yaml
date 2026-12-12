@@ -10152,6 +10152,28 @@ paths:
                 $ref: '#/components/schemas/ResourceDetail'
         '500':
           $ref: '#/components/responses/ErrorResponse'
+  /api/v1/organizations/{id}/parent-move-constraints:
+    get:
+      tags:
+        - "management: organizations"
+      operationId: GetOrganizationParentMoveConstraints
+      summary: Get same-tree and ancestor-lock constraints for changing an organization parent
+      x-permission: organizations:read
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Get same-tree and ancestor-lock constraints for changing an organization parent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourceDetail'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
   /api/v1/organizations/{id}/policy-inheritance/preview:
     get:
       tags:
