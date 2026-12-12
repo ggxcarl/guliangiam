@@ -4,6 +4,7 @@ import (
 	"context"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
 
 // VerifyCodeCommand is the input for standalone verification code checking.
@@ -17,13 +18,18 @@ type VerifyCodeCommand struct {
 
 // VerifyCode checks a verification code independently (not tied to a login flow).
 func (s *Service) VerifyCode(ctx context.Context, cmd VerifyCodeCommand) error {
+	// This endpoint is anonymous, so tenant resolution (if the deployment
+	// resolved an organization from the login domain/path) is the only trusted
+	// binding available. An absent scope keeps the legacy unscoped behavior for
+	// deployments that verify contact codes outside a tenant login surface.
+	organizationID := tenantctx.TenantScopeFromContext(ctx).OrganizationID
 	switch cmd.Type {
 	case contactEmail:
-		if err := verifyEmailCode(ctx, cmd.Dest, cmd.Code); err != nil {
+		if err := verifyEmailCode(ctx, organizationID, cmd.Dest, cmd.Code); err != nil {
 			return err
 		}
 	case contactSMS:
-		if err := verifySmsCode(ctx, cmd.Phone, cmd.CountryCode, cmd.Code); err != nil {
+		if err := verifySmsCode(ctx, organizationID, cmd.Phone, cmd.CountryCode, cmd.Code); err != nil {
 			return err
 		}
 	default:

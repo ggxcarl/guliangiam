@@ -295,8 +295,11 @@ func TestVerifyLoginMfaWithEmailPasscode(t *testing.T) {
 	}()
 
 	called := false
-	verifyEmailCode = func(ctx context.Context, dest string, passcode string) error {
+	verifyEmailCode = func(ctx context.Context, organizationID, dest string, passcode string) error {
 		called = true
+		if organizationID != "" {
+			t.Fatalf("verifyEmailCode organizationID = %q, want empty without organization", organizationID)
+		}
 		if dest != "jane@example.com" {
 			t.Fatalf("verifyEmailCode dest = %q, want %q", dest, "jane@example.com")
 		}
@@ -340,8 +343,11 @@ func TestVerifyLoginMfaWithSmsPasscode(t *testing.T) {
 	}()
 
 	called := false
-	verifySmsCode = func(ctx context.Context, phone string, countryCode string, passcode string) error {
+	verifySmsCode = func(ctx context.Context, organizationID, phone string, countryCode string, passcode string) error {
 		called = true
+		if organizationID != "" {
+			t.Fatalf("verifySmsCode organizationID = %q, want empty without organization", organizationID)
+		}
 		if phone != "13800138000" {
 			t.Fatalf("verifySmsCode phone = %q, want %q", phone, "13800138000")
 		}

@@ -24,11 +24,11 @@ func NewService(unitOfWork uow.UnitOfWork) Service {
 
 func NewServiceWithDependencies(clockProvider clock.Clock, uuidGenerator platformuuid.Generator, unitOfWork uow.UnitOfWork) Service {
 	// Wire verification adapters to use the repository-based implementation.
-	verifyEmailCode = func(ctx context.Context, dest string, passcode string) error {
-		return verifyEmailCodeWithRepo(ctx, unitOfWork.Verifications(), dest, passcode)
+	verifyEmailCode = func(ctx context.Context, organizationID, dest, passcode string) error {
+		return verifyEmailCodeWithRepo(ctx, unitOfWork.Verifications(), organizationID, dest, passcode)
 	}
-	verifySmsCode = func(ctx context.Context, phone string, countryCode string, passcode string) error {
-		return verifySmsCodeWithRepo(ctx, unitOfWork.Verifications(), phone, countryCode, passcode)
+	verifySmsCode = func(ctx context.Context, organizationID, phone, countryCode, passcode string) error {
+		return verifySmsCodeWithRepo(ctx, unitOfWork.Verifications(), organizationID, phone, countryCode, passcode)
 	}
 
 	return Service{

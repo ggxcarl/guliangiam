@@ -63,18 +63,20 @@ func WireLoginVerificationConsumer(consume func(ctx context.Context, organizatio
 
 // verifyEmailCode checks if the given email verification code is valid and consumes it.
 // This is a function variable that can be replaced in tests.
-var verifyEmailCode = func(ctx context.Context, dest, passcode string) error {
+var verifyEmailCode = func(ctx context.Context, organizationID, dest, passcode string) error {
 	// When not wired, returns unimplemented. The actual implementation is
 	// called via (Service).verifyEmailCodeWithRepo when ctx and repo are available.
 	_ = ctx
+	_ = organizationID
 	_ = dest
 	_ = passcode
 	return apperrors.NewUnimplemented("email verification code check is not yet wired")
 }
 
 // verifySmsCode checks if the given SMS verification code is valid and consumes it.
-var verifySmsCode = func(ctx context.Context, phone, countryCode, passcode string) error {
+var verifySmsCode = func(ctx context.Context, organizationID, phone, countryCode, passcode string) error {
 	_ = ctx
+	_ = organizationID
 	_ = phone
 	_ = countryCode
 	_ = passcode
@@ -84,11 +86,11 @@ var verifySmsCode = func(ctx context.Context, phone, countryCode, passcode strin
 // WireVerificationAdapters connects the verification code function variables
 // to the repository-based implementations. Call this once during bootstrap.
 func WireVerificationAdapters(getRepo func() verificationsdomain.Repository) {
-	verifyEmailCode = func(ctx context.Context, dest, passcode string) error {
-		return verifyEmailCodeWithRepo(ctx, getRepo(), dest, passcode)
+	verifyEmailCode = func(ctx context.Context, organizationID, dest, passcode string) error {
+		return verifyEmailCodeWithRepo(ctx, getRepo(), organizationID, dest, passcode)
 	}
-	verifySmsCode = func(ctx context.Context, phone, countryCode, passcode string) error {
-		return verifySmsCodeWithRepo(ctx, getRepo(), phone, countryCode, passcode)
+	verifySmsCode = func(ctx context.Context, organizationID, phone, countryCode, passcode string) error {
+		return verifySmsCodeWithRepo(ctx, getRepo(), organizationID, phone, countryCode, passcode)
 	}
 }
 
@@ -186,8 +188,8 @@ func verificationMatchError(err error, message string) error {
 }
 
 // verifyEmailCodeWithRepo performs the actual email verification using the repository.
-func verifyEmailCodeWithRepo(ctx context.Context, repo verificationsdomain.Repository, dest, passcode string) error {
-	verification, err := matchVerificationCode(ctx, repo, "", strings.TrimSpace(dest), verificationTypeEmail, strings.TrimSpace(passcode))
+func verifyEmailCodeWithRepo(ctx context.Context, repo verificationsdomain.Repository, organizationID, dest, passcode string) error {
+	verification, err := matchVerificationCode(ctx, repo, organizationID, strings.TrimSpace(dest), verificationTypeEmail, strings.TrimSpace(passcode))
 	if err != nil {
 		return verificationMatchError(err, "email verification code is invalid or expired")
 	}
@@ -198,12 +200,12 @@ func verifyEmailCodeWithRepo(ctx context.Context, repo verificationsdomain.Repos
 // Recipients are matched as E.164. `countryCode` is only a legacy dial-prefix
 // hint; an ISO 3166-1 alpha-2 value is rejected rather than concatenated into
 // the recipient (the old `CN138...` bug).
-func verifySmsCodeWithRepo(ctx context.Context, repo verificationsdomain.Repository, phone, countryCode, passcode string) error {
+func verifySmsCodeWithRepo(ctx context.Context, repo verificationsdomain.Repository, organizationID, phone, countryCode, passcode string) error {
 	recipient, err := phonefmt.ToE164(phone, countryCode)
 	if err != nil {
 		return err
 	}
-	verification, err := matchVerificationCode(ctx, repo, "", recipient, verificationTypePhone, strings.TrimSpace(passcode))
+	verification, err := matchVerificationCode(ctx, repo, organizationID, recipient, verificationTypePhone, strings.TrimSpace(passcode))
 	if err != nil {
 		return verificationMatchError(err, "sms verification code is invalid or expired")
 	}
