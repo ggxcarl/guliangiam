@@ -2,6 +2,8 @@ package users
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"strings"
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
@@ -18,7 +20,7 @@ func (s *Service) DeleteUserRoleBinding(ctx context.Context, organizationID, use
 		return apperrors.NewInvalidArgument("roleID is required")
 	}
 
-	err := s.mutateUserLinks(ctx, organizationID, userID, "user.role_binding.removed",
+	authorizedUser, err := s.mutateUserLinksWithUser(ctx, organizationID, userID, "user.role_binding.removed",
 		func(user *userdomain.User) bool {
 			bindings := make([]userdomain.UserRoleBinding, 0, len(user.RoleBindings))
 			found := false
@@ -36,6 +38,18 @@ func (s *Service) DeleteUserRoleBinding(ctx context.Context, organizationID, use
 			return tx.Users().ReplaceRoleBindings(ctx, userID, user.RoleBindings)
 		})
 	if err != nil {
+		// The database deletion and audit may already have committed before a
+		// failed Casbin projection. A retry finds no binding, but that is also
+		// indistinguishable from a foreign roleID on the first request. Keep
+		// the original 404 contract and opportunistically re-project the
+		// authorized existing user's current roles; never turn a missing child
+		// into success or let a policy-store outage mask the 404.
+		if errors.Is(err, errUserLinkNotFound) && authorizedUser != nil {
+			if syncErr := s.resyncUserRoles(ctx, userID); syncErr != nil {
+				slog.WarnContext(ctx, "delete role binding: policy resync after missing link failed",
+					"user_id", userID, "organization_id", organizationID, "error", syncErr)
+			}
+		}
 		return err
 	}
 	return s.resyncUserRoles(ctx, userID)

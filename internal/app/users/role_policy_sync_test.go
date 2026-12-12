@@ -84,6 +84,55 @@ func TestDeleteUserRoleBinding_ProjectsRolesIntoCasbin(t *testing.T) {
 	}
 }
 
+func TestDeleteUserRoleBinding_MissingLinkRetryRepairsPolicy(t *testing.T) {
+	manager := &recordingRolePolicyManager{}
+	svc := roleSyncFixture(t, manager)
+	// Simulate the retry after the binding and audit committed but the previous
+	// post-commit Casbin projection failed.
+	user := &userdomain.User{ID: "user-1", OrganizationID: "org-1", Username: "approver"}
+	svc.UOW.(*svcTestUnitOfWork).users = &svcMockUserRepo{
+		getByIDForOrganizationFn: func(context.Context, string, string) (*userdomain.User, error) {
+			return user, nil
+		},
+		getByIDFn: func(context.Context, string) (*userdomain.User, error) {
+			return user, nil
+		},
+		listRoleNamesFn: func(context.Context, string) ([]string, error) {
+			return []string{"built-in-editor"}, nil
+		},
+	}
+
+	err := svc.DeleteUserRoleBinding(context.Background(), "org-1", "user-1", "role-1")
+	if code := apperrors.FromError(err).Code; code != apperrors.CodeNotFound {
+		t.Fatalf("missing link must preserve 404, got %s", code)
+	}
+	if len(manager.calls) != 1 {
+		t.Fatalf("SyncUserRoles calls = %d, want 1", len(manager.calls))
+	}
+}
+
+func TestDeleteUserRoleBinding_MissingUserDoesNotResyncAsSuccess(t *testing.T) {
+	manager := &recordingRolePolicyManager{}
+	svc := roleSyncFixture(t, manager)
+	notFound := apperrors.NewNotFound("user not found")
+	svc.UOW.(*svcTestUnitOfWork).users = &svcMockUserRepo{
+		getByIDForOrganizationFn: func(context.Context, string, string) (*userdomain.User, error) {
+			return nil, notFound
+		},
+		getByIDFn: func(context.Context, string) (*userdomain.User, error) {
+			return nil, notFound
+		},
+	}
+
+	err := svc.DeleteUserRoleBinding(context.Background(), "org-1", "user-1", "role-1")
+	if code := apperrors.FromError(err).Code; code != apperrors.CodeNotFound {
+		t.Fatalf("error code = %s, want not_found", code)
+	}
+	if len(manager.calls) != 0 {
+		t.Fatalf("SyncUserRoles calls = %d, want 0", len(manager.calls))
+	}
+}
+
 func TestReplaceUserRoleBindings_SurfacesPolicySyncFailure(t *testing.T) {
 	manager := &recordingRolePolicyManager{err: apperrors.NewInternal("policy store unavailable")}
 	svc := roleSyncFixture(t, manager)
