@@ -3,6 +3,7 @@ package payments
 import (
 	"database/sql"
 	"encoding/json"
+	"time"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/payments"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
@@ -14,40 +15,30 @@ import (
 // scanPaymentExtended 扫描带 6 个增量列的 Payment（channel_order_no / attempt_count / refunded_amount / refunding_amount / last_error_code / last_error_message）。
 // SELECT 列顺序：与 queryGetByChannelOrderNo / queryGetByOutTradeNo 严格一致（38 列）。
 func scanPaymentExtended(sc scannable) (*domain.Payment, error) {
-	var p domain.Payment
-	var price, refunded, refunding domain.Amount
-	var productsStr string
-	var idempotencyKey sql.NullString
-	err := sc.Scan(
-		&p.ID, &p.OrganizationID, &p.Name, &p.DisplayName, &p.Provider, &p.Type,
-		&productsStr, &p.ProductName, &p.ProductDisplayName, &p.Detail,
-		&p.Currency, &price, &p.User, &p.PersonName, &p.PersonIdCard,
-		&p.PersonEmail, &p.PersonPhone, &p.InvoiceType, &p.InvoiceTitle,
-		&p.InvoiceTaxId, &p.InvoiceRemark, &p.InvoiceUrl, &p.Order,
-		&p.OutOrderId, &p.PayUrl, &p.SuccessUrl, &p.State, &p.Message,
-		&idempotencyKey,
-		&p.ChannelOrderNo, &p.AttemptCount, &refunded, &refunding,
-		&p.LastErrorCode, &p.LastErrorMessage,
-		&p.CreatedAt, &p.UpdatedAt, &p.Revision,
+	var base paymentRowScan
+	var channelOrderNo, lastErrorCode, lastErrorMessage sql.NullString
+	var refunded, refunding domain.Amount
+	var createdAt, updatedAt time.Time
+	var revision int64
+	// The first 29 destinations are the common projection; attempt_count is
+	// supplied by the extended section below, not by the base struct.
+	common := base.destinations()
+	destinations := append(common,
+		&channelOrderNo, &base.attemptCount, &refunded, &refunding,
+		&lastErrorCode, &lastErrorMessage, &createdAt, &updatedAt, &revision,
 	)
+	if err := sc.Scan(destinations...); err != nil {
+		return nil, err
+	}
+	p, err := base.toDomain()
 	if err != nil {
 		return nil, err
 	}
-	p.Price = price.Float64()
-	p.RefundedAmount = refunded.Float64()
-	p.RefundingAmount = refunding.Float64()
-	if idempotencyKey.Valid {
-		p.IdempotencyKey = idempotencyKey.String
-	}
-	if productsStr != "" && productsStr != jsonNullLiteral {
-		if err := json.Unmarshal([]byte(productsStr), &p.Products); err != nil {
-			return nil, apperrors.NewInternal("unmarshal products")
-		}
-	}
-	if p.Products == nil {
-		p.Products = []string{}
-	}
-	return &p, nil
+	p.ChannelOrderNo = channelOrderNo.String
+	p.LastErrorCode, p.LastErrorMessage = lastErrorCode.String, lastErrorMessage.String
+	p.RefundedAmount, p.RefundingAmount = refunded.Float64(), refunding.Float64()
+	p.CreatedAt, p.UpdatedAt, p.Revision = createdAt, updatedAt, revision
+	return p, nil
 }
 
 // scanCallbackReceipt 扫描 pay_callback_receipts 行。

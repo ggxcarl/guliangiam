@@ -188,6 +188,34 @@ func TestRepository_List_EmptyFilters(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestRepository_List_NullableOptionalColumns(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+
+	countArgs := []driver.Value{"", "", "", "", "", "", "", nil, nil}
+	mock.ExpectQuery(regexp.QuoteMeta(queryCountPayments)).WithArgs(countArgs...).
+		WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(int64(1)))
+	listArgs := append(append([]driver.Value{}, countArgs...), 20, 0)
+	row := newPayRow()
+	for i := 4; i <= 28; i++ {
+		if i != 11 && i != 26 { // price and status are NOT NULL
+			row[i] = nil
+		}
+	}
+	mock.ExpectQuery(regexp.QuoteMeta(queryListPayments)).WithArgs(listArgs...).
+		WillReturnRows(sqlmock.NewRows(payCols()).AddRow(row...))
+
+	r := NewRepository(db)
+	items, _, err := r.List(context.Background(), domain.ListQuery{Page: 1, PageSize: 20})
+	assert.NoError(t, err)
+	if assert.Len(t, items, 1) {
+		assert.Empty(t, items[0].Provider)
+		assert.Equal(t, "created", items[0].State)
+		assert.Empty(t, items[0].Products)
+	}
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
 // ── Create ────────────────────────────────────────────────────────
 
 func TestRepository_Create(t *testing.T) {
