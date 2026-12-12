@@ -107,6 +107,119 @@ func TestPatchUser_UnforbidNoLeaver(t *testing.T) {
 	assert.Empty(t, port.deactivated)
 }
 
+func TestPatchUser_StatusTransitionsTriggerLeaver(t *testing.T) {
+	for _, status := range []string{"disabled", "locked"} {
+		t.Run(status, func(t *testing.T) {
+			svc, port := leaverPatchFixture(t, false)
+			require.NoError(t, svc.PatchUser(context.Background(), PatchUserCommand{
+				OrganizationID: testOrganizationID,
+				ID:             testUserID,
+				Status:         &status,
+				Revision:       1,
+			}))
+			require.Equal(t, []string{testUserID}, port.deactivated)
+		})
+	}
+}
+
+func TestPatchUser_AlreadyDisabledNoDuplicateLeaver(t *testing.T) {
+	svc, port := leaverPatchFixture(t, true)
+	status := "disabled"
+	require.NoError(t, svc.PatchUser(context.Background(), PatchUserCommand{
+		OrganizationID: testOrganizationID,
+		ID:             testUserID,
+		Status:         &status,
+		Revision:       1,
+	}))
+	assert.Empty(t, port.deactivated)
+}
+
+func TestPatchUser_StatusDisableWithoutJMLRevokesSessionsAndTokens(t *testing.T) {
+	svc, _ := leaverPatchFixture(t, false)
+	svc.JML = nil
+	sessionRevokes := 0
+	refreshRevokes := 0
+	accessRevokes := 0
+	svc.UOW.(*testUnitOfWork).sessions = &mockSessionRepo{
+		revokeByUserExceptFn: func(_ context.Context, userID, exclude string, _ time.Time) (int64, error) {
+			sessionRevokes++
+			assert.Equal(t, testUserID, userID)
+			assert.Empty(t, exclude)
+			return 1, nil
+		},
+	}
+	svc.UOW.(*testUnitOfWork).tokens = &mockTokenRepo{
+		revokeRefreshByUserFn: func(_ context.Context, userID string, _ time.Time) (int64, error) {
+			refreshRevokes++
+			assert.Equal(t, testUserID, userID)
+			return 1, nil
+		},
+		revokeByQueryFn: func(_ context.Context, query tokendomain.RevokeQuery, _ time.Time) (int64, error) {
+			accessRevokes++
+			assert.Equal(t, testUserID, query.UserID)
+			return 1, nil
+		},
+	}
+	status := "disabled"
+	require.NoError(t, svc.PatchUser(context.Background(), PatchUserCommand{
+		OrganizationID: testOrganizationID,
+		ID:             testUserID,
+		Status:         &status,
+		Revision:       1,
+	}))
+	assert.Equal(t, 1, sessionRevokes)
+	assert.Equal(t, 1, refreshRevokes)
+	assert.Equal(t, 1, accessRevokes)
+}
+
+func TestPatchUser_IsDeletedSetsDeletedAtAndTriggersLeaver(t *testing.T) {
+	svc, port := leaverPatchFixture(t, false)
+	var persisted *userdomain.User
+	svc.UOW.(*testUnitOfWork).users.updateForOrganizationFn = func(_ context.Context, user *userdomain.User, _ string) error {
+		persisted = user
+		return nil
+	}
+	deleted := true
+	require.NoError(t, svc.PatchUser(context.Background(), PatchUserCommand{
+		OrganizationID: testOrganizationID,
+		ID:             testUserID,
+		IsDeleted:      &deleted,
+		Revision:       1,
+	}))
+	require.NotNil(t, persisted)
+	require.NotNil(t, persisted.DeletedAt)
+	assert.True(t, persisted.IsDeleted)
+	assert.True(t, persisted.IsForbidden)
+	require.Equal(t, []string{testUserID}, port.deactivated)
+}
+
+func TestPatchUser_IsDeletedFalseCannotRestoreSoftDeletedUser(t *testing.T) {
+	svc, port := leaverPatchFixture(t, true)
+	now := time.Date(2026, 5, 15, 11, 0, 0, 0, time.UTC)
+	svc.UOW.(*testUnitOfWork).users.getByIDForOrganizationFn = func(_ context.Context, _, _ string) (*userdomain.User, error) {
+		user := newTestUser()
+		user.IsDeleted = true
+		user.DeletedAt = &now
+		return user, nil
+	}
+	updated := false
+	svc.UOW.(*testUnitOfWork).users.updateForOrganizationFn = func(_ context.Context, _ *userdomain.User, _ string) error {
+		updated = true
+		return nil
+	}
+	restore := false
+	err := svc.PatchUser(context.Background(), PatchUserCommand{
+		OrganizationID: testOrganizationID,
+		ID:             testUserID,
+		IsDeleted:      &restore,
+		Revision:       1,
+	})
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeUnprocessableEntity, apperrors.FromError(err).Code)
+	assert.False(t, updated)
+	assert.Empty(t, port.deactivated)
+}
+
 func TestPatchUser_NilJMLKeepsLegacyBehavior(t *testing.T) {
 	svc, _ := leaverPatchFixture(t, false)
 	svc.JML = nil

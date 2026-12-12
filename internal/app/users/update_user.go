@@ -2,9 +2,13 @@ package users
 
 import (
 	"context"
+	"strings"
+	"time"
 
 	"github.com/guliangiam/guliangiam/internal/app/jml"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
@@ -71,7 +75,7 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 				"user revision mismatch", map[string]any{"revision": user.Revision})
 		}
 
-		wasForbidden := user.IsForbidden
+		wasDeactivated := userDeactivated(user)
 
 		if command.ExternalID != nil {
 			user.ExternalID = *command.ExternalID
@@ -92,7 +96,21 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 			user.IsForbidden = *command.IsForbidden
 		}
 		if command.IsDeleted != nil {
-			user.IsDeleted = *command.IsDeleted
+			if *command.IsDeleted {
+				// is_deleted is generated from deleted_at on PostgreSQL and is
+				// not sufficient by itself to hide the row from scoped reads.
+				// Route the patch through the same soft-delete fact as
+				// DeleteUser; restoring a deleted account has no supported
+				// endpoint and must not silently clear deleted_at.
+				now := s.Clock.Now()
+				user.IsDeleted = true
+				user.DeletedAt = &now
+				if command.IsForbidden == nil {
+					user.IsForbidden = true
+				}
+			} else if user.SoftDeleted() {
+				return apperrors.NewUnprocessableEntity("deleted users cannot be restored through patch")
+			}
 		}
 		if command.IsOnline != nil {
 			user.IsOnline = *command.IsOnline
@@ -195,12 +213,52 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 			return err
 		}
 
-		// Leaver（ADR-030）：停用转变同事务吊销会话/令牌并投递下游停用事件。
-		if s.JML != nil && !wasForbidden && user.IsForbidden {
-			if err := s.JML.OnUserDeactivated(ctx, tx, user.ID, user.OrganizationID, jml.SafeUserPayload(user)); err != nil {
+		// Leaver（ADR-030）：任何由活动进入不可登录状态的转变（禁用、锁定、
+		// forbidden、软删除）都必须同事务吊销会话/令牌并投递下游停用事件。
+		// 只看 IsForbidden 会让 status=disabled/locked 的旧会话继续有效。
+		if !wasDeactivated && userDeactivated(user) {
+			if s.JML != nil {
+				if err := s.JML.OnUserDeactivated(ctx, tx, user.ID, user.OrganizationID, jml.SafeUserPayload(user)); err != nil {
+					return err
+				}
+			} else if err := revokeUserAccess(tx, ctx, user, s.Clock.Now()); err != nil {
 				return err
 			}
 		}
 		return nil
 	})
+}
+
+// userDeactivated mirrors the login admission rule: empty/active may sign in;
+// disabled, locked, pending verification, forbidden and deleted may not.
+func userDeactivated(user *userdomain.User) bool {
+	if user == nil || user.IsForbidden || user.SoftDeleted() || user.IsDeleted {
+		return true
+	}
+	status := strings.TrimSpace(user.Status)
+	return status != "" && !strings.EqualFold(status, string(userdomain.UsersStateActive_State))
+}
+
+// revokeUserAccess is the MySQL/no-JML fallback for the same security effect
+// JML provides on PostgreSQL: all sessions, refresh tokens and access tokens
+// die in the same transaction as the user-state write.
+func revokeUserAccess(tx appuow.UnitOfWork, ctx context.Context, user *userdomain.User, now time.Time) error {
+	// A nil repository means this composed UoW/test fixture does not expose the
+	// capability. Production PostgreSQL/MySQL always wires both; the session
+	// liveness check additionally rejects users whose state is inactive even
+	// when a deployment lacks the eager revocation capability.
+	if tx.Sessions() != nil {
+		if _, err := tx.Sessions().RevokeByUserExcept(ctx, user.ID, "", now); err != nil {
+			return err
+		}
+	}
+	if tx.Tokens() != nil {
+		if _, err := tx.Tokens().RevokeRefreshByUser(ctx, user.ID, now); err != nil {
+			return err
+		}
+		if _, err := tx.Tokens().RevokeByQuery(ctx, tokendomain.RevokeQuery{UserID: user.ID}, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }

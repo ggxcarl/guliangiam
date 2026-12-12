@@ -154,6 +154,10 @@ func (r *byIDTokens) RevokeByQuery(context.Context, tokendomain.RevokeQuery, tim
 	return 0, nil
 }
 
+func (r *byIDTokens) RevokeRefreshByUser(context.Context, string, time.Time) (int64, error) {
+	return 0, nil
+}
+
 type byIDUnitOfWork struct {
 	audituow.AuditUOW
 	repo     *byIDRepo

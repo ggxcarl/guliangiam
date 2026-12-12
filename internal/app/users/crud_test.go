@@ -450,7 +450,7 @@ func (r *mockSessionRepo) RevokeForOrganization(ctx context.Context, id, organiz
 }
 
 func (r *mockSessionRepo) RevokeByUserExcept(ctx context.Context, userID, excludeSessionID string, revokedAt time.Time) (int64, error) {
-	if r.revokeByUserExceptFn != nil {
+	if r != nil && r.revokeByUserExceptFn != nil {
 		return r.revokeByUserExceptFn(ctx, userID, excludeSessionID, revokedAt)
 	}
 	return 0, nil
@@ -582,7 +582,7 @@ func (r *mockTokenRepo) RevokeRefresh(ctx context.Context, id string, revokedAt 
 }
 
 func (r *mockTokenRepo) RevokeByQuery(ctx context.Context, query tokendomain.RevokeQuery, revokedAt time.Time) (int64, error) {
-	if r.revokeByQueryFn != nil {
+	if r != nil && r.revokeByQueryFn != nil {
 		return r.revokeByQueryFn(ctx, query, revokedAt)
 	}
 	return 0, nil
@@ -596,7 +596,7 @@ func (r *mockTokenRepo) RevokeByFamilyID(ctx context.Context, familyID string, r
 }
 
 func (r *mockTokenRepo) RevokeRefreshByUser(ctx context.Context, userID string, revokedAt time.Time) (int64, error) {
-	if r.revokeRefreshByUserFn != nil {
+	if r != nil && r.revokeRefreshByUserFn != nil {
 		return r.revokeRefreshByUserFn(ctx, userID, revokedAt)
 	}
 	return 0, nil

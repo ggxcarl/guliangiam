@@ -5,7 +5,6 @@ import (
 
 	"github.com/guliangiam/guliangiam/internal/app/jml"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
-	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
@@ -86,14 +85,8 @@ func (s *Service) DeleteUser(ctx context.Context, command DeleteUserCommand) err
 			if err := s.JML.OnUserDeactivated(ctx, tx, user.ID, user.OrganizationID, jml.SafeUserPayload(user)); err != nil {
 				return err
 			}
-		} else {
-			if _, err := tx.Sessions().RevokeByUserExcept(ctx, user.ID, "", now); err != nil {
-				return err
-			}
-
-			if _, err := tx.Tokens().RevokeByQuery(ctx, tokendomain.RevokeQuery{UserID: user.ID}, now); err != nil {
-				return err
-			}
+		} else if err := revokeUserAccess(tx, ctx, user, now); err != nil {
+			return err
 		}
 
 		deletedUserID = user.ID
