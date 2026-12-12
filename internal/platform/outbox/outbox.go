@@ -2,10 +2,16 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
+
+// ErrLeaseLost means the worker no longer owns the current outbox row lease
+// (expired/reclaimed or already finalized). A stale worker must not overwrite
+// the new owner's processing state or success result.
+var ErrLeaseLost = errors.New("outbox lease lost")
 
 // OutboxItem 是 guliangiam.outbox 的 Domain 层表示。
 //
@@ -85,15 +91,15 @@ type Repository interface {
 	// 事务内执行 SELECT ... FOR UPDATE SKIP LOCKED 保证多 worker 不重复取。
 	LockBatch(ctx context.Context, limit int, workerID string, lockTTL time.Duration) ([]*OutboxItem, error)
 
-	// MarkSuccess 标记投递成功。
-	MarkSuccess(ctx context.Context, id string, processedAt time.Time) error
+	// MarkSuccess finalizes delivery only while workerID still owns the exact
+	// lease revision returned by LockBatch. ErrLeaseLost rejects stale ACKs.
+	MarkSuccess(ctx context.Context, id, workerID string, leaseRevision int64, processedAt time.Time) error
 
-	// MarkRetry 递增 attempts + 设置 available_at（指数退避后）+ 回到 pending。
-	// attempts 达到 max 后 Repository 应自动走 MarkDead 流程。
-	MarkRetry(ctx context.Context, id string, errMsg string, now, availableAt time.Time) error
+	// MarkRetry is the lease-checked form of retry scheduling.
+	MarkRetry(ctx context.Context, id, workerID string, leaseRevision int64, errMsg string, now, availableAt time.Time) error
 
-	// MarkDead 移至死信状态：写 outbox_dead_letters + 置 outbox.status=dead。
-	MarkDead(ctx context.Context, id string, errMsg string, deadAt time.Time) error
+	// MarkDead moves the owned lease to the dead-letter state atomically.
+	MarkDead(ctx context.Context, id, workerID string, leaseRevision int64, errMsg string, deadAt time.Time) error
 }
 
 // DeliveryHandler 是 Worker 调用的投递接口。

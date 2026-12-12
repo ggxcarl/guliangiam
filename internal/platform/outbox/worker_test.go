@@ -86,6 +86,7 @@ func (r *fakeRepo) LockBatch(ctx context.Context, limit int, workerID string, tt
 		now := time.Now()
 		item.LockedBy = &workerID
 		item.LockedAt = &now
+		item.Revision++
 		batch = append(batch, item)
 		if len(batch) >= limit {
 			break
@@ -94,12 +95,20 @@ func (r *fakeRepo) LockBatch(ctx context.Context, limit int, workerID string, tt
 	return batch, nil
 }
 
-func (r *fakeRepo) MarkSuccess(ctx context.Context, id string, t time.Time) error {
+func (r *fakeRepo) ownsLease(item *OutboxItem, workerID string, revision int64) bool {
+	return item.Status == StatusProcessing && item.LockedBy != nil &&
+		*item.LockedBy == workerID && item.Revision == revision
+}
+
+func (r *fakeRepo) MarkSuccess(ctx context.Context, id, workerID string, revision int64, t time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	item, ok := r.items[id]
 	if !ok {
 		return fmt.Errorf("item %s not found", id)
+	}
+	if !r.ownsLease(item, workerID, revision) {
+		return ErrLeaseLost
 	}
 	item.Status = StatusSucceeded
 	item.ProcessedAt = &t
@@ -107,12 +116,15 @@ func (r *fakeRepo) MarkSuccess(ctx context.Context, id string, t time.Time) erro
 	return nil
 }
 
-func (r *fakeRepo) MarkRetry(ctx context.Context, id, errMsg string, now, availableAt time.Time) error {
+func (r *fakeRepo) MarkRetry(ctx context.Context, id, workerID string, revision int64, errMsg string, now, availableAt time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	item, ok := r.items[id]
 	if !ok {
 		return fmt.Errorf("item %s not found", id)
+	}
+	if !r.ownsLease(item, workerID, revision) {
+		return ErrLeaseLost
 	}
 	item.Attempts++
 	item.Status = StatusPending
@@ -122,12 +134,15 @@ func (r *fakeRepo) MarkRetry(ctx context.Context, id, errMsg string, now, availa
 	return nil
 }
 
-func (r *fakeRepo) MarkDead(ctx context.Context, id, errMsg string, deadAt time.Time) error {
+func (r *fakeRepo) MarkDead(ctx context.Context, id, workerID string, revision int64, errMsg string, deadAt time.Time) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	item, ok := r.items[id]
 	if !ok {
 		return fmt.Errorf("item %s not found", id)
+	}
+	if !r.ownsLease(item, workerID, revision) {
+		return ErrLeaseLost
 	}
 	item.Status = StatusDead
 	item.LastError = &errMsg

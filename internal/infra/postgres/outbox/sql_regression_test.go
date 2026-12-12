@@ -9,7 +9,7 @@ import (
 // 行的 organization_id，否则非超管角色在 RLS 下看不到死信，运维只能跨租户排查。
 func TestMarkDeadLetterCopiesOrganizationID(t *testing.T) {
 	insertLine := "id, organization_id, aggregate_type, aggregate_id, event_type, event_id, payload, headers"
-	selectLine := "SELECT id, organization_id, aggregate_type, aggregate_id, event_type, id, payload, headers"
+	selectLine := "SELECT outbox.id, outbox.organization_id, outbox.aggregate_type, outbox.aggregate_id, outbox.event_type, outbox.id, outbox.payload, outbox.headers"
 
 	if !strings.Contains(sqlMarkDead_Letter, insertLine) {
 		t.Fatalf("dead letter INSERT 列清单缺少 organization_id: %s", sqlMarkDead_Letter)

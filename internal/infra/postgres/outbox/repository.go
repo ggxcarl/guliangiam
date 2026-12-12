@@ -116,25 +116,38 @@ func (r *Repository) LockBatch(ctx context.Context, limit int, workerID string, 
 	return items, nil
 }
 
-// MarkSuccess sets status=succeeded + processed_at.
-func (r *Repository) MarkSuccess(ctx context.Context, id string, processedAt time.Time) error {
+// MarkSuccess finalizes an owned lease and rejects a stale worker ACK.
+func (r *Repository) MarkSuccess(ctx context.Context, id, workerID string, leaseRevision int64, processedAt time.Time) error {
 	return r.withSystemTx(ctx, func(db shared.DBTX) error {
-		_, err := db.Exec(ctx, sqlMarkSuccess, id, processedAt)
-		return err
+		tag, err := db.Exec(ctx, sqlMarkSuccess, id, processedAt, workerID, leaseRevision)
+		if err != nil {
+			return err
+		}
+		return requirePGLeaseOwned(tag.RowsAffected())
 	})
 }
 
-// MarkRetry increments attempts by 1, sets available_at = new time, goes back to pending.
-func (r *Repository) MarkRetry(ctx context.Context, id, errMsg string, now, availableAt time.Time) error {
+// MarkRetry increments attempts by 1 only while the caller owns the lease.
+func (r *Repository) MarkRetry(ctx context.Context, id, workerID string, leaseRevision int64, errMsg string, now, availableAt time.Time) error {
 	_ = now
 	return r.withSystemTx(ctx, func(db shared.DBTX) error {
-		_, err := db.Exec(ctx, sqlMarkRetry, id, errMsg, availableAt)
-		return err
+		tag, err := db.Exec(ctx, sqlMarkRetry, id, errMsg, availableAt, workerID, leaseRevision)
+		if err != nil {
+			return err
+		}
+		return requirePGLeaseOwned(tag.RowsAffected())
 	})
+}
+
+func requirePGLeaseOwned(rows int64) error {
+	if rows == 0 {
+		return platformoutbox.ErrLeaseLost
+	}
+	return nil
 }
 
 // MarkDead writes dead-letter row + flips outbox.status=dead atomically via a pgx transaction.
-func (r *Repository) MarkDead(ctx context.Context, id, errMsg string, deadAt time.Time) error {
+func (r *Repository) MarkDead(ctx context.Context, id, workerID string, leaseRevision int64, errMsg string, deadAt time.Time) error {
 	tx, err := r.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -149,10 +162,14 @@ func (r *Repository) MarkDead(ctx context.Context, id, errMsg string, deadAt tim
 		_ = tx.Rollback(ctx) // no-op if Commit succeeded
 	}()
 
-	if _, err = tx.Exec(ctx, sqlMarkDead_Letter, id, errMsg, deadAt); err != nil {
+	if _, err = tx.Exec(ctx, sqlMarkDead_Letter, id, errMsg, deadAt, workerID, leaseRevision); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, sqlMarkDead_Outbox, id, errMsg); err != nil {
+	tag, err := tx.Exec(ctx, sqlMarkDead_Outbox, id, errMsg, workerID, leaseRevision)
+	if err != nil {
+		return err
+	}
+	if err := requirePGLeaseOwned(tag.RowsAffected()); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

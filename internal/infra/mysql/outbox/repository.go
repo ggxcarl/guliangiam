@@ -151,30 +151,46 @@ func lockBatchTx(ctx context.Context, tx *sql.Tx, limit int, workerID string, tt
 	return items, nil
 }
 
-// MarkSuccess 标记投递成功。
-func (r *Repository) MarkSuccess(ctx context.Context, id string, processedAt time.Time) error {
-	_, err := r.db.ExecContext(ctx, sqlMarkSuccess, processedAt, id)
-	return err
+// MarkSuccess finalizes an owned lease. Zero affected rows means the lease was
+// reclaimed or finalized by another worker and must not be treated as success.
+func (r *Repository) MarkSuccess(ctx context.Context, id, workerID string, leaseRevision int64, processedAt time.Time) error {
+	res, err := r.db.ExecContext(ctx, sqlMarkSuccess, processedAt, id, workerID, leaseRevision)
+	return requireLeaseOwned(res, err)
 }
 
-// MarkRetry 递增 attempts + 指数退避 available_at。
-func (r *Repository) MarkRetry(ctx context.Context, id, errMsg string, _, availableAt time.Time) error {
-	_, err := r.db.ExecContext(ctx, sqlMarkRetry, errMsg, availableAt, id)
-	return err
+// MarkRetry increments attempts + exponential backoff only for the owner.
+func (r *Repository) MarkRetry(ctx context.Context, id, workerID string, leaseRevision int64, errMsg string, _, availableAt time.Time) error {
+	res, err := r.db.ExecContext(ctx, sqlMarkRetry, errMsg, availableAt, id, workerID, leaseRevision)
+	return requireLeaseOwned(res, err)
+}
+
+func requireLeaseOwned(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return platformoutbox.ErrLeaseLost
+	}
+	return nil
 }
 
 // MarkDead 原子写入 dead_letters + outbox.status=dead。
 // PG 版用 pgxpool.Begin()；MySQL 版用 mysqlshared.Beginner 断言 *sql.DB 有 BeginTx()。
-func (r *Repository) MarkDead(ctx context.Context, id, errMsg string, deadAt time.Time) error {
-	// 检查是否能开事务（*sql.DB 可以；*sql.Tx 不可以嵌套 BeginTx）
+func (r *Repository) MarkDead(ctx context.Context, id, workerID string, leaseRevision int64, errMsg string, deadAt time.Time) error {
+	// Check ownership before copying the payload into dead letters. Both
+	// statements are in one transaction, so a stale lease cannot leave a
+	// dead-letter row even when the final outbox update affects zero rows.
 	beginner, ok := r.db.(mysqlshared.Beginner)
 	if !ok {
-		// 已经在事务内（来自 WithinTransaction），直接顺序执行——事务保证原子性
-		if _, err := r.db.ExecContext(ctx, sqlMarkDead_Letter, errMsg, deadAt, id); err != nil {
+		if _, err := r.db.ExecContext(ctx, sqlMarkDead_Letter, errMsg, deadAt, id, workerID, leaseRevision); err != nil {
 			return err
 		}
-		_, err := r.db.ExecContext(ctx, sqlMarkDead_Outbox, errMsg, id)
-		return err
+		res, err := r.db.ExecContext(ctx, sqlMarkDead_Outbox, errMsg, id, workerID, leaseRevision)
+		return requireLeaseOwned(res, err)
 	}
 
 	tx, err := beginner.BeginTx(ctx, nil)
@@ -183,10 +199,11 @@ func (r *Repository) MarkDead(ctx context.Context, id, errMsg string, deadAt tim
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, sqlMarkDead_Letter, errMsg, deadAt, id); err != nil {
+	if _, err := tx.ExecContext(ctx, sqlMarkDead_Letter, errMsg, deadAt, id, workerID, leaseRevision); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, sqlMarkDead_Outbox, errMsg, id); err != nil {
+	res, err := tx.ExecContext(ctx, sqlMarkDead_Outbox, errMsg, id, workerID, leaseRevision)
+	if err := requireLeaseOwned(res, err); err != nil {
 		return err
 	}
 	return tx.Commit()

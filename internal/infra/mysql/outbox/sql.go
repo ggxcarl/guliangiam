@@ -64,7 +64,7 @@ SET status = 'succeeded',
     processed_at = ?,
     updated_at = NOW(),
     revision = revision + 1
-WHERE id = ?
+WHERE id = ? AND locked_by = ? AND revision = ? AND status = 'processing'
 `
 
 	sqlMarkRetry = `
@@ -76,7 +76,7 @@ SET
     available_at = ?,
     updated_at   = NOW(),
     revision     = revision + 1
-WHERE id = ?
+WHERE id = ? AND locked_by = ? AND revision = ? AND status = 'processing'
 `
 
 	// sqlMarkDead_Letter — 原子 INSERT dead letter（方言敏感：冲突静默跳过 → Upsert DoNothing）
@@ -86,13 +86,13 @@ WHERE id = ?
 INSERT INTO %s
     (id, organization_id, aggregate_type, aggregate_id, event_type, event_id, payload, headers,
      status, attempts, last_error, dead_at)
-SELECT id, organization_id, aggregate_type, aggregate_id, event_type, id, payload, headers,
-       'dead', attempts, ?, ?
-FROM %s
-WHERE id = ?
+SELECT source.id, source.organization_id, source.aggregate_type, source.aggregate_id, source.event_type, source.id, source.payload, source.headers,
+       'dead', source.attempts, ?, ?
+FROM %s AS source
+WHERE source.id = ? AND source.locked_by = ? AND source.revision = ? AND source.status = 'processing'
 %s
 `, "`outbox_dead_letters`", "`outbox`",
-		"ON DUPLICATE KEY UPDATE id = id")
+		"ON DUPLICATE KEY UPDATE `outbox_dead_letters`.`id` = `outbox_dead_letters`.`id`")
 
 	sqlMarkDead_Outbox = `
 UPDATE ` + "`outbox`" + `
@@ -100,6 +100,6 @@ SET status = 'dead',
     last_error = ?,
     updated_at = NOW(),
     revision = revision + 1
-WHERE id = ?
+WHERE id = ? AND locked_by = ? AND revision = ? AND status = 'processing'
 `
 )

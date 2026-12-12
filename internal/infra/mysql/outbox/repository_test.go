@@ -12,6 +12,7 @@ import (
 	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
 	platformoutbox "github.com/guliangiam/guliangiam/internal/platform/outbox"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func newMockDB(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
@@ -165,11 +166,11 @@ func TestRepository_MarkSuccess(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE `outbox`")).
-		WithArgs(fixedNow, "evt-1").
+		WithArgs(fixedNow, "evt-1", "worker-1", int64(3)).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
 	r := NewRepository(db)
-	err := r.MarkSuccess(context.Background(), "evt-1", fixedNow)
+	err := r.MarkSuccess(context.Background(), "evt-1", "worker-1", 3, fixedNow)
 	assert.NoError(t, err)
 }
 
@@ -181,11 +182,11 @@ func TestRepository_MarkRetry(t *testing.T) {
 
 	backoff := fixedNow.Add(5 * time.Second)
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE `outbox`")).
-		WithArgs("network timeout", backoff, "evt-1").
+		WithArgs("network timeout", backoff, "evt-1", "worker-1", int64(3)).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
 	r := NewRepository(db)
-	err := r.MarkRetry(context.Background(), "evt-1", "network timeout", fixedNow, backoff)
+	err := r.MarkRetry(context.Background(), "evt-1", "worker-1", 3, "network timeout", fixedNow, backoff)
 	assert.NoError(t, err)
 }
 
@@ -198,16 +199,47 @@ func TestRepository_MarkDead_Standalone(t *testing.T) {
 	// MarkDead 会 BeginTx → 两次 Exec → Commit
 	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `outbox_dead_letters`")).
-		WithArgs("max attempts reached", fixedDead, "evt-1").
+		WithArgs("max attempts reached", fixedDead, "evt-1", "worker-1", int64(3)).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE `outbox`")).
-		WithArgs("max attempts reached", "evt-1").
+		WithArgs("max attempts reached", "evt-1", "worker-1", int64(3)).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
 
 	r := NewRepository(db)
-	err := r.MarkDead(context.Background(), "evt-1", "max attempts reached", fixedDead)
+	err := r.MarkDead(context.Background(), "evt-1", "worker-1", 3, "max attempts reached", fixedDead)
 	assert.NoError(t, err)
+}
+
+func TestRepository_MarkSuccessLostLease(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE `outbox`")).
+		WithArgs(fixedNow, "evt-1", "worker-old", int64(3)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+
+	err := NewRepository(db).MarkSuccess(context.Background(), "evt-1", "worker-old", 3, fixedNow)
+	require.ErrorIs(t, err, platformoutbox.ErrLeaseLost)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_MarkDeadLostLeaseDoesNotWriteDeadLetter(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+
+	mock.ExpectBegin()
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `outbox_dead_letters`")).
+		WithArgs("stale", fixedDead, "evt-1", "worker-old", int64(3)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE `outbox`")).
+		WithArgs("stale", "evt-1", "worker-old", int64(3)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectRollback()
+
+	err := NewRepository(db).MarkDead(context.Background(), "evt-1", "worker-old", 3, "stale", fixedDead)
+	require.ErrorIs(t, err, platformoutbox.ErrLeaseLost)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestRepository_MarkDead_AlreadyTx(t *testing.T) {

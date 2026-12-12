@@ -49,7 +49,7 @@ SET status = 'succeeded',
     processed_at = $2,
     updated_at = now(),
     revision = revision + 1
-WHERE id = $1
+WHERE id = $1 AND locked_by = $3 AND revision = $4 AND status = 'processing'
 `
 
 const sqlMarkRetry = `
@@ -61,17 +61,17 @@ SET
     available_at = $3,
     updated_at   = now(),
     revision     = revision + 1
-WHERE id = $1
+WHERE id = $1 AND locked_by = $4 AND revision = $5 AND status = 'processing'
 `
 
 const sqlMarkDead_Letter = `
 INSERT INTO guliangiam.outbox_dead_letters
     (id, organization_id, aggregate_type, aggregate_id, event_type, event_id, payload, headers,
      status, attempts, last_error, dead_at)
-SELECT id, organization_id, aggregate_type, aggregate_id, event_type, id, payload, headers,
-       'dead', attempts, $2, $3
-FROM guliangiam.outbox
-WHERE id = $1
+SELECT outbox.id, outbox.organization_id, outbox.aggregate_type, outbox.aggregate_id, outbox.event_type, outbox.id, outbox.payload, outbox.headers,
+       'dead', outbox.attempts, $2, $3
+FROM guliangiam.outbox AS outbox
+WHERE outbox.id = $1 AND outbox.locked_by = $4 AND outbox.revision = $5 AND outbox.status = 'processing'
 ON CONFLICT (id) DO NOTHING
 `
 
@@ -81,5 +81,5 @@ SET status = 'dead',
     last_error = $2,
     updated_at = now(),
     revision = revision + 1
-WHERE id = $1
+WHERE id = $1 AND locked_by = $3 AND revision = $4 AND status = 'processing'
 `

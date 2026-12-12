@@ -15,6 +15,7 @@
 
 - 正面：事实写入与事件投递原子化（至少一次投递）；崩溃后可凭 outbox 重放，事件链可审计；各用例不再散落直连外部系统，与 ADR-017 的领域事件模型自然衔接。
 - 负面：引入投递延迟（轮询/租约粒度）与一张高写入表的容量治理（ADR-011）；Worker 租约、重试退避、死信运营与重放工具都需要建设和演练；消费者必须幂等，否则“至少一次”会变成重复副作用。
+- 租约 fencing（2026-12-11，PG/MySQL）：每次 `LockBatch` 递增 `outbox.revision`；`MarkSuccess` / `MarkRetry` / `MarkDead` 必须同时匹配事件 ID、当前 `locked_by`、领取时 `revision` 和 `processing` 状态，零行返回 `ErrLeaseLost`。死信先确认租约再复制 dead-letter，任一步失败随事务回滚。该约束阻止旧 owner 在租约被接管后覆盖新 owner 的状态，但不替代下游幂等，也不证明连接中断/未知提交结果恢复。
 
 ## 替代方案
 
