@@ -463,16 +463,33 @@ func sanitizeConfigValue(value any) any {
 }
 
 func isSensitiveConfigKey(key string) bool {
-	lower := strings.ToLower(key)
-	return strings.Contains(lower, "secret") ||
-		strings.Contains(lower, "token") ||
-		strings.Contains(lower, "password") ||
-		strings.Contains(lower, "passwd") ||
-		strings.Contains(lower, "apikey") ||
-		strings.Contains(lower, "api_key") ||
-		strings.Contains(lower, "accesskey") ||
-		strings.Contains(lower, "privatekey") ||
-		strings.Contains(lower, "credential")
+	normalized := strings.ToLower(strings.NewReplacer("_", "", "-", "", ".", "").Replace(key))
+	// Metadata and protocol settings often contain a credential noun without
+	// being a secret themselves (tokenUrl, secretId, passwordPolicy,
+	// accessTokenMasked). Classify by the head/suffix before substring rules.
+	for _, suffix := range []string{
+		"set", "masked", "id", "ids", "url", "uri", "endpoint", "format",
+		"type", "name", "prefix", "header", "algorithm", "alg", "kid", "ttl",
+		"duration", "expiresat", "expiry", "status", "enabled", "policy",
+		"required", "version", "options", "path", "scope", "scopes", "method",
+	} {
+		if strings.HasSuffix(normalized, suffix) {
+			return false
+		}
+	}
+	if strings.Contains(normalized, "publickey") {
+		return false
+	}
+	return strings.Contains(normalized, "secret") ||
+		strings.Contains(normalized, "token") ||
+		strings.Contains(normalized, "password") ||
+		strings.Contains(normalized, "passwd") ||
+		strings.Contains(normalized, "apikey") ||
+		strings.Contains(normalized, "appkey") ||
+		strings.Contains(normalized, "authkey") ||
+		strings.Contains(normalized, "accesskey") ||
+		strings.Contains(normalized, "privatekey") ||
+		strings.Contains(normalized, "credential")
 }
 
 // maskedConfigValue never echoes a non-empty secret. A nil/empty value stays

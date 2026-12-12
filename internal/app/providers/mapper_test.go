@@ -98,8 +98,11 @@ func TestToConfigDetail(t *testing.T) {
 
 	t.Run("nested_and_array_secrets_are_masked_without_mutating_stored_config", func(t *testing.T) {
 		stored := map[string]any{
-			"idvSceneId":   "scene-1",
-			"sharedSecret": "radius-shared-secret",
+			"idvSceneId":     "scene-1",
+			"sharedSecret":   "radius-shared-secret",
+			"tokenUrl":       "https://idp.example.com/token",
+			"secretId":       "cloud-access-key-id",
+			"passwordPolicy": "strong",
 			"nested": map[string]any{
 				"apiKey":   "nested-api-key",
 				"endpoint": "https://idp.example.com",
@@ -115,6 +118,9 @@ func TestToConfigDetail(t *testing.T) {
 
 		assert.Equal(t, "scene-1", result.Config["idvSceneId"])
 		assert.Equal(t, "******", result.Config["sharedSecret"])
+		assert.Equal(t, "https://idp.example.com/token", result.Config["tokenUrl"])
+		assert.Equal(t, "cloud-access-key-id", result.Config["secretId"])
+		assert.Equal(t, "strong", result.Config["passwordPolicy"])
 		nested := result.Config["nested"].(map[string]any)
 		assert.Equal(t, "******", nested["apiKey"])
 		assert.Equal(t, "https://idp.example.com", nested["endpoint"])
