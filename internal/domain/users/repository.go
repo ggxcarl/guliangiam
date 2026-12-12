@@ -37,6 +37,15 @@ type ListQuery struct {
 	Lean bool
 }
 
+// LivenessRepository is an optional narrow projection for request-time session
+// checks. Implementations return only the tenant/status/deleted fields instead
+// of loading the full user aggregate. Repository intentionally does not embed
+// it so lightweight test doubles and alternative mirrors keep working; callers
+// fall back to GetByIDForOrganization when the capability is absent.
+type LivenessRepository interface {
+	GetLivenessByIDForOrganization(ctx context.Context, id, organizationID string) (*User, error)
+}
+
 type Repository interface {
 	// GetByID is the system-scoped lookup used by authentication, token refresh
 	// and background sync, which run without a request tenant. Management and

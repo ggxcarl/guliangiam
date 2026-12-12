@@ -51,6 +51,11 @@ WHERE u.id = ? AND u.deleted_at IS NULL`
 	queryGetUserByIDForOrganization = `SELECT ` + userAggregateColumns + userAggregateFrom + `
 WHERE u.id = ? AND u.organization_id = ? AND u.deleted_at IS NULL`
 
+	queryGetUserLivenessByIDForOrganization = `
+SELECT u.id, u.organization_id, u.status, u.is_forbidden, u.is_deleted, u.deleted_at
+FROM ` + "`users`" + ` u
+WHERE u.id = ? AND u.organization_id = ? AND u.deleted_at IS NULL`
+
 	// queryLockUserByID 取用户行的行级锁（FOR UPDATE），直到事务提交/回滚。
 	// 与 postgres 同名常量语义一致：锚点必须是用户行（首次登录时会话行尚不存在）。
 	queryLockUserByID = `

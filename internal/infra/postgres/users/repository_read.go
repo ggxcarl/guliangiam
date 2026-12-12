@@ -2,9 +2,11 @@ package users
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/users"
+	"github.com/guliangiam/guliangiam/internal/infra/postgres/pgerror"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,6 +30,22 @@ func (r Repository) GetByIDForOrganization(ctx context.Context, id, organization
 	}
 
 	return r.loadAggregate(ctx, row)
+}
+
+// GetLivenessByIDForOrganization reads only the fields needed to decide whether
+// an existing session may continue. It deliberately skips profile/MFA/identity
+// aggregates because this runs on every authenticated request.
+func (r Repository) GetLivenessByIDForOrganization(ctx context.Context, id, organizationID string) (*domain.User, error) {
+	var user domain.User
+	err := r.db.QueryRow(ctx, queryGetUserLivenessByIDForOrganization, id, organizationID).
+		Scan(&user.ID, &user.OrganizationID, &user.Status, &user.IsForbidden, &user.IsDeleted, &user.DeletedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apperrors.NewNotFound("user not found")
+		}
+		return nil, pgerror.Map(err)
+	}
+	return &user, nil
 }
 
 // LockByID takes a row-level lock on the user row for the remainder of the

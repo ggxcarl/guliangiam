@@ -27,6 +27,27 @@ func (r Repository) GetByIDForOrganization(ctx context.Context, id, organization
 	return r.loadAggregate(ctx, row)
 }
 
+// GetLivenessByIDForOrganization is the narrow MySQL projection used on the
+// authenticated request path. Nullable deleted_at is scanned explicitly.
+func (r Repository) GetLivenessByIDForOrganization(ctx context.Context, id, organizationID string) (*domain.User, error) {
+	var (
+		user      domain.User
+		deletedAt sql.NullTime
+	)
+	err := r.db.QueryRowContext(ctx, queryGetUserLivenessByIDForOrganization, id, organizationID).
+		Scan(&user.ID, &user.OrganizationID, &user.Status, &user.IsForbidden, &user.IsDeleted, &deletedAt)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, apperrors.NewNotFound("user not found")
+		}
+		return nil, err
+	}
+	if deletedAt.Valid {
+		user.DeletedAt = &deletedAt.Time
+	}
+	return &user, nil
+}
+
 // LockByID takes a row-level lock on the user row for the remainder of the
 // current transaction. See domain.Repository.LockByID for why the anchor is the
 // user row rather than the session rows.

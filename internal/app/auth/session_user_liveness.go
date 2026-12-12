@@ -22,7 +22,16 @@ func validateSessionUserLiveness(ctx context.Context, tx appuow.UnitOfWork, sess
 	if tx.Users() == nil {
 		return apperrors.NewUnavailable("user liveness lookup is unavailable")
 	}
-	user, err := tx.Users().GetByIDForOrganization(ctx, session.UserID, session.OrganizationID)
+	users := tx.Users()
+	var (
+		user *userdomain.User
+		err  error
+	)
+	if liveness, ok := users.(userdomain.LivenessRepository); ok {
+		user, err = liveness.GetLivenessByIDForOrganization(ctx, session.UserID, session.OrganizationID)
+	} else {
+		user, err = users.GetByIDForOrganization(ctx, session.UserID, session.OrganizationID)
+	}
 	if err != nil {
 		if apperrors.FromError(err).Code == apperrors.CodeNotFound {
 			return apperrors.NewUnauthorized("session user is unavailable")

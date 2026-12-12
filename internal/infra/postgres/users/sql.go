@@ -26,6 +26,13 @@ WHERE u.id = $1::uuid AND u.organization_id = guliangiam.resolve_org_id($2) AND 
 	// queryLockUserByID 取用户行的行级锁（FOR UPDATE），直到事务提交/回滚。
 	// 「会话计数 + 淘汰」必须与它同事务，否则并发登录会各自读到未超限（《开发设计》22.5）。
 	// 锁锚点用用户行而不是会话行：首次登录时会话行还不存在，锁不存在的行不互斥。
+	queryGetUserLivenessByIDForOrganization = `
+SELECT u.id::text, u.organization_id::text, u.status, u.is_forbidden, u.is_deleted, u.deleted_at
+FROM guliangiam.users u
+WHERE u.id = $1::uuid
+  AND u.organization_id = guliangiam.resolve_org_id($2)
+  AND u.deleted_at IS NULL`
+
 	queryLockUserByID = `
 SELECT id::text FROM guliangiam.users
 WHERE id = $1::uuid AND deleted_at IS NULL
