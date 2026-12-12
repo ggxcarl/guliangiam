@@ -197,6 +197,25 @@ VALUES (?, ?, 'mfaItems', 'lock', ?, NOW(6), NOW(6), 1)`, uuid.NewString(), lock
 	require.Error(t, err)
 	require.Equal(t, apperrors.CodeForbidden, apperrors.FromError(err).Code)
 	require.Equal(t, "parent_change_locked", apperrors.FromError(err).Meta["reason"])
+
+	// Clearing a child's parent would create a new root and is rejected for an
+	// ordinary tenant. Platform/system operators retain cross-root and clear
+	// capability, including moving a locked node for break-glass operations.
+	emptyParent := ""
+	err = svc.PatchOrganization(memberCtx, apporganizations.PatchOrganizationCommand{
+		ID: childID, ParentID: &emptyParent,
+	})
+	require.Equal(t, apperrors.CodeUnprocessableEntity, apperrors.FromError(err).Code)
+	platformCtx := tenantctx.System(ctx)
+	require.NoError(t, svc.PatchOrganization(platformCtx, apporganizations.PatchOrganizationCommand{
+		ID: lockedChildID, ParentID: &foreignRootID,
+	}))
+	require.NoError(t, svc.PatchOrganization(platformCtx, apporganizations.PatchOrganizationCommand{
+		ID: childID, ParentID: &emptyParent,
+	}))
+	require.NoError(t, db.QueryRowContext(ctx,
+		"SELECT COALESCE(parent_id, '') FROM organizations WHERE id=?", childID).Scan(&persistedParent))
+	require.Empty(t, persistedParent)
 }
 
 func openParentMoveMySQLVerifyDB(t *testing.T) (string, *sql.DB, context.Context) {
