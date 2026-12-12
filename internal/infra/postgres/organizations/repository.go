@@ -89,6 +89,7 @@ func (row organizationPublicRow) toDomain() (*domain.Organization, error) {
 type Repository struct {
 	db         shared.DBTX
 	publicPool publicDiscoveryPool // optional — set for pool-level RLS-bypass queries
+	policyPool mfaPolicyPool       // optional — root pool for exact-ID ancestor policy reads
 }
 
 // publicDiscoveryPool/publicDiscoveryConn/publicDiscoveryTx narrow the pgx
@@ -160,6 +161,7 @@ func NewRepository(db shared.DBTX, pools ...*pgxpool.Pool) Repository {
 	r := Repository{db: db}
 	if len(pools) > 0 && pools[0] != nil {
 		r.publicPool = pgxPublicDiscoveryPool{pool: pools[0]}
+		r.policyPool = pgxMFAPolicyPool{pool: pools[0]}
 	}
 	return r
 }

@@ -141,6 +141,14 @@ func (r *historyOrgRepo) GetByID(_ context.Context, _ string) (*orgdomain.Organi
 type historySessionRepo struct {
 	sessionsdomain.Repository
 	revocations int
+	getByIDErr  error
+}
+
+func (r *historySessionRepo) GetByID(context.Context, string) (*sessionsdomain.Session, error) {
+	if r.getByIDErr != nil {
+		return nil, r.getByIDErr
+	}
+	return nil, apperrors.NewNotFound("session not found")
 }
 
 func (r *historySessionRepo) RevokeByUserExcept(_ context.Context, _ string, _ string, _ time.Time) (int64, error) {

@@ -203,6 +203,9 @@ func (s *Service) BeginAdminWebAuthnRegistration(ctx context.Context, command Ad
 	if err != nil {
 		return nil, err
 	}
+	if err := s.ensureMfaEnrollmentAllowedWith(ctx, s.UOW.Organizations(), effectiveUserOrganizationID(user.OrganizationID, command.OrganizationID), "webauthn"); err != nil {
+		return nil, err
+	}
 
 	rpID, err := platformwebauthn.ConfiguredRelyingPartyID()
 	if err != nil {
@@ -309,6 +312,9 @@ func (s *Service) FinishAdminWebAuthnRegistration(ctx context.Context, command A
 		}
 		user, err := tx.Users().GetByIDForOrganization(ctx, command.UserID, command.OrganizationID)
 		if err != nil {
+			return err
+		}
+		if err := s.ensureMfaEnrollmentAllowedWith(ctx, tx.Organizations(), effectiveUserOrganizationID(user.OrganizationID, command.OrganizationID), "webauthn"); err != nil {
 			return err
 		}
 

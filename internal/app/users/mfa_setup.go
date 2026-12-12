@@ -2,8 +2,6 @@ package users
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/base64"
 	"fmt"
 	"slices"
 	"strings"
@@ -77,9 +75,11 @@ func (s *Service) InitiateUserMfaSetup(ctx context.Context, command InitiateUser
 	if err != nil {
 		return nil, err
 	}
-
-	organization, err := s.UOW.Organizations().GetByID(ctx, user.OrganizationID)
+	disabled, organization, err := s.resolveMfaPolicyWith(ctx, s.UOW.Organizations(), effectiveUserOrganizationID(user.OrganizationID, command.OrganizationID))
 	if err != nil {
+		return nil, err
+	}
+	if err := ensureMfaMethodNotDisabled(setupType, disabled); err != nil {
 		return nil, err
 	}
 
@@ -149,6 +149,9 @@ func (s *Service) VerifyUserMfaSetup(ctx context.Context, command VerifyUserMfaS
 
 	user, err := s.UOW.Users().GetByIDForOrganization(ctx, command.UserID, command.OrganizationID)
 	if err != nil {
+		return err
+	}
+	if err := s.ensureMfaEnrollmentAllowedWith(ctx, s.UOW.Organizations(), effectiveUserOrganizationID(user.OrganizationID, command.OrganizationID), setupType); err != nil {
 		return err
 	}
 
@@ -333,6 +336,13 @@ func (s *Service) EnableUserMfaSetup(ctx context.Context, command EnableUserMfaS
 		if err != nil {
 			return err
 		}
+		disabled, organization, err := s.resolveMfaPolicyWith(ctx, tx.Organizations(), effectiveUserOrganizationID(user.OrganizationID, command.OrganizationID))
+		if err != nil {
+			return err
+		}
+		if err := ensureMfaMethodNotDisabled(setupType, disabled); err != nil {
+			return err
+		}
 
 		// Match the send/verify recipient resolution so 启用 proves the same
 		// address the code was delivered to, then re-uses it for the profile
@@ -367,7 +377,7 @@ func (s *Service) EnableUserMfaSetup(ctx context.Context, command EnableUserMfaS
 
 		// Server-owned mirror: keep the collections MfaItems / MfaAccounts in
 		// step with the real factor state so clients never hand-edit them.
-		if err := deriveUserMfaCollections(ctx, tx, user); err != nil {
+		if err := deriveUserMfaCollectionsWithOrganization(ctx, tx, user, organization); err != nil {
 			return err
 		}
 
@@ -406,15 +416,33 @@ func (s *Service) EnableUserMfaSetup(ctx context.Context, command EnableUserMfaS
 		// S9-sensitive: enabling MFA elevates assurance — rotate caller session.
 		if strings.TrimSpace(command.PreviousSessionID) != "" {
 			now := s.Clock.Now().UTC()
-			if sess, getErr := tx.Sessions().GetByID(ctx, command.PreviousSessionID); getErr == nil {
-				_ = tx.Sessions().Revoke(ctx, command.PreviousSessionID, now)
+			sess, getErr := tx.Sessions().GetByID(ctx, command.PreviousSessionID)
+			if getErr != nil {
+				// A missing/already unusable caller session has nothing to rotate.
+				// Any other read failure means the revocation guarantee cannot be
+				// established and must roll back the MFA mutation.
+				code := apperrors.FromError(getErr).Code
+				if code != apperrors.CodeNotFound && code != apperrors.CodeUnauthorized {
+					return apperrors.WrapInternal(getErr, "read previous session for MFA rotation")
+				}
+			} else if sess != nil {
+				if revokeErr := tx.Sessions().Revoke(ctx, command.PreviousSessionID, now); revokeErr != nil {
+					code := apperrors.FromError(revokeErr).Code
+					if code != apperrors.CodeNotFound && code != apperrors.CodeUnauthorized {
+						return apperrors.WrapInternal(revokeErr, "revoke previous session during MFA rotation")
+					}
+				}
 				sessID, idErr := s.UUID.NewString()
 				if idErr != nil {
 					return apperrors.NewInternal("generate rotated session id")
 				}
+				sid, sidErr := newSessionSid()
+				if sidErr != nil {
+					return apperrors.WrapInternal(sidErr, "generate rotated session sid")
+				}
 				fresh := &sessionsdomain.Session{
 					ID:               sessID,
-					Sid:              newSessionSidLocal(),
+					Sid:              sid,
 					UserID:           sess.UserID,
 					Username:         sess.Username,
 					OrganizationID:   sess.OrganizationID,
@@ -449,15 +477,6 @@ func (s *Service) EnableUserMfaSetup(ctx context.Context, command EnableUserMfaS
 		return nil
 	})
 	return sessionCredential, err
-}
-
-// newSessionSidLocal generates an OIDC session identifier. Duplicated here
-// because users.Service cannot import app/auth without a circular dependency.
-func newSessionSidLocal() string {
-	b := make([]byte, 24)
-	// crypto/rand is imported via webauthn_credentials.go (same package)
-	rand.Read(b)
-	return "sid-" + base64.RawURLEncoding.EncodeToString(b)
 }
 
 func normalizeUserMfaSetupType(raw string) (setupType, method string, err error) {

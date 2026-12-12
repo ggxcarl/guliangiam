@@ -277,6 +277,34 @@ func (s *Service) ResetPassword(ctx context.Context, command ResetPasswordComman
 			return classifyResetVerificationError(err)
 		}
 
+		// Resolve rotation context BEFORE any credential/audit write and before
+		// RevokeByUser removes the caller's row. A real read/application-policy
+		// failure aborts the whole reset; only missing/unusable old sessions are
+		// treated as "no replacement session".
+		var oldSess *sessionsdomain.Session
+		effectiveTTL := sessionTTL
+		if strings.TrimSpace(command.PreviousSessionID) != "" {
+			sess, getErr := tx.Sessions().GetByID(ctx, command.PreviousSessionID)
+			if getErr != nil {
+				if !isIgnorableLogoutError(getErr) {
+					return apperrors.WrapInternal(getErr, "read previous session before password reset rotation")
+				}
+			} else {
+				oldSess = sess
+			}
+			if oldSess != nil && oldSess.ApplicationID != "" {
+				application, appErr := tx.Applications().GetByID(ctx, oldSess.ApplicationID)
+				if appErr != nil {
+					code := apperrors.FromError(appErr).Code
+					if code != apperrors.CodeNotFound && code != apperrors.CodeUnauthorized {
+						return apperrors.WrapInternal(appErr, "read application session policy for password reset")
+					}
+				} else if application != nil && !application.EnableSigninSession {
+					effectiveTTL = shortSessionTTL
+				}
+			}
+		}
+
 		// Check password history within the transaction
 		if err := s.ValidatePasswordPolicyWithHistory(ctx, tx, organization.ID, user.ID, user.Username, command.NewPassword); err != nil {
 			return err
@@ -372,32 +400,17 @@ func (s *Service) ResetPassword(ctx context.Context, command ResetPasswordComman
 		}
 
 		// Only a resolvable previous session opts this browser into a replacement
-		// session, inheriting its application's sign-in session policy. An absent,
-		// expired or revoked cookie must not suppress the global revocation above.
-		if strings.TrimSpace(command.PreviousSessionID) != "" {
-			var oldSess *sessionsdomain.Session
-			if sess, getErr := tx.Sessions().GetByID(ctx, command.PreviousSessionID); getErr == nil {
-				oldSess = sess
+		// session. An absent, expired or revoked cookie does not suppress the
+		// global revocation above; rotation context was loaded before the writes.
+		if oldSess != nil {
+			fresh, credential, issErr := rotateSessionIssuance(s, oldSess, now, now.Add(effectiveTTL))
+			if issErr != nil {
+				return issErr
 			}
-
-			if oldSess != nil {
-				// 轮换会话继承原会话应用的签到会话策略（login_flow.go 同口径）：
-				// 未启用 EnableSigninSession 的应用只发短 TTL，不再硬编码 30 天。
-				effectiveTTL := sessionTTL
-				if oldSess.ApplicationID != "" {
-					if application, appErr := tx.Applications().GetByID(ctx, oldSess.ApplicationID); appErr == nil && application != nil && !application.EnableSigninSession {
-						effectiveTTL = shortSessionTTL
-					}
-				}
-				fresh, credential, issErr := rotateSessionIssuance(s, oldSess, now, now.Add(effectiveTTL))
-				if issErr != nil {
-					return issErr
-				}
-				if cErr := createRotatedSession(ctx, tx, fresh); cErr != nil {
-					return cErr
-				}
-				sessionCredential = credential
+			if cErr := createRotatedSession(ctx, tx, fresh); cErr != nil {
+				return cErr
 			}
+			sessionCredential = credential
 		}
 		return nil
 	})

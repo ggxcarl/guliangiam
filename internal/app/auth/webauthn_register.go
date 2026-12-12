@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	appmfa "github.com/guliangiam/guliangiam/internal/app/mfa"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
@@ -33,6 +34,9 @@ func (s *Service) WebAuthnRegistrationBegin(ctx context.Context, command WebAuth
 
 	user, err := s.registrationUserForCommand(ctx, organization, command.SessionUserID, command.SessionOrganizationID, command.Username)
 	if err != nil {
+		return nil, err
+	}
+	if err := appmfa.EnsureMethodEnabled(ctx, s.UOW.Organizations(), s.PolicyInheritance, organization.ID, "webauthn"); err != nil {
 		return nil, err
 	}
 
@@ -134,6 +138,9 @@ func (s *Service) WebAuthnRegistrationFinish(ctx context.Context, command WebAut
 	}
 	if !passkeyEnabled(organization) {
 		return nil, "", apperrors.NewForbidden("passkey is disabled for this organization")
+	}
+	if err := appmfa.EnsureMethodEnabled(ctx, s.UOW.Organizations(), s.PolicyInheritance, organization.ID, "webauthn"); err != nil {
+		return nil, "", err
 	}
 
 	user, err := s.registrationUserForCommand(ctx, organization, command.SessionUserID, command.SessionOrganizationID, command.Username)
@@ -295,8 +302,15 @@ func (s *Service) WebAuthnRegistrationFinish(ctx context.Context, command WebAut
 		// aaguid 已由 VerifyRegistration 解析并填充到 credential.AAGUID 字段 (hex string)
 		if strings.TrimSpace(command.PreviousSessionID) != "" {
 			oldSess, getErr := tx.Sessions().GetByID(ctx, command.PreviousSessionID)
-			if getErr == nil {
-				_ = tx.Sessions().Revoke(ctx, command.PreviousSessionID, now)
+			if getErr != nil {
+				code := apperrors.FromError(getErr).Code
+				if code != apperrors.CodeNotFound && code != apperrors.CodeUnauthorized {
+					return apperrors.WrapInternal(getErr, "read previous session for WebAuthn registration rotation")
+				}
+			} else if oldSess != nil {
+				if err := revokePreviousSessionForRotation(ctx, tx.Sessions(), command.PreviousSessionID, now); err != nil {
+					return err
+				}
 				if err := s.embedAuditOutboxPlain(
 					tx,
 					ctx,

@@ -48,6 +48,9 @@ func validateCreateUserCommand(command CreateUserWithProfileCommand) error {
 	if err := phonefmt.ValidatePhone(command.Profile.Phone, "profile.phone"); err != nil {
 		return err
 	}
+	if err := validateOptionalDate(command.Profile.Birthday, "profile.birthday"); err != nil {
+		return err
+	}
 
 	roleCommands := make([]ReplaceUserRoleBindingCommand, 0, len(command.RoleBindingIDs))
 	for _, roleID := range command.RoleBindingIDs {

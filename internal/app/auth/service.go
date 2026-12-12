@@ -7,6 +7,7 @@ import (
 	"time"
 
 	domainauth "github.com/guliangiam/guliangiam/internal/domain/auth"
+	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
 	riskdomain "github.com/guliangiam/guliangiam/internal/domain/risk"
 
@@ -122,6 +123,9 @@ type Service struct {
 	// socialOIDCStates binds generic OIDC nonce/PKCE values to an authorization
 	// state. Nil uses the process-wide store; tests inject an isolated one.
 	socialOIDCStates *socialOIDCStateStore
+	// PolicyInheritance resolves effective mfaItems for self-service passkey
+	// enrollment. A parent chain without this reader fails closed.
+	PolicyInheritance orgdomain.PolicyInheritanceRepository
 
 	// permissionCache memoizes GetCurrentUserPermissions results for 5 minutes
 	// per (orgSlug, username). The cache key is "orgSlug|username". Stale entries

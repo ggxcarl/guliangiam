@@ -66,10 +66,12 @@ import (
 	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	infraadaptertest "github.com/guliangiam/guliangiam/internal/infra/adaptertest"
 	infrajwksuri "github.com/guliangiam/guliangiam/internal/infra/jwksuri"
+	mysqlorganizations "github.com/guliangiam/guliangiam/internal/infra/mysql/organizations"
 	postgresorganizations "github.com/guliangiam/guliangiam/internal/infra/postgres/organizations"
 	postgresregions "github.com/guliangiam/guliangiam/internal/infra/postgres/regions"
 
 	auditdomain "github.com/guliangiam/guliangiam/internal/domain/authorization_audit"
+	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
 	"github.com/guliangiam/guliangiam/internal/infra/cache"
 	"github.com/guliangiam/guliangiam/internal/infra/casbin"
@@ -188,9 +190,14 @@ func wireDomains(
 	groupService := appgroups.NewService(clockProvider, uuidGenerator, unitOfWork)
 	invitationService := appinvitations.NewService(clockProvider, uuidGenerator, unitOfWork)
 	organizationService := apporganizations.NewService(clockProvider, uuidGenerator, unitOfWork)
-	if driver != driverMySQL && pool != nil {
+	var policyInheritance orgdomain.PolicyInheritanceRepository
+	if driver == driverMySQL && mysqlDB != nil {
+		policyInheritance = mysqlorganizations.NewRepository(mysqlDB)
+		organizationService.PolicyInheritance = policyInheritance
+	} else if driver != driverMySQL && pool != nil {
+		policyInheritance = postgresorganizations.NewRepository(pool)
 		organizationService.RegionLister = postgresregions.NewRepository(pool)
-		organizationService.PolicyInheritance = postgresorganizations.NewRepository(pool)
+		organizationService.PolicyInheritance = policyInheritance
 	}
 
 	permissionService := apppermissions.NewService(clockProvider, uuidGenerator, unitOfWork, casbinManager)
@@ -273,6 +280,8 @@ func wireDomains(
 	// OAuth refresh_token grant: auth service delegates rotation to app/tokens.
 	authService.RefreshTokens = newRefreshTokenExchanger(tokenService)
 	userService := appusers.NewService(clockProvider, uuidGenerator, unitOfWork, scopeAuthorizer)
+	userService.PolicyInheritance = policyInheritance
+	authService.PolicyInheritance = policyInheritance
 	// User transaction history: the Commerce adapter satisfies users'
 	// TransactionLister so IAM never imports domain/transactions.
 	userService.TransactionLister = apptransactions.UserTransactionLister{}

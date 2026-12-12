@@ -5,6 +5,7 @@ import (
 
 	"github.com/guliangiam/guliangiam/internal/app/jml"
 	"github.com/guliangiam/guliangiam/internal/app/uow"
+	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
 	scopeauth "github.com/guliangiam/guliangiam/internal/platform/scopeauthorizer"
@@ -48,6 +49,10 @@ type Service struct {
 	// TransactionLister reads a user's transaction list from the Commerce
 	// context without this package importing domain/transactions.
 	TransactionLister TransactionLister
+	// PolicyInheritance resolves root→target mfaItems rules at enrollment.
+	// Nil is sufficient for a single organization; a chain with ancestors
+	// fails closed instead of ignoring inherited Disabled rows.
+	PolicyInheritance orgdomain.PolicyInheritanceRepository
 }
 
 type CreateUserCommand struct {

@@ -213,7 +213,12 @@ func (s *Service) changePassword(ctx context.Context, command ChangePasswordComm
 		// Capture caller session context BEFORE ForceLogoutUser kills every session row.
 		var oldSess *sessionsdomain.Session
 		if command.PreviousSessionID != "" {
-			if sess, getErr := tx.Sessions().GetByID(ctx, command.PreviousSessionID); getErr == nil {
+			sess, getErr := tx.Sessions().GetByID(ctx, command.PreviousSessionID)
+			if getErr != nil {
+				if !isIgnorableLogoutError(getErr) {
+					return apperrors.WrapInternal(getErr, "read caller session before password change")
+				}
+			} else if sess != nil {
 				oldSess = sess
 			}
 		}

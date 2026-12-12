@@ -208,12 +208,32 @@ func TestSelfService_VerifyMfaSetup(t *testing.T) {
 	h := newSelfServiceHarness(ctrl)
 
 	h.users.EXPECT().GetByIDForOrganization(gomock.Any(), selfSvcUserID, selfSvcOrgID).Return(selfSvcUser(), nil)
+	// Verify re-reads the current organization mfaItems before consuming the
+	// TOTP proof; this is the server-side Disabled enforcement point.
+	h.orgs.EXPECT().GetByID(gomock.Any(), selfSvcOrgID).Return(selfSvcOrg(), nil)
 
 	body := `{"mfaType":"totp","passcode":"` + currentSelfSvcTotpCode(t) + `","secret":"` + selfSvcTotpSecret + `"}`
 	rec := h.serve(withSelfServiceSession(selfServiceRequest(http.MethodPost, "/api/v1/auth/mfa-setup/verify", body)))
 
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.JSONEq(t, `{"status":"verified","msg":"resource verified"}`, rec.Body.String())
+}
+
+func TestSelfService_InitiateMfaSetup_DisabledReturns403BeforeSecret(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	h := newSelfServiceHarness(ctrl)
+
+	h.users.EXPECT().GetByIDForOrganization(gomock.Any(), selfSvcUserID, selfSvcOrgID).Return(selfSvcUser(), nil)
+	organization := selfSvcOrg()
+	organization.Settings.MfaItems = []orgdomain.MfaItem{{Name: "TOTP", Rule: "Disabled"}}
+	h.orgs.EXPECT().GetByID(gomock.Any(), selfSvcOrgID).Return(organization, nil)
+
+	rec := h.serve(withSelfServiceSession(selfServiceRequest(http.MethodPost,
+		"/api/v1/auth/mfa-setup/initiate?organizationId="+selfSvcForeignOrg, `{"mfaType":"totp"}`)))
+
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.Contains(t, rec.Body.String(), "mfa_method_disabled")
+	assert.NotContains(t, rec.Body.String(), selfSvcTotpSecret)
 }
 
 func TestSelfService_ListRadiusProviders(t *testing.T) {

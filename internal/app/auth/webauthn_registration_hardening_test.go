@@ -100,14 +100,19 @@ func (u hardeningUOW) WithinTransaction(ctx context.Context, fn func(context.Con
 type rotateSessionRepo struct {
 	*loginTestSessionRepository
 	old       *sessiondomain.Session
+	getErr    error
+	revokeErr error
 	createErr error
 }
 
 func (r *rotateSessionRepo) GetByID(context.Context, string) (*sessiondomain.Session, error) {
+	if r.getErr != nil {
+		return nil, r.getErr
+	}
 	return r.old, nil
 }
 
-func (r *rotateSessionRepo) Revoke(context.Context, string, time.Time) error { return nil }
+func (r *rotateSessionRepo) Revoke(context.Context, string, time.Time) error { return r.revokeErr }
 
 func (r *rotateSessionRepo) Create(context.Context, *sessiondomain.Session) error {
 	return r.createErr
@@ -351,6 +356,33 @@ func TestWebAuthnRegistrationFinishRejectsTamperedPublicKey(t *testing.T) {
 	_, _, err := svc.WebAuthnRegistrationFinish(context.Background(), command)
 	requireHardeningCode(t, err, apperrors.CodeUnprocessableEntity)
 	assert.Zero(t, repo.creates, "public key that does not match the attestation must be rejected before Create")
+}
+
+func TestWebAuthnRegistrationFinishSessionLookupAndRevokeErrorsAbort(t *testing.T) {
+	for _, failure := range []string{"lookup", "revoke"} {
+		t.Run(failure, func(t *testing.T) {
+			repo := newHardeningCredentialRepo(t)
+			command, _ := hardeningFinishCommand(t, repo, "challenge-value")
+			injected := errors.New("session store unavailable")
+			sess := &rotateSessionRepo{
+				loginTestSessionRepository: &loginTestSessionRepository{},
+				old: &sessiondomain.Session{
+					ID: "old-session-id", UserID: testUserID, Username: testUsername,
+					OrganizationID: testOrgID, OrganizationSlug: testOrgSlug,
+				},
+			}
+			if failure == "lookup" {
+				sess.getErr = injected
+			} else {
+				sess.revokeErr = injected
+			}
+			command.PreviousSessionID = "old-session-id"
+			svc := newHardeningService(t, repo, sess)
+			_, credential, err := svc.WebAuthnRegistrationFinish(context.Background(), command)
+			require.Error(t, err)
+			assert.Empty(t, credential)
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------

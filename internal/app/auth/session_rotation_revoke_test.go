@@ -35,8 +35,17 @@ const rotationTestSocialProviderID = "social-provider-1"
 type recordingSessionRepository struct {
 	*loginTestSessionRepository
 	revokeErr      error
+	getByIDErr     error
+	createErr      error
 	revokeCalls    []string
 	getByIDSession *sessiondomain.Session
+}
+
+func (r *recordingSessionRepository) Create(ctx context.Context, session *sessiondomain.Session) error {
+	if r.createErr != nil {
+		return r.createErr
+	}
+	return r.loginTestSessionRepository.Create(ctx, session)
 }
 
 func (r *recordingSessionRepository) Revoke(ctx context.Context, id string, revokedAt time.Time) error {
@@ -49,6 +58,9 @@ func (r *recordingSessionRepository) Revoke(ctx context.Context, id string, revo
 
 // getByIDSession 供需要先读取旧会话的入口（推送 MFA）使用。
 func (r *recordingSessionRepository) GetByID(ctx context.Context, id string) (*sessiondomain.Session, error) {
+	if r.getByIDErr != nil {
+		return nil, r.getByIDErr
+	}
 	if r.getByIDSession != nil && r.getByIDSession.ID == id {
 		return r.getByIDSession, nil
 	}
@@ -510,6 +522,69 @@ func TestLoginWithProvider_RevokePreviousSessionFails_RollsBackRotation(t *testi
 	}
 	if len(repo.sessions) != 0 {
 		t.Fatalf("sessions = %d, want 0 after rollback", len(repo.sessions))
+	}
+}
+
+func TestEnablePushMfa_LookupPreviousSessionDatabaseErrorIsNotIgnored(t *testing.T) {
+	uow, repo := newRotationTestUow(t, nil)
+	repo.getByIDErr = errors.New("session database unavailable")
+	uow.notificationProviders = &pushNativeProviderRepository{provider: &notificationproviderdomain.NotificationProvider{
+		ID: rotationTestPushProviderID, OrganizationID: testOrgID, ProviderType: "pushbullet",
+		AccessToken: "synthetic-native-token", IsEnabled: true,
+	}}
+	svc := newRotationTestService(uow)
+
+	newSessionID, credential, err := svc.EnablePushMfa(context.Background(), EnablePushMfaCommand{
+		UserID: testUserID, MfaPushReceiver: "push@example.com", MfaPushProvider: rotationTestPushProviderID,
+		PreviousSessionID: previousSessionID,
+	})
+	if err == nil {
+		t.Fatal("EnablePushMfa() error = nil for a real session lookup failure")
+	}
+	if newSessionID != "" || credential != "" {
+		t.Fatalf("rotation returned session %q / credential non-empty after lookup failure", newSessionID)
+	}
+}
+
+func TestPushMfaSessionRotationFailureMatrix(t *testing.T) {
+	for _, operation := range []string{"enable", "disable"} {
+		for _, failure := range []string{"lookup", "create"} {
+			t.Run(operation+"/"+failure, func(t *testing.T) {
+				uow, repo := newRotationTestUow(t, nil)
+				repo.getByIDSession = &sessiondomain.Session{
+					ID: previousSessionID, UserID: testUserID, Username: testUsername, OrganizationID: testOrgID,
+				}
+				if failure == "lookup" {
+					repo.getByIDErr = errors.New("session database unavailable")
+				} else {
+					repo.createErr = errors.New("session create unavailable")
+				}
+				uow.notificationProviders = &pushNativeProviderRepository{provider: &notificationproviderdomain.NotificationProvider{
+					ID: rotationTestPushProviderID, OrganizationID: testOrgID, ProviderType: "pushbullet",
+					AccessToken: "synthetic-native-token", IsEnabled: true,
+				}}
+				uow.tokenRepo = &testTokenRepository{}
+				svc := newRotationTestService(uow)
+				var err error
+				var credential string
+				if operation == "enable" {
+					_, credential, err = svc.EnablePushMfa(context.Background(), EnablePushMfaCommand{
+						UserID: testUserID, MfaPushReceiver: "push@example.com", MfaPushProvider: rotationTestPushProviderID,
+						PreviousSessionID: previousSessionID,
+					})
+				} else {
+					_, credential, err = svc.DisablePushMfa(context.Background(), DisablePushMfaCommand{
+						UserID: testUserID, PreviousSessionID: previousSessionID,
+					})
+				}
+				if err == nil {
+					t.Fatalf("%s %s returned nil error", operation, failure)
+				}
+				if credential != "" {
+					t.Fatalf("%s %s returned replacement credential after failure", operation, failure)
+				}
+			})
+		}
 	}
 }
 

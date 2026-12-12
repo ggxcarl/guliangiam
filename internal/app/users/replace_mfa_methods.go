@@ -63,6 +63,10 @@ func (s *Service) ReplaceUserMfaMethods(ctx context.Context, organizationID, use
 				},
 			)
 		}
+		disabledMethods, organization, err := s.resolveMfaPolicyWith(ctx, tx.Organizations(), effectiveUserOrganizationID(user.OrganizationID, organizationID))
+		if err != nil {
+			return err
+		}
 
 		existingByID := make(map[string]userdomain.UserMfaMethod, len(user.MfaMethods))
 		existingByType := make(map[string]userdomain.UserMfaMethod, len(user.MfaMethods))
@@ -84,9 +88,30 @@ func (s *Service) ReplaceUserMfaMethods(ctx context.Context, organizationID, use
 				)
 			}
 
+			canonicalType := normalizeExistingUserMfaMethodType(command.MethodType)
 			existing, found := existingByID[command.ID]
+			if found && normalizeExistingUserMfaMethodType(existing.MethodType) != canonicalType {
+				return apperrors.NewWithMeta(
+					apperrors.CodeUnprocessableEntity,
+					"mfa method id does not belong to the supplied methodType",
+					map[string]any{
+						"field":    fmt.Sprintf("items[%d].methodType", index),
+						"reason":   "mfa_method_type_mismatch",
+						"methodId": command.ID,
+					},
+				)
+			}
 			if !found {
-				existing, found = existingByType[normalizeExistingUserMfaMethodType(command.MethodType)]
+				existing, found = existingByType[canonicalType]
+			}
+
+			_, disabled := disabledMethods[canonicalType]
+			wasEnabled := found && existing.Enabled
+			if command.Enabled && disabled && !wasEnabled {
+				// A disabled organization method cannot be newly enabled or
+				// re-enabled. Leaving an already-enabled row untouched remains
+				// allowed so admins can disable/remove it and edit other factors.
+				return mfaPolicyDisabledError(command.MethodType)
 			}
 
 			// A factor can only be enabled after a server-side proof of
@@ -142,7 +167,7 @@ func (s *Service) ReplaceUserMfaMethods(ctx context.Context, organizationID, use
 		}
 		// Server-owned mirror: disabling or removing a factor clears its
 		// collections entries, enabling a verified factor re-derives them.
-		if err := deriveUserMfaCollections(ctx, tx, user); err != nil {
+		if err := deriveUserMfaCollectionsWithOrganization(ctx, tx, user, organization); err != nil {
 			return err
 		}
 

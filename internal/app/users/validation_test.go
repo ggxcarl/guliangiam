@@ -136,6 +136,26 @@ func TestValidateCreateUserCommand(t *testing.T) {
 		assertUsersAppError(t, validateCreateUserCommand(cmd), apperrors.CodeUnprocessableEntity)
 	})
 
+	t.Run("birthday_uses_canonical_date_contract", func(t *testing.T) {
+		base := CreateUserWithProfileCommand{
+			CreateUserCommand: CreateUserCommand{
+				OrganizationID: "org-001",
+				Username:       "testuser",
+				UserType:       "normal",
+				Status:         "active",
+			},
+			Profile: CreateUserProfileCommand{DisplayName: "Test User"},
+		}
+		for _, value := range []string{"2000-02-30", "01/02/2000", "2000-1-2", "not-a-date"} {
+			cmd := base
+			cmd.Profile.Birthday = value
+			assertUsersAppError(t, validateCreateUserCommand(cmd), apperrors.CodeUnprocessableEntity)
+		}
+		cmd := base
+		cmd.Profile.Birthday = "2000-02-29"
+		assert.NoError(t, validateCreateUserCommand(cmd))
+	})
+
 	t.Run("valid_initial_password", func(t *testing.T) {
 		cmd := CreateUserWithProfileCommand{
 			CreateUserCommand: CreateUserCommand{
