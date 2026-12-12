@@ -59,6 +59,12 @@ type paymentRepositories struct {
 }
 
 func selectPaymentRepositories(pool *pgxpool.Pool, mysqlDB *sql.DB) paymentRepositories {
+	if (pool == nil) == (mysqlDB == nil) {
+		// Both handles set means driver wiring is ambiguous; both nil would
+		// construct PostgreSQL repositories around a nil pool. Fail at the
+		// composition root instead of surfacing a nil-pointer/500 on requests.
+		panic("exactly one of PostgreSQL pool or MySQL DB must be configured for payment repositories")
+	}
 	if mysqlDB != nil {
 		return paymentRepositories{
 			payments:      mysqlpayments.NewRepository(mysqlDB),
