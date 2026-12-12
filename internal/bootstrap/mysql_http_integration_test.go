@@ -38,6 +38,10 @@ const (
 	mysqlVerifyPaymentID   = "01a0ea76-0c00-7000-8000-00000000f00e"
 	mysqlVerifyBatchID     = "01a0ea76-0c00-7000-8000-00000000f00f"
 	mysqlVerifyItemID      = "01a0ea76-0c00-7000-8000-00000000f010"
+	mysqlVerifyOrg2ID      = "01a0ea76-0c00-7000-8000-00000000f015"
+	mysqlVerifyPayment2ID  = "01a0ea76-0c00-7000-8000-00000000f016"
+	mysqlVerifyBatch2ID    = "01a0ea76-0c00-7000-8000-00000000f017"
+	mysqlVerifyItem2ID     = "01a0ea76-0c00-7000-8000-00000000f018"
 	mysqlVerifyPassword    = "MySQL-Verify-2026!"
 )
 
@@ -144,6 +148,24 @@ m = g(r.sub, p.sub, r.dom) && r.dom == p.dom && r.obj == p.obj && r.act == p.act
 		(id, batch_id, diff_type, local_payment_id, channel_amount, local_amount, resolved, resolution_state, created_at)
 		VALUES (?, ?, 'amount_mismatch', ?, 11.0000, 10.0000, false, 'pending', NOW(6))`,
 		mysqlVerifyItemID, mysqlVerifyBatchID, mysqlVerifyPaymentID)
+
+	// Independent second tenant with its own payment/recon resources. The
+	// authenticated session remains in the first organization for path-ID
+	// cross-tenant attempts.
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO organizations (id, slug, display_name, status)
+		VALUES (?, 'mysql-verify-other', 'MySQL Verify Other', 'active')`, mysqlVerifyOrg2ID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO payments
+		(id, organization_id, name, display_name, provider, type, products, currency, price, status, created_at, updated_at, revision)
+		VALUES (?, ?, 'other-payment', 'Other Payment', 'alipay', 'one-time', JSON_ARRAY(), 'CNY', 20.0000, 'succeeded', NOW(6), NOW(6), 1)`,
+		mysqlVerifyPayment2ID, mysqlVerifyOrg2ID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO pay_recon_batches
+		(id, organization_id, channel, batch_date, status, diff_count, created_at, updated_at, revision)
+		VALUES (?, ?, 'alipay', CURDATE(), 'completed', 1, NOW(6), NOW(6), 1)`,
+		mysqlVerifyBatch2ID, mysqlVerifyOrg2ID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO pay_recon_items
+		(id, batch_id, diff_type, local_payment_id, channel_amount, local_amount, resolved, resolution_state, created_at)
+		VALUES (?, ?, 'amount_mismatch', ?, 21.0000, 20.0000, false, 'pending', NOW(6))`,
+		mysqlVerifyItem2ID, mysqlVerifyBatch2ID, mysqlVerifyPayment2ID)
 }
 
 func cleanupMySQLVerifyAdmin(t *testing.T, db *sql.DB) {
@@ -156,9 +178,9 @@ func cleanupMySQLVerifyAdmin(t *testing.T, db *sql.DB) {
 		args  []any
 	}{
 		{`DELETE FROM idempotency_keys WHERE idempotency_key = ? OR organization_id = ?`, []any{mysqlVerifyIdempotency, mysqlVerifyOrgID}},
-		{`DELETE FROM pay_recon_items WHERE batch_id = ?`, []any{mysqlVerifyBatchID}},
-		{`DELETE FROM pay_recon_batches WHERE id = ? OR organization_id = ?`, []any{mysqlVerifyBatchID, mysqlVerifyOrgID}},
-		{`DELETE FROM payments WHERE id = ? OR organization_id = ?`, []any{mysqlVerifyPaymentID, mysqlVerifyOrgID}},
+		{`DELETE FROM pay_recon_items WHERE batch_id IN (?, ?)`, []any{mysqlVerifyBatchID, mysqlVerifyBatch2ID}},
+		{`DELETE FROM pay_recon_batches WHERE id IN (?, ?) OR organization_id IN (?, ?)`, []any{mysqlVerifyBatchID, mysqlVerifyBatch2ID, mysqlVerifyOrgID, mysqlVerifyOrg2ID}},
+		{`DELETE FROM payments WHERE id IN (?, ?) OR organization_id IN (?, ?)`, []any{mysqlVerifyPaymentID, mysqlVerifyPayment2ID, mysqlVerifyOrgID, mysqlVerifyOrg2ID}},
 		{`DELETE FROM pay_channel_configs WHERE id = ? OR organization_id = ?`, []any{mysqlVerifyChannelID, mysqlVerifyOrgID}},
 		{`DELETE FROM casbin_rules WHERE enforcer_id = ?`, []any{mysqlVerifyEnforcerID}},
 		{`DELETE FROM enforcers WHERE id = ?`, []any{mysqlVerifyEnforcerID}},
@@ -172,7 +194,7 @@ func cleanupMySQLVerifyAdmin(t *testing.T, db *sql.DB) {
 		{`DELETE FROM outbox WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM users WHERE id IN (?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID}},
 		{`DELETE FROM applications WHERE id = ?`, []any{mysqlVerifyAppID}},
-		{`DELETE FROM organizations WHERE id = ?`, []any{mysqlVerifyOrgID}},
+		{`DELETE FROM organizations WHERE id IN (?, ?)`, []any{mysqlVerifyOrgID, mysqlVerifyOrg2ID}},
 	}
 	for _, statement := range statements {
 		_, _ = db.ExecContext(ctx, statement.query, statement.args...)
@@ -370,4 +392,40 @@ func TestMySQLHTTPLoginManagementReadAndPaymentConfig(t *testing.T) {
 	_ = forgedResp.Body.Close()
 	require.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, forgedResp.StatusCode,
 		"a forged foreign organization must be rejected before or at the tenant-scoped query")
+
+	// Restrict the first admin to its own tenant, then verify both explicit
+	// cross-tenant targeting and path-ID confusion against a real second org.
+	execMySQLVerifyFixture(t, ctx, db,
+		`UPDATE platform_admin_scopes SET scope_type='targeted', target_tenants=JSON_ARRAY(?) WHERE platform_admin_id=?`,
+		mysqlVerifyOrgID, mysqlVerifyAdminID)
+	foreignListResp := mysqlVerifyRequest(t, client, http.MethodGet,
+		server.URL+"/api/v1/payments?organizationId="+mysqlVerifyOrg2ID, csrf, "", nil)
+	_, _ = io.Copy(io.Discard, foreignListResp.Body)
+	_ = foreignListResp.Body.Close()
+	require.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, foreignListResp.StatusCode)
+
+	foreignPaymentResp := mysqlVerifyRequest(t, client, http.MethodGet,
+		server.URL+"/api/v1/payments/"+mysqlVerifyPayment2ID+"?organizationId="+mysqlVerifyOrgID, csrf, "", nil)
+	_, _ = io.Copy(io.Discard, foreignPaymentResp.Body)
+	_ = foreignPaymentResp.Body.Close()
+	require.Equal(t, http.StatusNotFound, foreignPaymentResp.StatusCode)
+
+	foreignItemsResp := mysqlVerifyRequest(t, client, http.MethodGet,
+		server.URL+"/api/v1/pay-recon-batches/"+mysqlVerifyBatch2ID+"/items?organizationId="+mysqlVerifyOrgID, csrf, "", nil)
+	foreignItemsBody, _ := io.ReadAll(foreignItemsResp.Body)
+	_ = foreignItemsResp.Body.Close()
+	require.Equal(t, http.StatusOK, foreignItemsResp.StatusCode)
+	require.NotContains(t, string(foreignItemsBody), mysqlVerifyItem2ID,
+		"the batch-items query must filter by trusted organization even when the batch ID belongs to another tenant")
+
+	foreignResolveResp := mysqlVerifyRequest(t, client, http.MethodPost,
+		server.URL+"/api/v1/pay-recon-items/"+mysqlVerifyItem2ID+":resolve?organizationId="+mysqlVerifyOrgID,
+		csrf, "01a0ea76-0c00-7000-8000-00000000f019", map[string]any{"note": "must not cross tenants"})
+	_, _ = io.Copy(io.Discard, foreignResolveResp.Body)
+	_ = foreignResolveResp.Body.Close()
+	require.Equal(t, http.StatusNotFound, foreignResolveResp.StatusCode)
+	var otherState string
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT resolution_state FROM pay_recon_items WHERE id=?`, mysqlVerifyItem2ID).Scan(&otherState))
+	require.Equal(t, "pending", otherState)
 }
