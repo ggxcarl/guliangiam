@@ -8,6 +8,7 @@ import (
 	domain "github.com/guliangiam/guliangiam/internal/domain/payments"
 	"github.com/guliangiam/guliangiam/internal/infra/postgres/shared"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -95,6 +96,44 @@ func TestPayments_Update_ZeroRowsIsNotFound(t *testing.T) {
 	var appErr *apperrors.Error
 	require.ErrorAs(t, err, &appErr)
 	assert.Equal(t, apperrors.CodeNotFound, appErr.Code)
+}
+
+func TestPayments_UpdateExpectedRevisionUsesPrecondition(t *testing.T) {
+	var capturedSQL string
+	var capturedArgs []any
+	db := &shared.MockDBTX{
+		ExecFn: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+			capturedSQL, capturedArgs = sql, args
+			return pgconn.NewCommandTag("UPDATE 1"), nil
+		},
+	}
+	repo := NewRepository(db)
+	err := repo.UpdateExpectedRevision(t.Context(), &domain.Payment{
+		ID: "test-1", OrganizationID: "org-1", Revision: 4,
+	})
+	require.NoError(t, err)
+	assert.Contains(t, capturedSQL, "AND revision=$19")
+	require.Len(t, capturedArgs, 19)
+	assert.EqualValues(t, 3, capturedArgs[18])
+}
+
+func TestPayments_UpdateExpectedRevisionStaleReturnsCurrentRevision(t *testing.T) {
+	db := &shared.MockDBTX{
+		ExecFn: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+			return pgconn.NewCommandTag("UPDATE 0"), nil
+		},
+		QueryRowFn: func(ctx context.Context, sql string, args ...any) pgx.Row {
+			return shared.NewMockRow([]any{int64(9)}, nil)
+		},
+	}
+	repo := NewRepository(db)
+	err := repo.UpdateExpectedRevision(t.Context(), &domain.Payment{
+		ID: "test-1", OrganizationID: "org-1", Revision: 4,
+	})
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, apperrors.CodePreconditionFailed, appErr.Code)
+	assert.EqualValues(t, 9, appErr.Meta["revision"])
 }
 
 func TestPayments_Update_Error(t *testing.T) {

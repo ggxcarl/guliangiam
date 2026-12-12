@@ -85,6 +85,9 @@ func (f *fakePaymentsRepo) Update(_ context.Context, p *domain.Payment) error {
 	f.items[p.ID] = &cp
 	return nil
 }
+func (f *fakePaymentsRepo) UpdateExpectedRevision(ctx context.Context, p *domain.Payment) error {
+	return f.Update(ctx, p)
+}
 func (f *fakePaymentsRepo) Delete(_ context.Context, id, organizationID string) error {
 	if p, ok := f.items[id]; !ok || p.OrganizationID != organizationID {
 		return errf("not found")

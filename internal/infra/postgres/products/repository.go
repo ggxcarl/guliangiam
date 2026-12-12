@@ -70,14 +70,16 @@ func (r Repository) Create(ctx context.Context, p *domain.Product) error {
 func (r Repository) Update(ctx context.Context, p *domain.Product) error {
 	rechargeOpts, _ := json.Marshal(p.RechargeOptions)
 	providers, _ := json.Marshal(p.Providers)
-	tag, err := r.db.Exec(ctx, QueryUpdate, p.DisplayName, p.Image, p.Detail, p.Description, p.Tag, p.Currency, p.Price, p.Quantity, p.Sold, p.IsRecharge, rechargeOpts, p.DisableCustomRecharge, providers, p.SuccessUrl, p.State, p.UpdatedAt, p.Revision, p.ID, p.OrganizationID)
+	expectedRevision := p.Revision - 1
+	tag, err := r.db.Exec(ctx, QueryUpdate, p.DisplayName, p.Image, p.Detail, p.Description, p.Tag, p.Currency, p.Price, p.Quantity, p.Sold, p.IsRecharge, rechargeOpts, p.DisableCustomRecharge, providers, p.SuccessUrl, p.State, p.UpdatedAt, p.Revision, p.ID, p.OrganizationID, expectedRevision)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		// 实体已在 app 层按租户读取：0 行只可能是同一租户内的行已消失，
-		// 跨租户 id 在读取阶段就已 NotFound。
-		return apperrors.NewNotFound("product not found")
+		return shared.ClassifyRevisionZeroRows(
+			ctx, r.db, querySelectRevision, "product", "product not found",
+			expectedRevision, p.ID, p.OrganizationID,
+		)
 	}
 	return nil
 }

@@ -104,14 +104,17 @@ func (r Repository) Create(ctx context.Context, p *domain.Product) error {
 	return err
 }
 
-// Update 更新 Product（organization_id 取自实体；0 行受影响 → NotFound）。
+// Update 更新 Product（organization_id 取自实体，revision 为 CAS 前提；
+// 0 行后区分 NotFound 与 412，MySQL 同值 no-op 不误报冲突）。
 func (r Repository) Update(ctx context.Context, p *domain.Product) error {
 	rechargeOpts, _ := json.Marshal(p.RechargeOptions)
 	providers, _ := json.Marshal(p.Providers)
+	expectedRevision := p.Revision - 1
 	res, err := r.db.ExecContext(ctx, queryUpdateProduct,
 		p.DisplayName, p.Image, p.Detail, p.Description, p.Tag, p.Currency, p.Price,
 		p.Quantity, p.Sold, p.IsRecharge, rechargeOpts, p.DisableCustomRecharge,
 		providers, p.SuccessUrl, p.State, p.UpdatedAt, p.Revision, p.ID, p.OrganizationID,
+		expectedRevision,
 	)
 	if err != nil {
 		return err
@@ -121,8 +124,10 @@ func (r Repository) Update(ctx context.Context, p *domain.Product) error {
 		return err
 	}
 	if n == 0 {
-		// 实体已在 app 层按租户读取：0 行只可能是同一租户内的行已消失。
-		return apperrors.NewNotFound("product not found")
+		return mysqlshared.ClassifyRevisionZeroRows(
+			ctx, r.db, querySelectProductRevision, "product", "product not found",
+			expectedRevision, p.ID, p.OrganizationID,
+		)
 	}
 	return nil
 }

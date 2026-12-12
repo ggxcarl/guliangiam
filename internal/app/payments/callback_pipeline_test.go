@@ -97,6 +97,9 @@ func (s *stubPaymentsRepo) Update(ctx context.Context, p *domain.Payment) error 
 	}
 	return nil
 }
+func (s *stubPaymentsRepo) UpdateExpectedRevision(ctx context.Context, p *domain.Payment) error {
+	return s.Update(ctx, p)
+}
 func (s *stubPaymentsRepo) Delete(ctx context.Context, id, organizationID string) error { return nil }
 func (s *stubPaymentsRepo) clonePayment() *domain.Payment {
 	if s.payment == nil {

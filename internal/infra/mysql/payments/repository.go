@@ -130,6 +130,33 @@ func (r Repository) Update(ctx context.Context, p *domain.Payment) error {
 	return err
 }
 
+func (r Repository) UpdateExpectedRevision(ctx context.Context, p *domain.Payment) error {
+	var idempotencyKey sql.NullString
+	if p.IdempotencyKey != "" {
+		idempotencyKey = sql.NullString{String: p.IdempotencyKey, Valid: true}
+	}
+	expectedRevision := p.Revision - 1
+	res, err := r.db.ExecContext(ctx, queryUpdatePaymentExpectedRevision,
+		p.DisplayName, p.Provider, p.Type, p.State, p.Message,
+		p.PayUrl, p.SuccessUrl, p.OutOrderId, p.InvoiceUrl,
+		idempotencyKey, p.UpdatedAt, p.Revision, p.ID, p.OrganizationID, expectedRevision,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return mysqlshared.ClassifyRevisionZeroRows(
+			ctx, r.db, querySelectPaymentRevision, "payment", "payment not found",
+			expectedRevision, p.ID, p.OrganizationID,
+		)
+	}
+	return nil
+}
+
 // Delete 删除 Payment；organization_id 谓词让跨租户 id 与不存在一样返回 NotFound。
 func (r Repository) Delete(ctx context.Context, id, organizationID string) error {
 	res, err := r.db.ExecContext(ctx, queryDeletePayment, id, organizationID)

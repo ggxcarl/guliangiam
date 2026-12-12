@@ -32,8 +32,14 @@ type Repository interface {
 	List(ctx context.Context, q ListQuery) ([]*Payment, int64, error)
 	Create(ctx context.Context, payment *Payment) error
 	// Update applies organization_id = payment.OrganizationID, so an entity read
-	// under one tenant cannot rewrite a row owned by another.
+	// under one tenant cannot rewrite a row owned by another. Internal callback
+	// and state-advance callers use their own idempotency/state predicates.
 	Update(ctx context.Context, payment *Payment) error
+	// UpdateExpectedRevision is the management-write CAS variant. The WHERE
+	// includes revision = payment.Revision-1; zero rows are classified as
+	// NotFound or 412 with the current revision. Internal callers must not use
+	// a client revision for channel callbacks.
+	UpdateExpectedRevision(ctx context.Context, payment *Payment) error
 	Delete(ctx context.Context, id, organizationID string) error
 }
 

@@ -13,6 +13,7 @@ import (
 	domain "github.com/guliangiam/guliangiam/internal/domain/payments"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // ── 基础设施 ────────────────────────────────────────────────────
@@ -306,6 +307,31 @@ func TestRepository_Update(t *testing.T) {
 		Revision:       int64(2),
 	})
 	assert.NoError(t, err)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_UpdateExpectedRevisionStaleReturnsCurrentRevision(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+
+	mock.ExpectExec(regexp.QuoteMeta(queryUpdatePaymentExpectedRevision)).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), int64(2),
+			testPayID, testOrgID6, int64(1)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectPaymentRevision)).
+		WithArgs(testPayID, testOrgID6).
+		WillReturnRows(sqlmock.NewRows([]string{"revision"}).AddRow(int64(6)))
+
+	r := NewRepository(db)
+	err := r.UpdateExpectedRevision(context.Background(), &domain.Payment{
+		ID: testPayID, OrganizationID: testOrgID6, Revision: 2,
+	})
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, apperrors.CodePreconditionFailed, appErr.Code)
+	assert.EqualValues(t, 6, appErr.Meta["revision"])
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 

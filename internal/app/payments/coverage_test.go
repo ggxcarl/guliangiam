@@ -35,7 +35,7 @@ func TestPatchPayment_Success(t *testing.T) {
 	mockRepo.EXPECT().GetByIDForOrganization(gomock.Any(), "p-1", "org-1").Return(&domain.Payment{
 		ID: "p-1", OrganizationID: "org-1", State: domain.StateCreated, Revision: 1, CreatedAt: now, UpdatedAt: now,
 	}, nil)
-	mockRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
+	mockRepo.EXPECT().UpdateExpectedRevision(gomock.Any(), gomock.Any()).Return(nil)
 
 	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: mockUOW}
 	displayName := "Updated Payment"
@@ -115,7 +115,7 @@ func TestInvoicePayment_Success(t *testing.T) {
 	mockRepo.EXPECT().GetByIDForOrganization(gomock.Any(), "p-1", "org-1").Return(&domain.Payment{
 		ID: "p-1", OrganizationID: "org-1", State: domain.StateSucceeded, Revision: 1, CreatedAt: now, UpdatedAt: now,
 	}, nil)
-	mockRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
+	mockRepo.EXPECT().UpdateExpectedRevision(gomock.Any(), gomock.Any()).Return(nil)
 
 	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: mockUOW}
 	err := svc.InvoicePayment(context.Background(), "org-1", InvoicePaymentCommand{

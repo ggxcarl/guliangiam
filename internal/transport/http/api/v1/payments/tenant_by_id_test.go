@@ -113,6 +113,10 @@ func (r *tenantPaymentRepo) Update(_ context.Context, p *domain.Payment) error {
 	return nil
 }
 
+func (r *tenantPaymentRepo) UpdateExpectedRevision(ctx context.Context, p *domain.Payment) error {
+	return r.Update(ctx, p)
+}
+
 func (r *tenantPaymentRepo) Delete(_ context.Context, id, organizationID string) error {
 	r.deleteCalls++
 	p, ok := r.payments[id]

@@ -159,6 +159,20 @@ func (mr *MockRepositoryMockRecorder) Update(ctx, payment any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockRepository)(nil).Update), ctx, payment)
 }
 
+// UpdateExpectedRevision mocks base method.
+func (m *MockRepository) UpdateExpectedRevision(ctx context.Context, payment *payments.Payment) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateExpectedRevision", ctx, payment)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpdateExpectedRevision indicates an expected call of UpdateExpectedRevision.
+func (mr *MockRepositoryMockRecorder) UpdateExpectedRevision(ctx, payment any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateExpectedRevision", reflect.TypeOf((*MockRepository)(nil).UpdateExpectedRevision), ctx, payment)
+}
+
 // MockCallbackReceiptsRepo is a mock of CallbackReceiptsRepo interface.
 type MockCallbackReceiptsRepo struct {
 	ctrl     *gomock.Controller

@@ -16,7 +16,11 @@ const (
 	// mutate (BE-C-08/10). refunded_amount/refunding_amount stay derived from
 	// pay_refunds (RefundLockPayment) and are deliberately not written here.
 	QueryUpdate = `UPDATE "guliangiam".payments SET display_name=$1, provider=$2, type=$3, status=$4, message=$5, pay_url=$6, success_url=$7, out_order_id=$8, invoice_url=$9, idempotency_key=$10, updated_at=$11, revision=$12, channel_order_no=$15, attempt_count=$16, last_error_code=$17, last_error_message=$18 WHERE id=$13 AND organization_id = guliangiam.resolve_org_id($14)`
-	QueryDelete = `DELETE FROM "guliangiam".payments WHERE id=$1 AND organization_id = guliangiam.resolve_org_id($2)`
+	// QueryUpdateExpectedRevision keeps the management CAS predicate separate
+	// from callback/state-worker QueryUpdate. $19 is the pre-update revision.
+	QueryUpdateExpectedRevision = `UPDATE "guliangiam".payments SET display_name=$1, provider=$2, type=$3, status=$4, message=$5, pay_url=$6, success_url=$7, out_order_id=$8, invoice_url=$9, idempotency_key=$10, updated_at=$11, revision=$12, channel_order_no=$15, attempt_count=$16, last_error_code=$17, last_error_message=$18 WHERE id=$13 AND organization_id = guliangiam.resolve_org_id($14) AND revision=$19`
+	querySelectRevision         = `SELECT revision FROM "guliangiam".payments WHERE id=$1 AND organization_id = guliangiam.resolve_org_id($2)`
+	QueryDelete                 = `DELETE FROM "guliangiam".payments WHERE id=$1 AND organization_id = guliangiam.resolve_org_id($2)`
 )
 
 // ─── Channel Configs (G6) ─────────────────────────────────────────────

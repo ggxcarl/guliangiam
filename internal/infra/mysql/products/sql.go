@@ -31,8 +31,10 @@ const queryCountProducts = `SELECT COUNT(*) FROM ` + btProducts + ` WHERE (CASE 
 
 const queryInsertProduct = `INSERT INTO ` + btProducts + ` (id, organization_id, name, display_name, image, detail, description, tag, currency, price, quantity, sold, is_recharge, recharge_options, disable_custom_recharge, providers, success_url, status, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-// queryUpdateProduct 占位符：SET 17 + id + organization_id = 19；organization_id 取自实体。
-const queryUpdateProduct = `UPDATE ` + btProducts + ` SET display_name=?, image=?, detail=?, description=?, tag=?, currency=?, price=?, quantity=?, sold=?, is_recharge=?, recharge_options=?, disable_custom_recharge=?, providers=?, success_url=?, status=?, updated_at=?, revision=? WHERE id=? AND organization_id=?`
+// queryUpdateProduct 占位符：SET 17 + id + organization_id + pre-update revision = 20。
+const queryUpdateProduct = `UPDATE ` + btProducts + ` SET display_name=?, image=?, detail=?, description=?, tag=?, currency=?, price=?, quantity=?, sold=?, is_recharge=?, recharge_options=?, disable_custom_recharge=?, providers=?, success_url=?, status=?, updated_at=?, revision=? WHERE id=? AND organization_id=? AND revision=?`
+
+const querySelectProductRevision = `SELECT revision FROM ` + btProducts + ` WHERE id = ? AND organization_id = ?`
 
 // queryDeleteProduct 占位符：id(1)、organization_id(2)
 const queryDeleteProduct = `DELETE FROM ` + btProducts + ` WHERE id = ? AND organization_id = ?`

@@ -37,4 +37,10 @@ const queryInsertPayment = `INSERT INTO ` + btPayments + ` (id, organization_id,
 
 const queryUpdatePayment = `UPDATE ` + btPayments + ` SET display_name=?, provider=?, type=?, status=?, message=?, pay_url=?, success_url=?, out_order_id=?, invoice_url=?, idempotency_key=?, updated_at=?, revision=? WHERE id=? AND organization_id=?`
 
+// queryUpdatePaymentExpectedRevision is the management CAS path; callback and
+// state-worker updates continue to use queryUpdatePayment.
+const queryUpdatePaymentExpectedRevision = `UPDATE ` + btPayments + ` SET display_name=?, provider=?, type=?, status=?, message=?, pay_url=?, success_url=?, out_order_id=?, invoice_url=?, idempotency_key=?, updated_at=?, revision=? WHERE id=? AND organization_id=? AND revision=?`
+
+const querySelectPaymentRevision = `SELECT revision FROM ` + btPayments + ` WHERE id = ? AND organization_id = ?`
+
 const queryDeletePayment = `DELETE FROM ` + btPayments + ` WHERE id = ? AND organization_id = ?`
