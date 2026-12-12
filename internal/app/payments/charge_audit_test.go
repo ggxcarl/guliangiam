@@ -26,7 +26,7 @@ func TestChargeOrchestrator_Execute_WritesAuditInSameTx(t *testing.T) {
 	reg.Register("stripe", gw)
 
 	repo.EXPECT().GetByID(gomock.Any(), "p-audit-1").Return(payment, nil).Times(3)
-	repo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil).Times(2)
+	repo.EXPECT().UpdateExpectedRevision(gomock.Any(), gomock.Any()).Return(nil).Times(2)
 
 	runner := newStubChargeRunner(repo)
 	orch := NewChargeOrchestrator(clock.SystemClock{}, platformuuid.V7Generator{}, repo, reg, stubChannelConfigs{cfg: activeChannelConfig()}, runner)
@@ -57,7 +57,7 @@ func TestChargeOrchestrator_Execute_FailureWritesAudit(t *testing.T) {
 	reg.Register("stripe", gw)
 
 	repo.EXPECT().GetByID(gomock.Any(), "p-audit-2").Return(payment, nil).Times(3)
-	repo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil).Times(2)
+	repo.EXPECT().UpdateExpectedRevision(gomock.Any(), gomock.Any()).Return(nil).Times(2)
 
 	runner := newStubChargeRunner(repo)
 	orch := NewChargeOrchestrator(clock.SystemClock{}, platformuuid.V7Generator{}, repo, reg, stubChannelConfigs{cfg: activeChannelConfig()}, runner)

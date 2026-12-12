@@ -100,6 +100,12 @@ func (s *stubPaymentsRepo) Update(ctx context.Context, p *domain.Payment) error 
 func (s *stubPaymentsRepo) UpdateExpectedRevision(ctx context.Context, p *domain.Payment) error {
 	return s.Update(ctx, p)
 }
+func (s *stubPaymentsRepo) TransitionStateFrom(ctx context.Context, p *domain.Payment, fromState string) (bool, error) {
+	if s.payment != nil && s.payment.State != fromState {
+		return false, nil
+	}
+	return true, s.Update(ctx, p)
+}
 func (s *stubPaymentsRepo) Delete(ctx context.Context, id, organizationID string) error { return nil }
 func (s *stubPaymentsRepo) clonePayment() *domain.Payment {
 	if s.payment == nil {

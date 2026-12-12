@@ -83,4 +83,47 @@ VALUES (?, ?, 'cas-payment', 'CAS payment', 'test', 'one-time', JSON_ARRAY(), 'C
 	require.NoError(t, err)
 	require.Equal(t, domain.StateSucceeded, current.State)
 	require.EqualValues(t, 3, current.Revision)
+
+	late := &domain.Payment{
+		ID: paymentID, OrganizationID: orgID, State: domain.StateFailed,
+		Message: "late failure", ChannelOrderNo: "late-channel", UpdatedAt: time.Now().UTC(),
+	}
+	changed, err := repo.TransitionStateFrom(ctx, late, domain.StateProcessing)
+	require.NoError(t, err)
+	require.False(t, changed, "a late worker must not overwrite the succeeded state")
+	var lateState, lateMessage, lateChannel string
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT status, message, COALESCE(channel_order_no, '') FROM payments WHERE id=?`, paymentID).
+		Scan(&lateState, &lateMessage, &lateChannel))
+	require.Equal(t, domain.StateSucceeded, lateState)
+	require.NotEqual(t, "late failure", lateMessage)
+	require.NotEqual(t, "late-channel", lateChannel)
+
+	// A successful conditional advance persists callback-owned fields while
+	// leaving charge-claim counters untouched. Read extended columns directly:
+	// the basic MySQL mapper does not select them.
+	_, err = db.ExecContext(ctx, `UPDATE payments
+SET status='processing', attempt_count=4, last_error_message='claim-error'
+WHERE id=?`, paymentID)
+	require.NoError(t, err)
+	advance := &domain.Payment{
+		ID: paymentID, OrganizationID: orgID, State: domain.StateSucceeded,
+		Message: "paid", OutOrderId: "out-order-1", ChannelOrderNo: "channel-order-1",
+		UpdatedAt: time.Now().UTC(),
+	}
+	changed, err = repo.TransitionStateFrom(ctx, advance, domain.StateProcessing)
+	require.NoError(t, err)
+	require.True(t, changed)
+	var outOrderID, channelOrderNo, message, lastErrorMessage string
+	var attemptCount int
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT COALESCE(out_order_id, ''), COALESCE(channel_order_no, ''), message,
+		        attempt_count, COALESCE(last_error_message, '')
+		 FROM payments WHERE id=?`, paymentID).
+		Scan(&outOrderID, &channelOrderNo, &message, &attemptCount, &lastErrorMessage))
+	require.Equal(t, "out-order-1", outOrderID)
+	require.Equal(t, "channel-order-1", channelOrderNo)
+	require.Equal(t, "paid", message)
+	require.Equal(t, 4, attemptCount)
+	require.Equal(t, "claim-error", lastErrorMessage)
 }

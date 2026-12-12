@@ -157,6 +157,31 @@ func (r Repository) UpdateExpectedRevision(ctx context.Context, p *domain.Paymen
 	return nil
 }
 
+func (r Repository) TransitionStateFrom(ctx context.Context, p *domain.Payment, fromState string) (bool, error) {
+	res, err := r.db.ExecContext(ctx, queryTransitionStateFrom,
+		p.State, p.Message, p.OutOrderId, p.ChannelOrderNo, p.LastErrorCode, p.UpdatedAt,
+		p.ID, p.OrganizationID, fromState,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return true, nil
+	}
+	current, err := r.GetByIDForOrganization(ctx, p.ID, p.OrganizationID)
+	if err != nil {
+		return false, err
+	}
+	if current.State == fromState {
+		return false, apperrors.NewRevisionMismatch("payment", current.Revision)
+	}
+	return false, nil
+}
+
 // Delete 删除 Payment；organization_id 谓词让跨租户 id 与不存在一样返回 NotFound。
 func (r Repository) Delete(ctx context.Context, id, organizationID string) error {
 	res, err := r.db.ExecContext(ctx, queryDeletePayment, id, organizationID)

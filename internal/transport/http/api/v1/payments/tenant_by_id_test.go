@@ -117,6 +117,17 @@ func (r *tenantPaymentRepo) UpdateExpectedRevision(ctx context.Context, p *domai
 	return r.Update(ctx, p)
 }
 
+func (r *tenantPaymentRepo) TransitionStateFrom(ctx context.Context, p *domain.Payment, fromState string) (bool, error) {
+	stored, ok := r.payments[p.ID]
+	if !ok || stored.OrganizationID != p.OrganizationID {
+		return false, apperrors.NewNotFound("payment not found")
+	}
+	if stored.State != fromState {
+		return false, nil
+	}
+	return true, r.Update(ctx, p)
+}
+
 func (r *tenantPaymentRepo) Delete(_ context.Context, id, organizationID string) error {
 	r.deleteCalls++
 	p, ok := r.payments[id]

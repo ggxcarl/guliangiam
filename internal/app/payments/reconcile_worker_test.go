@@ -173,6 +173,9 @@ func (f *reconFakePaymentsRepo) Update(_ context.Context, p *domain.Payment) err
 func (f *reconFakePaymentsRepo) UpdateExpectedRevision(ctx context.Context, p *domain.Payment) error {
 	return f.Update(ctx, p)
 }
+func (f *reconFakePaymentsRepo) TransitionStateFrom(ctx context.Context, p *domain.Payment, fromState string) (bool, error) {
+	return true, f.Update(ctx, p)
+}
 func (f *reconFakePaymentsRepo) Delete(_ context.Context, _, _ string) error { return nil }
 
 // ── fakeGateway with statement support ──────────────────────────────

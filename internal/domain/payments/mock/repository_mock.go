@@ -159,6 +159,21 @@ func (mr *MockRepositoryMockRecorder) Update(ctx, payment any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockRepository)(nil).Update), ctx, payment)
 }
 
+// TransitionStateFrom mocks base method.
+func (m *MockRepository) TransitionStateFrom(ctx context.Context, payment *payments.Payment, fromState string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TransitionStateFrom", ctx, payment, fromState)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TransitionStateFrom indicates an expected call of TransitionStateFrom.
+func (mr *MockRepositoryMockRecorder) TransitionStateFrom(ctx, payment, fromState any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TransitionStateFrom", reflect.TypeOf((*MockRepository)(nil).TransitionStateFrom), ctx, payment, fromState)
+}
+
 // UpdateExpectedRevision mocks base method.
 func (m *MockRepository) UpdateExpectedRevision(ctx context.Context, payment *payments.Payment) error {
 	m.ctrl.T.Helper()

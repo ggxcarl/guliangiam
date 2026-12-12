@@ -255,6 +255,7 @@ func (w *QueryWorker) queryOne(ctx context.Context, p *domain.Payment) error {
 		return nil // unknown / rejected — 不推进（callback_pipeline.go 的映射）
 	}
 	if p.CanTransitionTo(newState) {
+		fromState := p.State
 		p.State = newState
 		if res.ChannelOrderNo != "" {
 			p.ChannelOrderNo = res.ChannelOrderNo
@@ -263,8 +264,14 @@ func (w *QueryWorker) queryOne(ctx context.Context, p *domain.Payment) error {
 			p.LastErrorCode = res.ErrorCode
 		}
 		p.UpdatedAt = w.Clock.Now()
-		if err := w.Payments.Update(ctx, p); err != nil {
+		p.Revision++
+		changed, err := w.Payments.TransitionStateFrom(ctx, p, fromState)
+		if err != nil {
 			return apperrors.WrapInternalf(err, "update payment %s state to %s", p.ID, newState)
+		}
+		if !changed {
+			w.logger.Info("payment state advance skipped because state changed concurrently",
+				"payment_id", p.ID, "from_state", fromState, "target_state", newState)
 		}
 	}
 	return nil

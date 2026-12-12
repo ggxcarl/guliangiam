@@ -73,4 +73,39 @@ VALUES ($1::uuid, $2::uuid, 'cas-payment', 'CAS payment', 'test', 'one-time', '[
 	require.NoError(t, err)
 	require.Equal(t, domain.StateSucceeded, current.State)
 	require.EqualValues(t, 3, current.Revision)
+
+	late := &domain.Payment{
+		ID: paymentID, OrganizationID: orgID, State: domain.StateFailed,
+		Message: "late failure", ChannelOrderNo: "late-channel", UpdatedAt: time.Now().UTC(),
+	}
+	changed, err := repo.TransitionStateFrom(ctx, late, domain.StateProcessing)
+	require.NoError(t, err)
+	require.False(t, changed, "a late worker must not overwrite the succeeded state")
+	current, err = repo.GetByIDForOrganization(ctx, paymentID, orgID)
+	require.NoError(t, err)
+	require.Equal(t, domain.StateSucceeded, current.State)
+	require.NotEqual(t, "late failure", current.Message)
+	require.NotEqual(t, "late-channel", current.ChannelOrderNo)
+
+	// A successful conditional advance persists callback-owned fields while
+	// leaving charge-claim counters untouched.
+	_, err = pool.Exec(ctx, `UPDATE guliangiam.payments
+SET status='processing', attempt_count=4, last_error_message='claim-error'
+WHERE id=$1::uuid`, paymentID)
+	require.NoError(t, err)
+	advance := &domain.Payment{
+		ID: paymentID, OrganizationID: orgID, State: domain.StateSucceeded,
+		Message: "paid", OutOrderId: "out-order-1", ChannelOrderNo: "channel-order-1",
+		UpdatedAt: time.Now().UTC(),
+	}
+	changed, err = repo.TransitionStateFrom(ctx, advance, domain.StateProcessing)
+	require.NoError(t, err)
+	require.True(t, changed)
+	current, err = repo.GetByIDForOrganization(ctx, paymentID, orgID)
+	require.NoError(t, err)
+	require.Equal(t, "out-order-1", current.OutOrderId)
+	require.Equal(t, "channel-order-1", current.ChannelOrderNo)
+	require.Equal(t, "paid", current.Message)
+	require.Equal(t, 4, current.AttemptCount)
+	require.Equal(t, "claim-error", current.LastErrorMessage)
 }

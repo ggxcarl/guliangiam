@@ -98,10 +98,10 @@ func TestChargeOrchestrator_Execute_HappyPath(t *testing.T) {
 	reg.Register("alipay", gw)
 
 	repo.EXPECT().GetByID(gomock.Any(), "p-1").Return(payment, nil).Times(3)
-	// BE-C-10：第一次 Update 是 charge 前的 CAS 认领（created→processing），
-	// 第二次 Update 才附带渠道单号/PayURL。
+	// BE-C-10：第一次 UpdateExpectedRevision 是 charge 前的 CAS 认领
+	// （created→processing），第二次才附带渠道单号/PayURL。
 	updates := 0
-	repo.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(
+	repo.EXPECT().UpdateExpectedRevision(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, p *domain.Payment) error {
 			updates++
 			switch updates {
@@ -180,7 +180,7 @@ func TestChargeOrchestrator_Execute_ChannelChargeFails(t *testing.T) {
 	repo.EXPECT().GetByID(gomock.Any(), "p-2").Return(payment, nil).Times(3)
 	// 先 CAS 认领 processing，渠道失败后再写 failed + 错误码。
 	updates := 0
-	repo.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(
+	repo.EXPECT().UpdateExpectedRevision(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, p *domain.Payment) error {
 			updates++
 			switch updates {
@@ -231,8 +231,8 @@ func TestChargeOrchestrator_Execute_UpdateAfterChargeFails(t *testing.T) {
 
 	repo.EXPECT().GetByID(gomock.Any(), "p-3").Return(payment, nil).Times(3)
 	// 认领提交成功，charge 之后的结果落库失败必须报错（不能吞掉）。
-	repo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
-	repo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(apperrors.NewInternal("db locked"))
+	repo.EXPECT().UpdateExpectedRevision(gomock.Any(), gomock.Any()).Return(nil)
+	repo.EXPECT().UpdateExpectedRevision(gomock.Any(), gomock.Any()).Return(apperrors.NewInternal("db locked"))
 
 	orch := &ChargeOrchestrator{Payments: repo, Registry: reg, Clock: fixedClock{}, Configs: stubChannelConfigs{cfg: activeChannelConfig()}, Runner: newStubChargeRunner(repo)}
 	_, err := orch.Execute(context.Background(), "p-3", "org-1")

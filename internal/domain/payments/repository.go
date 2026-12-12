@@ -40,6 +40,11 @@ type Repository interface {
 	// NotFound or 412 with the current revision. Internal callers must not use
 	// a client revision for channel callbacks.
 	UpdateExpectedRevision(ctx context.Context, payment *Payment) error
+	// TransitionStateFrom persists a callback/query-worker state advance only
+	// while the row is still in fromState. It returns false when another writer
+	// already changed the state; a missing/foreign row remains NotFound. This
+	// prevents a late worker from overwriting a newer terminal state.
+	TransitionStateFrom(ctx context.Context, payment *Payment, fromState string) (bool, error)
 	Delete(ctx context.Context, id, organizationID string) error
 }
 

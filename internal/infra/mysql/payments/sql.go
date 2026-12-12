@@ -43,4 +43,12 @@ const queryUpdatePaymentExpectedRevision = `UPDATE ` + btPayments + ` SET displa
 
 const querySelectPaymentRevision = `SELECT revision FROM ` + btPayments + ` WHERE id = ? AND organization_id = ?`
 
+// queryTransitionStateFrom persists only state-advance-owned fields; claim
+// counters are excluded to avoid lost updates.
+// Params: to_state, message, out_order_id, channel_order_no, last_error_code,
+// updated_at, id, organization_id, from_state (9 params).
+const queryTransitionStateFrom = `UPDATE ` + btPayments + `
+SET status=?, message=?, out_order_id=?, channel_order_no=?, last_error_code=?, updated_at=?, revision=revision+1
+WHERE id=? AND organization_id=? AND status=?`
+
 const queryDeletePayment = `DELETE FROM ` + btPayments + ` WHERE id = ? AND organization_id = ?`

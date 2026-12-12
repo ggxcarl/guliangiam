@@ -174,7 +174,7 @@ func TestChargeOrchestrator_Execute_ClaimCommittedBeforeCharge(t *testing.T) {
 	}
 	persisted := ""
 	repo.EXPECT().GetByID(gomock.Any(), "p-claim").Return(payment, nil).Times(3)
-	repo.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(
+	repo.EXPECT().UpdateExpectedRevision(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, p *domain.Payment) error {
 			persisted = p.State
 			return nil
@@ -241,5 +241,42 @@ func TestChargeOrchestrator_Execute_ConcurrentClaimRejected(t *testing.T) {
 	}
 	if gw.calls != 0 {
 		t.Fatal("loser of the claim race must never call gw.Charge")
+	}
+}
+
+// 事务内重读仍看到 created，但 UPDATE 的 revision 谓词输给已提交的并发写：
+// 412 必须原样返回，且不得调用渠道。
+func TestChargeOrchestrator_Execute_StaleClaimCASRejectedWithoutChannelCall(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	repo := pmock.NewMockRepository(ctrl)
+	created := &domain.Payment{
+		ID: "p-cas-race", OrganizationID: "org-1", Price: 10,
+		Provider: "stripe", State: domain.StateCreated, Revision: 7,
+	}
+	repo.EXPECT().GetByID(gomock.Any(), "p-cas-race").Return(created, nil).Times(2)
+	repo.EXPECT().UpdateExpectedRevision(gomock.Any(), gomock.Any()).
+		Return(apperrors.NewRevisionMismatch("payment", 8))
+
+	gw := &chargeObservingGateway{stubChannelGateway: stubChannelGateway{
+		name:   "stripe",
+		result: &domain.ChargeResult{State: domain.AttemptStateSucceeded},
+	}}
+	reg := NewGatewayRegistry()
+	reg.Register("stripe", gw)
+
+	orch := &ChargeOrchestrator{
+		Payments: repo, Registry: reg, Clock: fixedClock{}, UUID: fixedUUID{s: "u"},
+		Configs: stubChannelConfigs{cfg: activeChannelConfig()}, Runner: newStubChargeRunner(repo),
+	}
+	_, err := orch.Execute(context.Background(), "p-cas-race", "org-1")
+	appErr := apperrors.FromError(err)
+	if appErr.Code != apperrors.CodePreconditionFailed {
+		t.Fatalf("err = %v (code %s), want precondition failed", err, appErr.Code)
+	}
+	if got := appErr.Meta["revision"]; got != int64(8) {
+		t.Fatalf("revision meta = %#v, want 8", got)
+	}
+	if gw.calls != 0 {
+		t.Fatal("a failed claim CAS must never call gw.Charge")
 	}
 }

@@ -6,18 +6,38 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 )
 
-func newWorkerExitLogger(buf *bytes.Buffer) *slog.Logger {
+// lockedBuffer makes log writes from the worker goroutine safe for the
+// eventual assertions running on the test goroutine.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func newWorkerExitLogger(buf *lockedBuffer) *slog.Logger {
 	return slog.New(slog.NewTextHandler(buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
 func TestQueryWorker_Start_LogsNonCancelError(t *testing.T) {
-	var buf bytes.Buffer
+	var buf lockedBuffer
 	w := &QueryWorker{
 		Interval: time.Hour,
 		logger:   newWorkerExitLogger(&buf),
@@ -33,7 +53,7 @@ func TestQueryWorker_Start_LogsNonCancelError(t *testing.T) {
 }
 
 func TestQueryWorker_Start_ContextCancelIsNotAnError(t *testing.T) {
-	var buf bytes.Buffer
+	var buf lockedBuffer
 	w := &QueryWorker{
 		Interval: time.Hour,
 		logger:   newWorkerExitLogger(&buf),
@@ -49,7 +69,7 @@ func TestQueryWorker_Start_ContextCancelIsNotAnError(t *testing.T) {
 }
 
 func TestReconcileWorker_Start_LogsNonCancelError(t *testing.T) {
-	var buf bytes.Buffer
+	var buf lockedBuffer
 	w := &ReconcileWorker{
 		Interval: time.Hour,
 		logger:   newWorkerExitLogger(&buf),
@@ -65,7 +85,7 @@ func TestReconcileWorker_Start_LogsNonCancelError(t *testing.T) {
 }
 
 func TestReconcileWorker_Start_ContextCancelIsNotAnError(t *testing.T) {
-	var buf bytes.Buffer
+	var buf lockedBuffer
 	w := &ReconcileWorker{
 		Interval: time.Hour,
 		logger:   newWorkerExitLogger(&buf),

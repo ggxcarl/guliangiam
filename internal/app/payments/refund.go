@@ -203,7 +203,17 @@ func (c *ChargeOrchestrator) persistChargeOutcome(ctx context.Context, paymentID
 		}
 		current.UpdatedAt = c.Clock.Now()
 		current.Revision++
-		if err := repo.Update(ctx, current); err != nil {
+		// The revision predicate is the actual mutual-exclusion boundary for
+		// the pre-charge claim: a concurrent Charge/callback that committed
+		// after this read makes the UPDATE affect zero rows and returns 412
+		// instead of both callers reaching the channel.
+		if err := repo.UpdateExpectedRevision(ctx, current); err != nil {
+			// Preserve typed NotFound/412 (including the current revision) so
+			// the HTTP layer can surface the lost claim instead of a generic
+			// 500.
+			if appErr := apperrors.FromError(err); appErr.Code != apperrors.CodeInternal || appErr.Cause != nil {
+				return err
+			}
 			return apperrors.WrapInternalf(err, "update payment after charge")
 		}
 		auditChargeEvent.OrganizationID = current.OrganizationID

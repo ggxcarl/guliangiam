@@ -88,6 +88,16 @@ func (f *fakePaymentsRepo) Update(_ context.Context, p *domain.Payment) error {
 func (f *fakePaymentsRepo) UpdateExpectedRevision(ctx context.Context, p *domain.Payment) error {
 	return f.Update(ctx, p)
 }
+func (f *fakePaymentsRepo) TransitionStateFrom(ctx context.Context, p *domain.Payment, fromState string) (bool, error) {
+	stored, ok := f.items[p.ID]
+	if !ok {
+		return false, errf("not found")
+	}
+	if stored.State != fromState {
+		return false, nil
+	}
+	return true, f.Update(ctx, p)
+}
 func (f *fakePaymentsRepo) Delete(_ context.Context, id, organizationID string) error {
 	if p, ok := f.items[id]; !ok || p.OrganizationID != organizationID {
 		return errf("not found")
