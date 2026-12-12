@@ -11,6 +11,12 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// queryLockOrganizationTree serializes every parent mutation through one
+// transaction-scoped advisory lock. hashtextextended only chooses a lock key;
+// a collision merely serializes independent trees, it cannot bypass the lock.
+const queryLockOrganizationTree = `
+SELECT pg_advisory_xact_lock(hashtextextended('guliangiam.organization-tree', 0))`
+
 const queryListPolicyInheritance = `
 SELECT policy_key, mode, COALESCE(source_organization_id::text, '')
 FROM guliangiam.organization_policy_inheritance
@@ -41,6 +47,16 @@ WITH RECURSIVE tree AS (
 SELECT id::text, COALESCE(parent_id::text, ''), slug, display_name
 FROM tree
 ORDER BY slug, id`
+
+// LockOrganizationTreeForMutation takes a transaction-scoped global tree
+// mutation lock. The repository is bound to the request transaction, so the
+// lock releases on commit/rollback and cannot leak to another pooled session.
+func (r Repository) LockOrganizationTreeForMutation(ctx context.Context) error {
+	if _, err := r.db.Exec(ctx, queryLockOrganizationTree); err != nil {
+		return apperrors.WrapInternal(err, "lock organization tree for mutation")
+	}
+	return nil
+}
 
 // ListPolicyInheritance returns the declared rules for one tenant organization.
 // When the repository was constructed with a root pool, reads are system-scoped

@@ -166,6 +166,48 @@ func TestTargetedAdminCanMoveToAnotherExplicitlyCoveredParent(t *testing.T) {
 	assert.Equal(t, siblingID, repo.items[childID].ParentID)
 }
 
+func TestParentMoveTakesTreeLockBeforeValidationAndPropagatesFailure(t *testing.T) {
+	svc, repo := newParentMoveService(t, false)
+	err := svc.PatchOrganization(memberParentMoveContext(), PatchOrganizationCommand{
+		ID: "child", ParentID: parentMovePointer("sibling"),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, repo.lockCalls)
+
+	svc, repo = newParentMoveService(t, false)
+	repo.lockErr = apperrors.NewInternal("lock unavailable")
+	err = svc.PatchOrganization(memberParentMoveContext(), PatchOrganizationCommand{
+		ID: "child", ParentID: parentMovePointer("sibling"),
+	})
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeInternal, apperrors.FromError(err).Code)
+	assert.Equal(t, "root", repo.items["child"].ParentID)
+}
+
+func TestCreateOrganizationRejectsOrdinaryTenantBeforeWrites(t *testing.T) {
+	svc, repo := newParentMoveService(t, false)
+	before := len(repo.items)
+	_, err := svc.CreateOrganization(memberParentMoveContext(), CreateOrganizationCommand{
+		Slug: "tenant-new-child", DisplayName: "Tenant child", Status: "active", ParentID: "root",
+	})
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeForbidden, apperrors.FromError(err).Code)
+	assert.Len(t, repo.items, before)
+	assert.Zero(t, repo.lockCalls)
+}
+
+func TestCreateOrganizationRejectsTargetedAdminBeforeWrites(t *testing.T) {
+	const childID = "00000000-0000-7000-8000-000000000002"
+	svc, repo := newParentMoveService(t, false)
+	repo.items[childID] = &orgdomain.Organization{ID: childID, ParentID: "root", Revision: 1}
+	_, err := svc.CreateOrganization(targetedParentMoveContext(childID), CreateOrganizationCommand{
+		Slug: "targeted-new-child", DisplayName: "Targeted child", Status: "active", ParentID: childID,
+	})
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeForbidden, apperrors.FromError(err).Code)
+	assert.Zero(t, repo.lockCalls)
+}
+
 func TestTargetedAdminParentMoveRequiresExactAuthorizedTarget(t *testing.T) {
 	const (
 		childID = "00000000-0000-7000-8000-000000000002"

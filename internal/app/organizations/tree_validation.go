@@ -7,6 +7,17 @@ import (
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
+// lockOrganizationTreeForMutation must run before the first parent-chain read.
+// Production repositories provide a transaction-scoped lock; lightweight test
+// doubles may omit it.
+func lockOrganizationTreeForMutation(ctx context.Context, repo orgdomain.Repository) error {
+	locker, ok := repo.(orgdomain.TreeMutationLocker)
+	if !ok {
+		return nil
+	}
+	return locker.LockOrganizationTreeForMutation(ctx)
+}
+
 // validateOrganizationParentChain 读取 parent 到根的祖先链并交给域规则校验。
 // parentID 为空表示提升为根；读取失败统一按 422 返回（不区分跨租户/不存在，
 // 避免枚举），成环与深度由 orgdomain.ValidateOrganizationParent 判定。

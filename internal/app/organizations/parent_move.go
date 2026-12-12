@@ -231,6 +231,30 @@ func parentMoveCandidateCovered(scope scopeauthorizer.AdminScope, organizationID
 	return err == nil && scope.Covers(candidateID)
 }
 
+// authorizeOrganizationCreate preserves the PostgreSQL RLS fact that creating
+// a new organization row is platform provisioning, not a normal tenant write:
+// a member can only INSERT the row whose id equals current_organization_id().
+// MySQL has no RLS, so the same boundary must be explicit there. Context-less
+// internal provisioning and all/system platform operators remain allowed;
+// targeted/none/unknown admins and ordinary tenant sessions fail closed before
+// any slug check, audit or tenant-provisioning side effect.
+func authorizeOrganizationCreate(ctx context.Context) error {
+	if scope, ok := scopeauthorizer.AdminScopeFromContext(ctx); ok {
+		if !scope.GrantsAllTenants() {
+			return apperrors.NewForbidden("organization creation requires platform-wide provisioning scope")
+		}
+		return nil
+	}
+	if isPlatformOrganizationScope(ctx) {
+		return nil
+	}
+	scope := tenantctx.TenantScopeFromContext(ctx)
+	if scope.OrganizationID != "" || scope.OrganizationName != "" || scope.Mode != "" {
+		return apperrors.NewForbidden("organization creation is restricted to platform provisioning")
+	}
+	return nil
+}
+
 // validateParentMove enforces same-root remounting for ordinary tenant
 // administrators. Platform/system operators may intentionally move tenants
 // across roots. The new parent must first be visible through the caller's own

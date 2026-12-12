@@ -235,10 +235,17 @@ func (u testUnitOfWork) IGA() igadomain.Repository { return nil }
 // ---------------------------------------------------------------------------
 
 type testOrganizationRepository struct {
-	items    map[string]*orgdomain.Organization
-	slugs    map[string]string // slug -> id
-	settings *orgdomain.OrganizationSettings
-	deleted  map[string]bool
+	items     map[string]*orgdomain.Organization
+	slugs     map[string]string // slug -> id
+	settings  *orgdomain.OrganizationSettings
+	deleted   map[string]bool
+	lockCalls int
+	lockErr   error
+}
+
+func (r *testOrganizationRepository) LockOrganizationTreeForMutation(context.Context) error {
+	r.lockCalls++
+	return r.lockErr
 }
 
 func newTestOrganizationRepository() *testOrganizationRepository {

@@ -66,7 +66,26 @@ func (s *Service) PatchOrganization(ctx context.Context, command PatchOrganizati
 }
 
 func (s *Service) patchOrganizationTx(ctx context.Context, tx appuow.UnitOfWork, command PatchOrganizationCommand) error {
-	organization, err := tx.Organizations().GetByID(ctx, command.ID)
+	organizations := tx.Organizations()
+	parentChanging := false
+	if command.ParentID != nil {
+		requestedParentID := canonicalOrganizationID(*command.ParentID)
+		current, err := organizations.GetByID(ctx, command.ID)
+		if err != nil {
+			return err
+		}
+		parentChanging = requestedParentID != canonicalOrganizationID(current.ParentID)
+	}
+	if parentChanging {
+		// Serialize all parent mutations before rereading the aggregate and
+		// ancestor chains. Otherwise A→B and B→A can both validate against a
+		// stale tree and commit a cycle.
+		if err := lockOrganizationTreeForMutation(ctx, organizations); err != nil {
+			return err
+		}
+	}
+
+	organization, err := organizations.GetByID(ctx, command.ID)
 	if err != nil {
 		return err
 	}
@@ -80,7 +99,7 @@ func (s *Service) patchOrganizationTx(ctx context.Context, tx appuow.UnitOfWork,
 	if command.ParentID != nil {
 		requestedParentID := canonicalOrganizationID(*command.ParentID)
 		if requestedParentID != canonicalOrganizationID(organization.ParentID) {
-			if err := s.validateParentMove(ctx, tx.Organizations(), organization, requestedParentID); err != nil {
+			if err := s.validateParentMove(ctx, organizations, organization, requestedParentID); err != nil {
 				return err
 			}
 		}

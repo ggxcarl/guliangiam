@@ -24,6 +24,13 @@ type SessionPolicyReader interface {
 	GetSessionPolicy(ctx context.Context, organizationID string) (map[string]any, error)
 }
 
+// TreeMutationLocker is the transaction-local serialization capability used
+// before validating parent changes. It is intentionally optional on lightweight
+// test doubles; both production dialect repositories implement it.
+type TreeMutationLocker interface {
+	LockOrganizationTreeForMutation(ctx context.Context) error
+}
+
 type Repository interface {
 	GetByID(ctx context.Context, id string) (*Organization, error)
 	GetBySlug(ctx context.Context, slug string) (*Organization, error)

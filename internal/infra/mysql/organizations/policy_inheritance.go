@@ -9,6 +9,14 @@ import (
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
+// queryLockOrganizationTree uses InnoDB row locks rather than GET_LOCK: the
+// latter is connection-scoped and survives COMMIT/ROLLBACK, which would leak a
+// global lock back into the pool. Locking every live organization serializes
+// concurrent parent checks; a missing table row cannot bypass the lock because
+// the organizations table itself is part of the same transaction.
+const queryLockOrganizationTree = `
+SELECT id FROM organizations WHERE deleted_at IS NULL ORDER BY id FOR UPDATE`
+
 const queryListPolicyInheritance = `
 SELECT policy_key, mode, COALESCE(source_organization_id, '')
 FROM organization_policy_inheritance
@@ -26,6 +34,28 @@ SELECT id, COALESCE(parent_id, ''), slug, display_name
 FROM organizations
 WHERE deleted_at IS NULL
 ORDER BY slug, id`
+
+// LockOrganizationTreeForMutation locks existing organization rows for the
+// lifetime of the current *sql.Tx. New-root creation by a concurrent transaction
+// may not conflict with the gap predicate, but it cannot introduce a cycle: a
+// new node has no children and is validated against a stable parent chain.
+func (r Repository) LockOrganizationTreeForMutation(ctx context.Context) error {
+	rows, err := r.db.QueryContext(ctx, queryLockOrganizationTree)
+	if err != nil {
+		return apperrors.WrapInternal(err, "lock organization tree for mutation")
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return apperrors.WrapInternal(err, "scan organization tree lock")
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return apperrors.WrapInternal(err, "iterate organization tree lock")
+	}
+	return nil
+}
 
 // ListPolicyInheritance returns declared policy rules for one organization.
 // The explicit organization predicate is mandatory because MySQL has no RLS;
