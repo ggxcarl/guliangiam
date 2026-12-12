@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -171,6 +172,16 @@ func TestRepository_List(t *testing.T) {
 }
 
 // ─── Create ──────────────────────────────────────────────────────────
+
+func TestQueryInsertProviderColumnsMatchPlaceholders(t *testing.T) {
+	head, values, ok := strings.Cut(queryInsertProvider, "VALUES (")
+	require.True(t, ok)
+	columnList := head[strings.Index(head, "(")+1 : strings.LastIndex(head, ")")]
+	columns := strings.Split(columnList, ",")
+	require.Len(t, columns, 48)
+	assert.Equal(t, len(columns), strings.Count(values, "?"),
+		"MySQL INSERT must bind every column exactly once (Error 1136 otherwise)")
+}
 
 func TestRepository_Create(t *testing.T) {
 	mock, repo := newMockDB(t)
