@@ -80,6 +80,10 @@ type RefundsRepo interface {
 	List(ctx context.Context, organizationID string, limit, offset int) ([]*Refund, int64, error)
 	Create(ctx context.Context, r *Refund) error
 	Update(ctx context.Context, r *Refund) error
+	// TransitionStateFrom atomically advances a refund only from fromState
+	// inside its trusted organization. false,nil means another result already
+	// moved the refund to a different state; a same-state zero row is 412.
+	TransitionStateFrom(ctx context.Context, r *Refund, fromState string) (bool, error)
 }
 
 // ChannelConfigsRepo persists tenant channel credentials (versioned).

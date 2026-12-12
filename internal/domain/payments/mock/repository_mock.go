@@ -542,6 +542,21 @@ func (mr *MockRefundsRepoMockRecorder) Update(ctx, r any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockRefundsRepo)(nil).Update), ctx, r)
 }
 
+// TransitionStateFrom mocks base method.
+func (m *MockRefundsRepo) TransitionStateFrom(ctx context.Context, r *payments.Refund, fromState string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TransitionStateFrom", ctx, r, fromState)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TransitionStateFrom indicates an expected call of TransitionStateFrom.
+func (mr *MockRefundsRepoMockRecorder) TransitionStateFrom(ctx, r, fromState any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TransitionStateFrom", reflect.TypeOf((*MockRefundsRepo)(nil).TransitionStateFrom), ctx, r, fromState)
+}
+
 // MockChannelConfigsRepo is a mock of ChannelConfigsRepo interface.
 type MockChannelConfigsRepo struct {
 	ctrl     *gomock.Controller

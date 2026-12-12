@@ -3,6 +3,7 @@ package payments
 import (
 	"context"
 	"encoding/json"
+	"time"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/payments"
 	"github.com/guliangiam/guliangiam/internal/infra/postgres/shared"
@@ -23,16 +24,24 @@ var _ domain.RefundsRepo = RefundsRepository{}
 func (r RefundsRepository) scanRefund(sc interface{ Scan(...interface{}) error }) (*domain.Refund, error) {
 	var ref domain.Refund
 	var amount domain.Amount
+	var channelRefundNo, errorCode, errorMessage *string
+	var completedAt *time.Time
 	err := sc.Scan(
 		&ref.ID, &ref.OrganizationID, &ref.PaymentID, &ref.OutRefundNo,
 		&ref.Channel, &amount, &ref.Currency, &ref.Reason,
-		&ref.State, &ref.ChannelRefundNo, &ref.ErrorCode, &ref.ErrorMessage,
-		&ref.RequestedAt, &ref.CompletedAt, nil, nil, nil,
+		&ref.State, &channelRefundNo, &errorCode, &errorMessage,
+		&ref.RequestedAt, &completedAt, &ref.CreatedAt, &ref.UpdatedAt, &ref.Revision,
 	)
 	if err != nil {
 		return nil, err
 	}
 	ref.Amount = amount.Float64()
+	if channelRefundNo != nil {
+		ref.ChannelRefundNo = *channelRefundNo
+	}
+	ref.ErrorCode = errorCode
+	ref.ErrorMessage = errorMessage
+	ref.CompletedAt = completedAt
 	return &ref, nil
 }
 
@@ -99,6 +108,30 @@ func (r RefundsRepository) Update(ctx context.Context, ref *domain.Refund) error
 		ref.UpdatedAt, ref.ID,
 	)
 	return err
+}
+
+func (r RefundsRepository) TransitionStateFrom(ctx context.Context, ref *domain.Refund, fromState string) (bool, error) {
+	var revision int64
+	err := r.db.QueryRow(ctx, RefundTransitionStateFrom,
+		ref.ID, ref.OrganizationID, fromState,
+		ref.ChannelRefundNo, ref.State, ref.ErrorCode, ref.ErrorMessage,
+		ref.CompletedAt, ref.UpdatedAt,
+	).Scan(&revision)
+	if err == nil {
+		ref.Revision = revision
+		return true, nil
+	}
+	if err != pgx.ErrNoRows {
+		return false, err
+	}
+	current, readErr := r.GetByIDForOrganization(ctx, ref.ID, ref.OrganizationID)
+	if readErr != nil {
+		return false, readErr
+	}
+	if current.State == fromState {
+		return false, apperrors.NewRevisionMismatch("refund", current.Revision)
+	}
+	return false, nil
 }
 
 func (r RefundsRepository) ListByPayment(ctx context.Context, paymentID string) ([]*domain.Refund, error) {

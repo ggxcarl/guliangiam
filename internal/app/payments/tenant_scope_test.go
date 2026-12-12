@@ -331,6 +331,9 @@ func (r *scopeRefundsRepo) List(context.Context, string, int, int) ([]*domain.Re
 }
 func (r *scopeRefundsRepo) Create(context.Context, *domain.Refund) error { return nil }
 func (r *scopeRefundsRepo) Update(context.Context, *domain.Refund) error { return nil }
+func (r *scopeRefundsRepo) TransitionStateFrom(context.Context, *domain.Refund, string) (bool, error) {
+	return true, nil
+}
 
 func (tenantReconRepo) ApproveItemForOrganization(context.Context, string, string, string) (string, error) {
 	return "resolver", nil

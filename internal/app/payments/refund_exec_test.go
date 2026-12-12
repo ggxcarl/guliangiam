@@ -290,6 +290,10 @@ func (s *refundsTracker) Create(ctx context.Context, r *domain.Refund) error {
 	return nil
 }
 func (s *refundsTracker) Update(ctx context.Context, r *domain.Refund) error { return nil }
+func (s *refundsTracker) TransitionStateFrom(ctx context.Context, r *domain.Refund, fromState string) (bool, error) {
+	s.last = r
+	return true, nil
+}
 
 // ─── RefundOrchestrator.Execute ───────────────────────────────────
 

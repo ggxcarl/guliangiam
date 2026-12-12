@@ -16,6 +16,48 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRefundsRepository_TransitionStateFrom_ZeroRowsClassification(t *testing.T) {
+	columns := []string{"id", "organization_id", "payment_id", "out_refund_no", "channel", "amount", "currency", "reason", "state", "channel_refund_no", "error_code", "error_message", "requested_at", "completed_at", "created_at", "updated_at", "revision"}
+	now := time.Now()
+	for _, tc := range []struct {
+		name     string
+		state    string
+		revision int64
+		want412  bool
+	}{
+		{name: "advanced state is idempotent noop", state: domain.RefundStateSucceeded, revision: 7},
+		{name: "same state indicates stale revision", state: domain.RefundStateRequested, revision: 6, want412: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newMockDB(t)
+			defer db.Close()
+			mock.ExpectExec(regexp.QuoteMeta(refundTransitionStateFrom)).
+				WithArgs(sqlmock.AnyArg(), domain.RefundStateFailed, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "refund-1", "org-1", domain.RefundStateRequested).
+				WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectQuery(regexp.QuoteMeta(refundGetByIDForOrganization)).
+				WithArgs("refund-1", "org-1").
+				WillReturnRows(sqlmock.NewRows(columns).AddRow(
+					"refund-1", "org-1", "pay-1", "out-1", "stripe", "12.50", "USD", "",
+					tc.state, "ch-1", nil, nil, now, nil, now, now, tc.revision,
+				))
+			repo := NewRefundsRepository(db)
+			changed, err := repo.TransitionStateFrom(context.Background(), &domain.Refund{
+				ID: "refund-1", OrganizationID: "org-1", State: domain.RefundStateFailed,
+			}, domain.RefundStateRequested)
+			if tc.want412 {
+				var appErr *apperrors.Error
+				require.ErrorAs(t, err, &appErr)
+				assert.Equal(t, apperrors.CodePreconditionFailed, appErr.Code)
+				assert.Equal(t, tc.revision, appErr.Meta["revision"])
+			} else {
+				require.NoError(t, err)
+				assert.False(t, changed)
+			}
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 // ── 基础设施 ────────────────────────────────────────────────────
 
 var (

@@ -392,8 +392,18 @@ func (r *RefundOrchestrator) Execute(ctx context.Context, paymentID, organizatio
 		refund.State = domain.RefundStateProcessing
 	}
 	refund.UpdatedAt = r.Clock.Now()
-	if err := r.Refunds.Update(ctx, refund); err != nil {
+	changed, err := r.Refunds.TransitionStateFrom(ctx, refund, domain.RefundStateRequested)
+	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "update refund after channel call")
+	}
+	if !changed {
+		// Another callback/worker already persisted the authoritative result.
+		// Do not return this stale result as if this call won the transition.
+		current, getErr := r.Refunds.GetByIDForOrganization(ctx, refund.ID, organizationID)
+		if getErr != nil {
+			return nil, getErr
+		}
+		return current, nil
 	}
 	return refund, nil
 }
@@ -406,7 +416,7 @@ func markRefundFailed(ctx context.Context, repo domain.RefundsRepo, refund *doma
 	refund.CompletedAt = &completed
 	setRefundError(refund, code, message)
 	refund.UpdatedAt = completed
-	if err := repo.Update(ctx, refund); err != nil {
+	if _, err := repo.TransitionStateFrom(ctx, refund, domain.RefundStateRequested); err != nil {
 		slog.WarnContext(ctx, "refund: persist failed state",
 			"refund_id", refund.ID, "payment_id", refund.PaymentID, "error", err)
 	}

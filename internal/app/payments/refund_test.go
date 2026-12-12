@@ -9,6 +9,8 @@ import (
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/platform/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // ─── stub payments repo (already in callback_pipeline_test.go) ────────────
@@ -16,10 +18,12 @@ import (
 
 // stubRefundsRepo
 type stubRefundsRepo struct {
-	createErr error
-	updateErr error
-	created   *domain.Refund
-	updated   *domain.Refund
+	createErr         error
+	updateErr         error
+	transitionChanged *bool
+	current           *domain.Refund
+	created           *domain.Refund
+	updated           *domain.Refund
 }
 
 func (s *stubRefundsRepo) Create(ctx context.Context, r *domain.Refund) error {
@@ -30,6 +34,9 @@ func (s *stubRefundsRepo) GetByID(ctx context.Context, id string) (*domain.Refun
 	return nil, errors.New("not found")
 }
 func (s *stubRefundsRepo) GetByIDForOrganization(ctx context.Context, id, organizationID string) (*domain.Refund, error) {
+	if s.current != nil {
+		return s.current, nil
+	}
 	return nil, errors.New("not found")
 }
 func (s *stubRefundsRepo) GetByOutRefundNo(ctx context.Context, channel, outRefundNo string) (*domain.Refund, error) {
@@ -47,6 +54,13 @@ func (s *stubRefundsRepo) List(ctx context.Context, orgID string, limit, offset 
 func (s *stubRefundsRepo) Update(ctx context.Context, r *domain.Refund) error {
 	s.updated = r
 	return s.updateErr
+}
+func (s *stubRefundsRepo) TransitionStateFrom(ctx context.Context, r *domain.Refund, fromState string) (bool, error) {
+	s.updated = r
+	if s.transitionChanged != nil {
+		return *s.transitionChanged, s.updateErr
+	}
+	return true, s.updateErr
 }
 
 // ─── ChargeOrchestrator ────────────────────────────────────────────────────
@@ -206,6 +220,24 @@ func TestRefundOrchestrator_Success(t *testing.T) {
 	if refs.updated == nil || refs.updated.State != domain.RefundStateSucceeded {
 		t.Errorf("persisted refund not advanced to succeeded: %+v", refs.updated)
 	}
+}
+
+func TestRefundOrchestrator_StaleResultReturnsCurrentRefund(t *testing.T) {
+	changed := false
+	current := &domain.Refund{ID: "current-refund", OrganizationID: "org-1", State: domain.RefundStateProcessing, Revision: 4}
+	refs := &stubRefundsRepo{transitionChanged: &changed, current: current}
+	reg := NewGatewayRegistry()
+	reg.Register("stripe", &stubGateway{})
+	o := &RefundOrchestrator{
+		UUID: uuid.V7Generator{}, Clock: clock.SystemClock{},
+		Payments: refundOrgPayments("org-1"), Refunds: refs, Registry: reg,
+		LockPayment: func(ctx context.Context, paymentID string) (*domain.LockedPayment, error) {
+			return &domain.LockedPayment{Price: 100, Status: domain.StateSucceeded, Provider: "stripe"}, nil
+		},
+	}
+	refund, err := o.Execute(context.Background(), "pay-1", "org-1", 20, "")
+	require.NoError(t, err)
+	assert.Same(t, current, refund, "lost transition must not return the stale channel result")
 }
 
 func TestRefundOrchestrator_ChannelFailureMarksRefundFailed(t *testing.T) {

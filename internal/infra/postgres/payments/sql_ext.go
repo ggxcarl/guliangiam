@@ -141,6 +141,21 @@ const (
 		       updated_at=$6, revision=revision+1
 		 WHERE id=$7
 	`
+	RefundTransitionStateFrom = `
+		UPDATE "guliangiam".pay_refunds
+		   SET channel_refund_no=$4, state=$5,
+		       error_code=$6, error_message=$7, completed_at=$8,
+		       updated_at=$9, revision=revision+1
+		 WHERE id=$1::uuid
+		   AND organization_id=guliangiam.resolve_org_id($2)
+		   AND state=$3
+		RETURNING revision
+	`
+	RefundRevisionByIDForOrganization = `
+		SELECT revision FROM "guliangiam".pay_refunds
+		 WHERE id=$1::uuid
+		   AND organization_id=guliangiam.resolve_org_id($2)
+	`
 	RefundListByPayment = `
 		SELECT id, organization_id, payment_id, out_refund_no,
 		       channel, amount, currency, reason, state,

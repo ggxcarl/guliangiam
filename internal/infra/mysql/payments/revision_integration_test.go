@@ -145,6 +145,40 @@ WHERE id=?`, paymentID)
 	require.Equal(t, "paid", message)
 	require.Equal(t, 4, attemptCount)
 	require.Equal(t, "claim-error", lastErrorMessage)
+
+	t.Run("refund state CAS", func(t *testing.T) {
+		refundID := uuid.NewString()
+		now := time.Now().UTC()
+		_, err = db.ExecContext(ctx, `INSERT INTO pay_refunds
+(id, organization_id, payment_id, out_refund_no, channel, amount, currency, reason, state, requested_at, created_at, updated_at, revision)
+VALUES (?, ?, ?, ?, 'stripe', 10, 'CNY', '', 'requested', ?, ?, ?, 1)`,
+			refundID, orgID, paymentID, refundID, now, now, now)
+		require.NoError(t, err)
+		t.Cleanup(func() { _, _ = db.ExecContext(context.Background(), "DELETE FROM pay_refunds WHERE id=?", refundID) })
+		refunds := mysqlpayments.NewRefundsRepository(db)
+		refund := &domain.Refund{
+			ID: refundID, OrganizationID: orgID, State: domain.RefundStateSucceeded,
+			ChannelRefundNo: "ch-refund-1", CompletedAt: &now, UpdatedAt: now,
+		}
+		changed, err := refunds.TransitionStateFrom(ctx, refund, domain.RefundStateRequested)
+		require.NoError(t, err)
+		require.True(t, changed)
+
+		late := &domain.Refund{ID: refundID, OrganizationID: orgID, State: domain.RefundStateFailed, UpdatedAt: now}
+		changed, err = refunds.TransitionStateFrom(ctx, late, domain.RefundStateRequested)
+		require.NoError(t, err)
+		require.False(t, changed, "late refund result must not overwrite succeeded")
+		current, err := refunds.GetByIDForOrganization(ctx, refundID, orgID)
+		require.NoError(t, err)
+		require.Equal(t, domain.RefundStateSucceeded, current.State)
+		require.EqualValues(t, 2, current.Revision)
+		require.Equal(t, "ch-refund-1", current.ChannelRefundNo)
+
+		foreign := &domain.Refund{ID: refundID, OrganizationID: uuid.NewString(), State: domain.RefundStateFailed, UpdatedAt: now}
+		_, err = refunds.TransitionStateFrom(ctx, foreign, domain.RefundStateSucceeded)
+		appErr = apperrors.FromError(err)
+		require.Equal(t, apperrors.CodeNotFound, appErr.Code)
+	})
 }
 
 func TestReconApprovalAuditFailureRollsBackMySQL(t *testing.T) {

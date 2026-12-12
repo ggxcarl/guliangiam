@@ -246,6 +246,9 @@ func (r *tenantRefundsRepo) List(context.Context, string, int, int) ([]*domain.R
 
 func (r *tenantRefundsRepo) Create(context.Context, *domain.Refund) error { return nil }
 func (r *tenantRefundsRepo) Update(context.Context, *domain.Refund) error { return nil }
+func (r *tenantRefundsRepo) TransitionStateFrom(context.Context, *domain.Refund, string) (bool, error) {
+	return true, nil
+}
 
 // ─── tenant-scoped channel config repository ──────────────────────────
 

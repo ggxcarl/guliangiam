@@ -107,6 +107,46 @@ func (r RefundsRepository) Update(ctx context.Context, ref *domain.Refund) error
 	return err
 }
 
+func (r RefundsRepository) TransitionStateFrom(ctx context.Context, ref *domain.Refund, fromState string) (bool, error) {
+	var channelRefundNo, errorCode, errorMessage sql.NullString
+	if ref.ChannelRefundNo != "" {
+		channelRefundNo = sql.NullString{String: ref.ChannelRefundNo, Valid: true}
+	}
+	if ref.ErrorCode != nil {
+		errorCode = sql.NullString{String: *ref.ErrorCode, Valid: true}
+	}
+	if ref.ErrorMessage != nil {
+		errorMessage = sql.NullString{String: *ref.ErrorMessage, Valid: true}
+	}
+	var completedAt sql.NullTime
+	if ref.CompletedAt != nil {
+		completedAt = sql.NullTime{Time: *ref.CompletedAt, Valid: true}
+	}
+	res, err := r.db.ExecContext(ctx, refundTransitionStateFrom,
+		channelRefundNo, ref.State, errorCode, errorMessage, completedAt, ref.UpdatedAt,
+		ref.ID, ref.OrganizationID, fromState,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n > 0 {
+		ref.Revision++
+		return true, nil
+	}
+	current, err := r.GetByIDForOrganization(ctx, ref.ID, ref.OrganizationID)
+	if err != nil {
+		return false, err
+	}
+	if current.State == fromState {
+		return false, apperrors.NewRevisionMismatch("refund", current.Revision)
+	}
+	return false, nil
+}
+
 func (r RefundsRepository) ListByPayment(ctx context.Context, paymentID string) ([]*domain.Refund, error) {
 	return r.list(ctx, refundListByPayment, paymentID)
 }
