@@ -192,6 +192,7 @@ func cleanupMySQLVerifyAdmin(t *testing.T, db *sql.DB) {
 		{`DELETE FROM user_profiles WHERE user_id IN (?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID}},
 		{`DELETE FROM records WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM outbox WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
+		{`DELETE FROM authorization_audit_records WHERE source_tenant IN (?, ?) OR target_tenant IN (?, ?)`, []any{mysqlVerifyOrgID, mysqlVerifyOrg2ID, mysqlVerifyOrgID, mysqlVerifyOrg2ID}},
 		{`DELETE FROM users WHERE id IN (?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID}},
 		{`DELETE FROM applications WHERE id = ?`, []any{mysqlVerifyAppID}},
 		{`DELETE FROM organizations WHERE id IN (?, ?)`, []any{mysqlVerifyOrgID, mysqlVerifyOrg2ID}},
@@ -392,6 +393,13 @@ func TestMySQLHTTPLoginManagementReadAndPaymentConfig(t *testing.T) {
 	_ = forgedResp.Body.Close()
 	require.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, forgedResp.StatusCode,
 		"a forged foreign organization must be rejected before or at the tenant-scoped query")
+
+	constraintsResp := mysqlVerifyRequest(t, client, http.MethodGet,
+		server.URL+"/api/v1/organizations/"+mysqlVerifyOrgID+"/parent-move-constraints", csrf, "", nil)
+	constraintsBody, _ := io.ReadAll(constraintsResp.Body)
+	_ = constraintsResp.Body.Close()
+	require.Equal(t, http.StatusOK, constraintsResp.StatusCode, string(constraintsBody))
+	require.Contains(t, string(constraintsBody), `"organizationId":"`+mysqlVerifyOrgID+`"`)
 
 	// Restrict the first admin to its own tenant, then verify both explicit
 	// cross-tenant targeting and path-ID confusion against a real second org.
