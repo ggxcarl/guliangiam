@@ -42,6 +42,7 @@ const (
 	mysqlVerifyPayment2ID  = "01a0ea76-0c00-7000-8000-00000000f016"
 	mysqlVerifyBatch2ID    = "01a0ea76-0c00-7000-8000-00000000f017"
 	mysqlVerifyItem2ID     = "01a0ea76-0c00-7000-8000-00000000f018"
+	mysqlVerifyDisabledID  = "01a0ea76-0c00-7000-8000-00000000f019"
 	mysqlVerifyPassword    = "MySQL-Verify-2026!"
 )
 
@@ -187,13 +188,13 @@ func cleanupMySQLVerifyAdmin(t *testing.T, db *sql.DB) {
 		{`DELETE FROM models WHERE id = ?`, []any{mysqlVerifyModelID}},
 		{`DELETE FROM platform_admin_scopes WHERE platform_admin_id IN (?, ?)`, []any{mysqlVerifyAdminID, mysqlVerifyAdmin2ID}},
 		{`DELETE FROM platform_admins WHERE id IN (?, ?)`, []any{mysqlVerifyAdminID, mysqlVerifyAdmin2ID}},
-		{`DELETE FROM sessions WHERE user_id IN (?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID}},
-		{`DELETE FROM user_credentials WHERE user_id IN (?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID}},
-		{`DELETE FROM user_profiles WHERE user_id IN (?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID}},
+		{`DELETE FROM sessions WHERE user_id IN (?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID}},
+		{`DELETE FROM user_credentials WHERE user_id IN (?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID}},
+		{`DELETE FROM user_profiles WHERE user_id IN (?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID}},
 		{`DELETE FROM records WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM outbox WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM authorization_audit_records WHERE source_tenant IN (?, ?) OR target_tenant IN (?, ?)`, []any{mysqlVerifyOrgID, mysqlVerifyOrg2ID, mysqlVerifyOrgID, mysqlVerifyOrg2ID}},
-		{`DELETE FROM users WHERE id IN (?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID}},
+		{`DELETE FROM users WHERE id IN (?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID}},
 		{`DELETE FROM applications WHERE id = ?`, []any{mysqlVerifyAppID}},
 		{`DELETE FROM organizations WHERE id IN (?, ?)`, []any{mysqlVerifyOrgID, mysqlVerifyOrg2ID}},
 	}
@@ -224,6 +225,103 @@ func mysqlVerifyRequest(t *testing.T, client *http.Client, method, url, csrf, id
 	resp, err := client.Do(req)
 	require.NoError(t, err)
 	return resp
+}
+
+func TestMySQLHTTPDisabledUserSessionRevocation(t *testing.T) {
+	db := openMySQLVerifyDB(t)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	cleanupMySQLVerifyAdmin(t, db)
+	seedMySQLVerifyAdmin(t, ctx, db)
+	t.Cleanup(func() { cleanupMySQLVerifyAdmin(t, db) })
+
+	hash, err := cred.NewArgon2idProvider().Hash(mysqlVerifyPassword)
+	require.NoError(t, err)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO users
+		(id, organization_id, username, user_type, status, is_admin, is_verified)
+		VALUES (?, ?, 'mysql-disabled-user', 'human', 'active', false, true)`, mysqlVerifyDisabledID, mysqlVerifyOrgID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO user_credentials
+		(user_id, password_hash, password_algo, password_updated_at, need_update_password)
+		VALUES (?, ?, 'argon2id', NOW(6), false)`, mysqlVerifyDisabledID, hash)
+
+	t.Setenv("DB_DRIVER", "mysql")
+	t.Setenv("MYSQL_DSN", os.Getenv("MYSQL_DSN"))
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("AUTO_MIGRATE", "false")
+	t.Setenv("AUTO_SEED", "false")
+	runtime, err := NewRuntimeFromEnv(ctx)
+	require.NoError(t, err)
+	t.Cleanup(runtime.Close)
+	server := httptest.NewServer(NewChiRouter(runtime))
+	defer server.Close()
+
+	newClientAndCSRF := func() (*http.Client, string) {
+		jar, jarErr := cookiejar.New(nil)
+		require.NoError(t, jarErr)
+		client := &http.Client{Jar: jar, Timeout: 20 * time.Second}
+		resp := mysqlVerifyRequest(t, client, http.MethodGet, server.URL+"/api/v1/auth/contact", "", "", nil)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		var csrf string
+		for _, cookie := range resp.Cookies() {
+			if cookie.Name == "csrf_token" {
+				csrf = cookie.Value
+			}
+		}
+		require.NotEmpty(t, csrf)
+		return client, csrf
+	}
+	login := func(client *http.Client, csrf, username string) {
+		resp := mysqlVerifyRequest(t, client, http.MethodPost, server.URL+"/api/v1/auth/login", csrf, "", map[string]string{
+			"applicationId": mysqlVerifyAppID, "organizationSlug": "mysql-verify",
+			"username": username, "password": mysqlVerifyPassword,
+		})
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		require.NoError(t, readErr)
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	}
+	assertAccountStatus := func(client *http.Client, csrf string, want int) {
+		resp := mysqlVerifyRequest(t, client, http.MethodGet, server.URL+"/api/v1/auth/account", csrf, "", nil)
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		require.NoError(t, readErr)
+		require.Equal(t, want, resp.StatusCode, string(body))
+	}
+
+	adminClient, adminCSRF := newClientAndCSRF()
+	login(adminClient, adminCSRF, "mysql-admin")
+	userClient, userCSRF := newClientAndCSRF()
+	login(userClient, userCSRF, "mysql-disabled-user")
+	assertAccountStatus(userClient, userCSRF, http.StatusOK)
+
+	var revision int64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT revision FROM users WHERE id=?`, mysqlVerifyDisabledID).Scan(&revision))
+	patchResp := mysqlVerifyRequest(t, adminClient, http.MethodPatch,
+		server.URL+"/api/v1/users/"+mysqlVerifyDisabledID+"?organizationId="+mysqlVerifyOrgID,
+		adminCSRF, "01a0ea76-0c00-7000-8000-00000000f01b",
+		map[string]any{"status": "disabled", "revision": revision})
+	patchBody, _ := io.ReadAll(patchResp.Body)
+	_ = patchResp.Body.Close()
+	require.Equal(t, http.StatusOK, patchResp.StatusCode, string(patchBody))
+
+	assertAccountStatus(userClient, userCSRF, http.StatusUnauthorized)
+	assertAccountStatus(adminClient, adminCSRF, http.StatusOK)
+
+	reloginClient, reloginCSRF := newClientAndCSRF()
+	resp := mysqlVerifyRequest(t, reloginClient, http.MethodPost, server.URL+"/api/v1/auth/login", reloginCSRF, "", map[string]string{
+		"applicationId": mysqlVerifyAppID, "organizationSlug": "mysql-verify",
+		"username": "mysql-disabled-user", "password": mysqlVerifyPassword,
+	})
+	loginBody, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusUnauthorized, resp.StatusCode, string(loginBody))
+
+	var activeSessions int
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sessions WHERE user_id=? AND revoked_at IS NULL AND session_state='active'`,
+		mysqlVerifyDisabledID).Scan(&activeSessions))
+	require.Zero(t, activeSessions, "deactivating write must revoke existing sessions in MySQL")
 }
 
 func TestMySQLHTTPLoginManagementReadAndPaymentConfig(t *testing.T) {
