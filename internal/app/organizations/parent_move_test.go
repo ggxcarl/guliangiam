@@ -92,6 +92,7 @@ func TestPatchOrganizationUnchangedParentSkipsMoveAuthorization(t *testing.T) {
 	})
 	require.NoError(t, err, "saving the same parent with another field must not be treated as a move")
 	assert.Equal(t, "New name", repo.items["child"].DisplayName)
+	assert.Equal(t, 1, repo.lockCalls, "parentId-bearing writes must lock before the current-parent read")
 }
 
 func TestPatchOrganizationPlatformCanMoveAcrossRoots(t *testing.T) {

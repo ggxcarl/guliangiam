@@ -67,19 +67,11 @@ func (s *Service) PatchOrganization(ctx context.Context, command PatchOrganizati
 
 func (s *Service) patchOrganizationTx(ctx context.Context, tx appuow.UnitOfWork, command PatchOrganizationCommand) error {
 	organizations := tx.Organizations()
-	parentChanging := false
 	if command.ParentID != nil {
-		requestedParentID := canonicalOrganizationID(*command.ParentID)
-		current, err := organizations.GetByID(ctx, command.ID)
-		if err != nil {
-			return err
-		}
-		parentChanging = requestedParentID != canonicalOrganizationID(current.ParentID)
-	}
-	if parentChanging {
-		// Serialize all parent mutations before rereading the aggregate and
-		// ancestor chains. Otherwise A→B and B→A can both validate against a
-		// stale tree and commit a cycle.
+		// Lock whenever the request carries parentId, before reading the
+		// current parent. A pre-read optimization that skips the lock when the
+		// value looks unchanged is TOCTOU: another transaction may move this
+		// node or its ancestors between that read and the locked validation.
 		if err := lockOrganizationTreeForMutation(ctx, organizations); err != nil {
 			return err
 		}
