@@ -173,6 +173,86 @@ func TestParentMoveScopeAndSameRootMatrixPostgres(t *testing.T) {
 	require.Equal(t, apperrors.CodeForbidden, apperrors.FromError(err).Code)
 }
 
+func TestParentMoveNonSuperuserRLSPostgres(t *testing.T) {
+	adminDSN := requireVerifyPostgresDSN(t)
+	appDSN := strings.TrimSpace(os.Getenv("POSTGRES_APP_TEST_DSN"))
+	if appDSN == "" {
+		t.Skip("POSTGRES_APP_TEST_DSN is required for non-superuser parent-move RLS evidence")
+	}
+	if !strings.Contains(appDSN, "_verify") {
+		t.Skip("refusing non-superuser parent-move test: app DSN database name must contain _verify")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	adminPool, err := pgxpool.New(ctx, adminDSN)
+	require.NoError(t, err)
+	t.Cleanup(adminPool.Close)
+	appPool, err := pgxpool.New(ctx, appDSN)
+	require.NoError(t, err)
+	t.Cleanup(appPool.Close)
+	require.NoError(t, appPool.Ping(ctx))
+
+	adminCtx := tenantctx.System(ctx)
+	rootID := insertParentMoveOrg(t, ctx, adminPool, adminCtx, "", "rls-root")
+	childID := insertParentMoveOrg(t, ctx, adminPool, adminCtx, rootID, "rls-child")
+	siblingID := insertParentMoveOrg(t, ctx, adminPool, adminCtx, rootID, "rls-sibling")
+	foreignRootID := insertParentMoveOrg(t, ctx, adminPool, adminCtx, "", "rls-foreign")
+	foreignChildID := insertParentMoveOrg(t, ctx, adminPool, adminCtx, foreignRootID, "rls-foreign-child")
+	lockedRootID := insertParentMoveOrg(t, ctx, adminPool, adminCtx, "", "rls-locked-root")
+	lockedChildID := insertParentMoveOrg(t, ctx, adminPool, adminCtx, lockedRootID, "rls-locked-child")
+	_, err = adminPool.Exec(adminCtx, `INSERT INTO guliangiam.organization_policy_inheritance
+(id, organization_id, policy_key, mode, source_organization_id, created_at, updated_at, revision)
+VALUES (gen_random_uuid(), $1::uuid, 'mfaItems', 'lock', $1::uuid, NOW(), NOW(), 1)`, lockedRootID)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = adminPool.Exec(context.Background(),
+			"DELETE FROM guliangiam.organization_policy_inheritance WHERE organization_id=$1::uuid", lockedRootID)
+		_, _ = adminPool.Exec(tenantctx.System(context.Background()),
+			"DELETE FROM guliangiam.organizations WHERE id = ANY($1::uuid[])",
+			[]string{childID, siblingID, foreignChildID, lockedChildID, rootID, foreignRootID, lockedRootID})
+	})
+
+	// Request UoW uses the non-superuser role. Policy reads use a separate
+	// system pool, matching production's narrow ancestor/topology reader.
+	svc := apporganizations.NewService(clock.SystemClock{}, platformuuid.V7Generator{}, postgresuow.New(appPool, appPool))
+	svc.PolicyInheritance = postgresorganizations.NewRepository(adminPool, adminPool)
+	memberCtx := tenantctx.WithTenantScope(ctx, childID, "", tenantctx.TenantFilterStrict)
+	constraints, err := svc.GetParentMoveConstraints(memberCtx, childID)
+	require.NoError(t, err)
+	require.Equal(t, rootID, constraints.RootOrganizationID)
+	require.Len(t, constraints.TreeOrganizations, 3)
+	newParent := siblingID
+	require.NoError(t, svc.PatchOrganization(memberCtx, apporganizations.PatchOrganizationCommand{
+		ID: childID, ParentID: &newParent,
+	}))
+	foreignParent := foreignChildID
+	err = svc.PatchOrganization(memberCtx, apporganizations.PatchOrganizationCommand{
+		ID: childID, ParentID: &foreignParent,
+	})
+	requireParentNotFound(t, err)
+	emptyParent := ""
+	err = svc.PatchOrganization(memberCtx, apporganizations.PatchOrganizationCommand{
+		ID: childID, ParentID: &emptyParent,
+	})
+	require.Equal(t, apperrors.CodeUnprocessableEntity, apperrors.FromError(err).Code)
+
+	lockedCtx := tenantctx.WithTenantScope(ctx, lockedChildID, "", tenantctx.TenantFilterStrict)
+	constraints, err = svc.GetParentMoveConstraints(lockedCtx, lockedChildID)
+	require.NoError(t, err)
+	require.True(t, constraints.ParentChangeLocked)
+	require.Contains(t, constraints.LockedPolicyKeys, "mfaItems")
+	err = svc.PatchOrganization(lockedCtx, apporganizations.PatchOrganizationCommand{
+		ID: lockedChildID, ParentID: &rootID,
+	})
+	require.Equal(t, apperrors.CodeForbidden, apperrors.FromError(err).Code)
+	require.Equal(t, "parent_change_locked", apperrors.FromError(err).Meta["reason"])
+
+	_, err = svc.CreateOrganization(memberCtx, apporganizations.CreateOrganizationCommand{
+		Slug: "rls-tenant-create-" + childID, DisplayName: "tenant create", Status: "active", ParentID: rootID,
+	})
+	require.Equal(t, apperrors.CodeForbidden, apperrors.FromError(err).Code)
+}
+
 func requireVerifyPostgresDSN(t *testing.T) string {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("POSTGRES_TEST_DSN"))
