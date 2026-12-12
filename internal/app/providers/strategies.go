@@ -423,11 +423,13 @@ func (s *notificationStrategy) BeforeActivate(_ context.Context, _ appuow.UnitOf
 	return s.Validate(provider)
 }
 
+const maskedSecretSentinel = "******"
+
 func maskedCredential(value string) string {
 	if value == "" {
 		return ""
 	}
-	return "******"
+	return maskedSecretSentinel
 }
 
 func sanitizeConfig(config map[string]any) map[string]any {
@@ -436,18 +438,86 @@ func sanitizeConfig(config map[string]any) map[string]any {
 	}
 	result := make(map[string]any, len(config))
 	for key, value := range config {
-		lower := strings.ToLower(key)
-		if strings.Contains(lower, "secret") || strings.Contains(lower, "token") || strings.Contains(lower, "password") || strings.Contains(lower, "apikey") || strings.Contains(lower, "api_key") || strings.Contains(lower, "privatekey") {
-			result[key] = maskedCredential(fmt.Sprint(value))
+		if isSensitiveConfigKey(key) {
+			result[key] = maskedConfigValue(value)
 			continue
 		}
-		if nested, ok := value.(map[string]any); ok {
-			result[key] = sanitizeConfig(nested)
-			continue
-		}
-		result[key] = value
+		result[key] = sanitizeConfigValue(value)
 	}
 	return result
+}
+
+func sanitizeConfigValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return sanitizeConfig(typed)
+	case []any:
+		items := make([]any, len(typed))
+		for i, item := range typed {
+			items[i] = sanitizeConfigValue(item)
+		}
+		return items
+	default:
+		return value
+	}
+}
+
+func isSensitiveConfigKey(key string) bool {
+	lower := strings.ToLower(key)
+	return strings.Contains(lower, "secret") ||
+		strings.Contains(lower, "token") ||
+		strings.Contains(lower, "password") ||
+		strings.Contains(lower, "passwd") ||
+		strings.Contains(lower, "apikey") ||
+		strings.Contains(lower, "api_key") ||
+		strings.Contains(lower, "accesskey") ||
+		strings.Contains(lower, "privatekey") ||
+		strings.Contains(lower, "credential")
+}
+
+// maskedConfigValue never echoes a non-empty secret. A nil/empty value stays
+// empty so the UI can distinguish "not configured" from "stored and masked".
+func maskedConfigValue(value any) any {
+	if value == nil || fmt.Sprint(value) == "" {
+		return value
+	}
+	return maskedSecretSentinel
+}
+
+// preserveMaskedProviderSecrets merges a config read-modify-write back into
+// the stored secret values. A client that echoes the "******" sentinel (or
+// sends null for an unchanged secret) must not erase the real credential.
+// Explicit empty strings are honored so an operator can clear a secret
+// intentionally; a new non-mask value rotates it. Keys omitted from a full
+// replacement are intentionally dropped, matching UpdateConfig semantics.
+func preserveMaskedProviderSecrets(stored, submitted map[string]any) map[string]any {
+	if submitted == nil {
+		return nil
+	}
+	result := make(map[string]any, len(submitted))
+	for key, submittedValue := range submitted {
+		storedValue, exists := stored[key]
+		if isSensitiveConfigKey(key) && exists && configValueUnchanged(submittedValue) {
+			result[key] = storedValue
+			continue
+		}
+		if storedMap, storedOK := storedValue.(map[string]any); storedOK {
+			if submittedMap, submittedOK := submittedValue.(map[string]any); submittedOK {
+				result[key] = preserveMaskedProviderSecrets(storedMap, submittedMap)
+				continue
+			}
+		}
+		result[key] = submittedValue
+	}
+	return result
+}
+
+func configValueUnchanged(value any) bool {
+	if value == nil {
+		return true
+	}
+	text, ok := value.(string)
+	return ok && text == maskedSecretSentinel
 }
 
 func probeHTTP(ctx context.Context, client *http.Client, rawURL string, timeout time.Duration) (*TestConnectionResult, error) {

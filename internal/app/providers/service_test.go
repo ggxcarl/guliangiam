@@ -549,6 +549,16 @@ func TestService_UpdateProviderConfig_Validation(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "reserved registry metadata cannot be overwritten",
+			command: UpdateProviderConfigCommand{
+				ProviderID:     "prov-1",
+				OrganizationID: "org-1",
+				ConfigType:     registryConfigType,
+				Config:         map[string]any{"detailId": "other-provider"},
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -562,6 +572,42 @@ func TestService_UpdateProviderConfig_Validation(t *testing.T) {
 				t.Errorf("UpdateProviderConfig() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestService_UpdateProviderConfig_PreservesMaskedSecret(t *testing.T) {
+	repo := &mockProviderRepo{
+		providers: []*domain.Provider{{ID: "prov-1", OrganizationID: "org-1", Name: "radius"}},
+		configs: []*domain.ProviderConfig{{
+			ProviderID: "prov-1", ConfigType: "radius",
+			Config: map[string]any{"sharedSecret": "real-secret", "timeout": 5},
+		}},
+	}
+	svc := Service{Clock: fakeClock{fixedTime: time.Now()}, UOW: &testUnitOfWork{providerRepo: repo}}
+
+	err := svc.UpdateProviderConfig(context.Background(), UpdateProviderConfigCommand{
+		ProviderID: "prov-1", OrganizationID: "org-1", ConfigType: "radius",
+		Config: map[string]any{"sharedSecret": maskedSecretSentinel, "timeout": 10},
+	})
+	if err != nil {
+		t.Fatalf("UpdateProviderConfig() error = %v", err)
+	}
+	if got := repo.configs[0].Config["sharedSecret"]; got != "real-secret" {
+		t.Fatalf("sharedSecret = %v, want preserved real value", got)
+	}
+	if got := repo.configs[0].Config["timeout"]; got != 10 {
+		t.Fatalf("timeout = %v, want 10", got)
+	}
+
+	err = svc.UpdateProviderConfig(context.Background(), UpdateProviderConfigCommand{
+		ProviderID: "prov-1", OrganizationID: "org-1", ConfigType: "radius",
+		Config: map[string]any{"sharedSecret": "rotated-secret"},
+	})
+	if err != nil {
+		t.Fatalf("rotation UpdateProviderConfig() error = %v", err)
+	}
+	if got := repo.configs[0].Config["sharedSecret"]; got != "rotated-secret" {
+		t.Fatalf("sharedSecret = %v, want rotated value", got)
 	}
 }
 

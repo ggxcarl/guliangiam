@@ -95,4 +95,35 @@ func TestToConfigDetail(t *testing.T) {
 		assert.Equal(t, "prov-001", result.ProviderID)
 		assert.Equal(t, "oidc", result.ConfigType)
 	})
+
+	t.Run("nested_and_array_secrets_are_masked_without_mutating_stored_config", func(t *testing.T) {
+		stored := map[string]any{
+			"idvSceneId":   "scene-1",
+			"sharedSecret": "radius-shared-secret",
+			"nested": map[string]any{
+				"apiKey":   "nested-api-key",
+				"endpoint": "https://idp.example.com",
+			},
+			"items": []any{
+				map[string]any{"accessToken": "array-token", "name": "safe"},
+				"plain-array-value",
+			},
+		}
+		result := toConfigDetail(&domain.ProviderConfig{
+			ProviderID: "prov-001", ConfigType: "radius", Config: stored,
+		})
+
+		assert.Equal(t, "scene-1", result.Config["idvSceneId"])
+		assert.Equal(t, "******", result.Config["sharedSecret"])
+		nested := result.Config["nested"].(map[string]any)
+		assert.Equal(t, "******", nested["apiKey"])
+		assert.Equal(t, "https://idp.example.com", nested["endpoint"])
+		items := result.Config["items"].([]any)
+		first := items[0].(map[string]any)
+		assert.Equal(t, "******", first["accessToken"])
+		assert.Equal(t, "safe", first["name"])
+		// Sanitization must not mutate the domain object used by the runtime.
+		assert.Equal(t, "radius-shared-secret", stored["sharedSecret"])
+		assert.Equal(t, "nested-api-key", stored["nested"].(map[string]any)["apiKey"])
+	})
 }

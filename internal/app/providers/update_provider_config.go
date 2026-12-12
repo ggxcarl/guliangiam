@@ -36,10 +36,19 @@ func (s Service) UpdateProviderConfig(ctx context.Context, command UpdateProvide
 			return err
 		}
 
+		config := command.Config
+		if current, getErr := tx.Providers().GetConfig(ctx, command.ProviderID); getErr == nil && current != nil {
+			config = preserveMaskedProviderSecrets(current.Config, command.Config)
+		} else if getErr != nil && !isNotFound(getErr) {
+			// Some legacy repositories return an empty config instead of
+			// NotFound; both are safe to treat as "no previous secrets".
+			return getErr
+		}
+
 		if err := tx.Providers().UpdateConfig(ctx, &domain.ProviderConfig{
 			ProviderID: command.ProviderID,
 			ConfigType: command.ConfigType,
-			Config:     command.Config,
+			Config:     config,
 			UpdatedAt:  s.Clock.Now(),
 		}); err != nil {
 			return err

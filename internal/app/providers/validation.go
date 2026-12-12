@@ -106,8 +106,16 @@ func validateUpdateProviderConfigCommand(command UpdateProviderConfigCommand) er
 	if strings.TrimSpace(command.ProviderID) == "" {
 		return apperrors.NewInvalidArgument("providerId is required")
 	}
-	if strings.TrimSpace(command.ConfigType) == "" {
+	configType := strings.TrimSpace(command.ConfigType)
+	if configType == "" {
 		return apperrors.NewInvalidArgument("configType is required")
+	}
+	if configType == registryConfigType || strings.HasPrefix(configType, "_provider_") {
+		// Registry metadata (family/kind/detailId/secret fingerprints) is
+		// maintained only by provider lifecycle operations. Allowing the
+		// generic config endpoint to overwrite it can redirect later native
+		// detail reads/writes to an attacker-chosen row.
+		return apperrors.NewForbidden("provider config type is reserved")
 	}
 
 	return nil
