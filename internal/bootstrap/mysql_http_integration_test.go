@@ -194,6 +194,10 @@ func cleanupMySQLVerifyAdmin(t *testing.T, db *sql.DB) {
 		{`DELETE FROM records WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM outbox WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM authorization_audit_records WHERE source_tenant IN (?, ?) OR target_tenant IN (?, ?)`, []any{mysqlVerifyOrgID, mysqlVerifyOrg2ID, mysqlVerifyOrgID, mysqlVerifyOrg2ID}},
+		{`DELETE FROM secret_rotation_audit WHERE provider_id IN (SELECT id FROM providers WHERE organization_id = ?)`, []any{mysqlVerifyOrgID}},
+		{`DELETE FROM provider_secrets WHERE provider_id IN (SELECT id FROM providers WHERE organization_id = ?)`, []any{mysqlVerifyOrgID}},
+		{`DELETE FROM provider_configs WHERE provider_id IN (SELECT id FROM providers WHERE organization_id = ?)`, []any{mysqlVerifyOrgID}},
+		{`DELETE FROM providers WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM users WHERE id IN (?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID}},
 		{`DELETE FROM applications WHERE id = ?`, []any{mysqlVerifyAppID}},
 		{`DELETE FROM organizations WHERE id IN (?, ?)`, []any{mysqlVerifyOrgID, mysqlVerifyOrg2ID}},
@@ -225,6 +229,149 @@ func mysqlVerifyRequest(t *testing.T, client *http.Client, method, url, csrf, id
 	resp, err := client.Do(req)
 	require.NoError(t, err)
 	return resp
+}
+
+func TestMySQLHTTPProviderConfigMaskingAndTenantScope(t *testing.T) {
+	db := openMySQLVerifyDB(t)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	cleanupMySQLVerifyAdmin(t, db)
+	seedMySQLVerifyAdmin(t, ctx, db)
+	t.Cleanup(func() { cleanupMySQLVerifyAdmin(t, db) })
+
+	t.Setenv("DB_DRIVER", "mysql")
+	t.Setenv("MYSQL_DSN", os.Getenv("MYSQL_DSN"))
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("AUTO_MIGRATE", "false")
+	t.Setenv("AUTO_SEED", "false")
+	runtime, err := NewRuntimeFromEnv(ctx)
+	require.NoError(t, err)
+	t.Cleanup(runtime.Close)
+	server := httptest.NewServer(NewChiRouter(runtime))
+	defer server.Close()
+
+	jar, err := cookiejar.New(nil)
+	require.NoError(t, err)
+	client := &http.Client{Jar: jar, Timeout: 20 * time.Second}
+	csrfResp := mysqlVerifyRequest(t, client, http.MethodGet, server.URL+"/api/v1/auth/contact", "", "", nil)
+	_, _ = io.Copy(io.Discard, csrfResp.Body)
+	_ = csrfResp.Body.Close()
+	var csrf string
+	for _, cookie := range csrfResp.Cookies() {
+		if cookie.Name == "csrf_token" {
+			csrf = cookie.Value
+		}
+	}
+	require.NotEmpty(t, csrf)
+	loginResp := mysqlVerifyRequest(t, client, http.MethodPost, server.URL+"/api/v1/auth/login", csrf, "", map[string]string{
+		"applicationId": mysqlVerifyAppID, "organizationSlug": "mysql-verify",
+		"username": "mysql-admin", "password": mysqlVerifyPassword,
+	})
+	loginBody, _ := io.ReadAll(loginResp.Body)
+	_ = loginResp.Body.Close()
+	require.Equal(t, http.StatusOK, loginResp.StatusCode, string(loginBody))
+
+	createResp := mysqlVerifyRequest(t, client, http.MethodPost, server.URL+"/api/v1/providers", csrf, "01a0ea76-0c00-7000-8000-00000000f01c", map[string]any{
+		"organizationId": mysqlVerifyOrgID,
+		"name":           "mysql-config-verify", "displayName": "MySQL Config Verify",
+		"category": "oauth", "providerType": "oidc",
+	})
+	// CreateProviderRequest has no ID field; a generated id is returned.
+	createBody, _ := io.ReadAll(createResp.Body)
+	_ = createResp.Body.Close()
+	require.Equal(t, http.StatusCreated, createResp.StatusCode, string(createBody))
+	var created struct {
+		ID string `json:"id"`
+	}
+	require.NoError(t, json.Unmarshal(createBody, &created))
+	require.NotEmpty(t, created.ID)
+
+	var providerRevision int64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT revision FROM providers WHERE id=?`, created.ID).Scan(&providerRevision))
+	patchProviderResp := mysqlVerifyRequest(t, client, http.MethodPatch,
+		server.URL+"/api/v1/providers/"+created.ID+"?organizationId="+mysqlVerifyOrgID,
+		csrf, "01a0ea76-0c00-7000-8000-00000000f023",
+		map[string]any{"displayName": "MySQL Config Verify Updated", "revision": providerRevision})
+	patchProviderBody, _ := io.ReadAll(patchProviderResp.Body)
+	_ = patchProviderResp.Body.Close()
+	require.Equal(t, http.StatusOK, patchProviderResp.StatusCode, string(patchProviderBody))
+
+	secret := "mysql-config-secret-value"
+	nested := map[string]any{
+		"clientSecret": secret,
+		"tokenUrl":     "https://idp.example.com/token",
+		"items":        []any{map[string]any{"apiKey": secret, "publicKey": "public-value"}},
+	}
+	putConfig := func(provider, org string, config map[string]any, idempotency string) int {
+		resp := mysqlVerifyRequest(t, client, http.MethodPut,
+			server.URL+"/api/v1/providers/"+provider+"/config?organizationId="+org,
+			csrf, idempotency, map[string]any{"configType": "default", "config": config})
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	require.Equal(t, http.StatusOK, putConfig(created.ID, mysqlVerifyOrgID, nested, "01a0ea76-0c00-7000-8000-00000000f01d"))
+
+	getConfig := func(provider, org string) (int, map[string]any) {
+		resp := mysqlVerifyRequest(t, client, http.MethodGet,
+			server.URL+"/api/v1/providers/"+provider+"/config?organizationId="+org, csrf, "", nil)
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		require.NoError(t, readErr)
+		if resp.StatusCode != http.StatusOK {
+			return resp.StatusCode, nil
+		}
+		var payload struct {
+			Config map[string]any `json:"config"`
+		}
+		require.NoError(t, json.Unmarshal(body, &payload), string(body))
+		return resp.StatusCode, payload.Config
+	}
+	status, masked := getConfig(created.ID, mysqlVerifyOrgID)
+	require.Equal(t, http.StatusOK, status)
+	require.Equal(t, "******", masked["clientSecret"])
+	require.Equal(t, "https://idp.example.com/token", masked["tokenUrl"])
+	items, ok := masked["items"].([]any)
+	require.True(t, ok)
+	item := items[0].(map[string]any)
+	require.Equal(t, "******", item["apiKey"])
+	require.Equal(t, "public-value", item["publicKey"])
+	rawConfig, err := json.Marshal(masked)
+	require.NoError(t, err)
+	require.NotContains(t, string(rawConfig), secret)
+
+	// Submitting the read-back mask must preserve the stored secret, while a
+	// genuine new value rotates it and an explicit empty value clears it.
+	require.Equal(t, http.StatusOK, putConfig(created.ID, mysqlVerifyOrgID, masked, "01a0ea76-0c00-7000-8000-00000000f01e"))
+	var stored string
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT JSON_UNQUOTE(JSON_EXTRACT(config, '$.clientSecret')) FROM provider_configs WHERE provider_id=? AND config_type='default'`,
+		created.ID).Scan(&stored))
+	require.Equal(t, secret, stored)
+
+	nested["clientSecret"] = "rotated-secret-value"
+	require.Equal(t, http.StatusOK, putConfig(created.ID, mysqlVerifyOrgID, nested, "01a0ea76-0c00-7000-8000-00000000f020"))
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT JSON_UNQUOTE(JSON_EXTRACT(config, '$.clientSecret')) FROM provider_configs WHERE provider_id=? AND config_type='default'`,
+		created.ID).Scan(&stored))
+	require.Equal(t, "rotated-secret-value", stored)
+	nested["clientSecret"] = ""
+	require.Equal(t, http.StatusOK, putConfig(created.ID, mysqlVerifyOrgID, nested, "01a0ea76-0c00-7000-8000-00000000f021"))
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT JSON_UNQUOTE(JSON_EXTRACT(config, '$.clientSecret')) FROM provider_configs WHERE provider_id=? AND config_type='default'`,
+		created.ID).Scan(&stored))
+	require.Empty(t, stored)
+
+	reservedResp := mysqlVerifyRequest(t, client, http.MethodPut,
+		server.URL+"/api/v1/providers/"+created.ID+"/config?organizationId="+mysqlVerifyOrgID,
+		csrf, "01a0ea76-0c00-7000-8000-00000000f022",
+		map[string]any{"configType": "_provider_registry_v1", "config": map[string]any{"family": "payment"}})
+	_, _ = io.Copy(io.Discard, reservedResp.Body)
+	_ = reservedResp.Body.Close()
+	require.Equal(t, http.StatusForbidden, reservedResp.StatusCode)
+
+	status, _ = getConfig(created.ID, mysqlVerifyOrg2ID)
+	require.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, status)
 }
 
 func TestMySQLHTTPDisabledUserSessionRevocation(t *testing.T) {
