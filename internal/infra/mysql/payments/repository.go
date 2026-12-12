@@ -22,7 +22,7 @@ func NewRepository(db mysqlshared.DBTX) Repository {
 
 // GetByID 按 id 查 Payment。
 func (r Repository) GetByID(ctx context.Context, id string) (*domain.Payment, error) {
-	p, err := scanPaymentRow(r.db.QueryRowContext(ctx, queryGetPaymentByID, id))
+	p, err := scanPaymentExtended(r.db.QueryRowContext(ctx, queryGetPaymentByID, id))
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, apperrors.NewNotFound("payment not found")
@@ -35,7 +35,7 @@ func (r Repository) GetByID(ctx context.Context, id string) (*domain.Payment, er
 // GetByIDForOrganization only returns the payment when it belongs to the
 // trusted tenant; MySQL has no RLS, so the predicate is the isolation boundary.
 func (r Repository) GetByIDForOrganization(ctx context.Context, id, organizationID string) (*domain.Payment, error) {
-	p, err := scanPaymentRow(r.db.QueryRowContext(ctx, queryGetPaymentByIDForOrganization, id, organizationID))
+	p, err := scanPaymentExtended(r.db.QueryRowContext(ctx, queryGetPaymentByIDForOrganization, id, organizationID))
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, apperrors.NewNotFound("payment not found")
@@ -125,7 +125,9 @@ func (r Repository) Update(ctx context.Context, p *domain.Payment) error {
 	_, err := r.db.ExecContext(ctx, queryUpdatePayment,
 		p.DisplayName, p.Provider, p.Type, p.State, p.Message,
 		p.PayUrl, p.SuccessUrl, p.OutOrderId, p.InvoiceUrl,
-		idempotencyKey, p.UpdatedAt, p.Revision, p.ID, p.OrganizationID,
+		idempotencyKey, p.UpdatedAt, p.Revision,
+		p.ChannelOrderNo, p.AttemptCount, p.LastErrorCode, p.LastErrorMessage,
+		p.ID, p.OrganizationID,
 	)
 	return err
 }
@@ -139,7 +141,9 @@ func (r Repository) UpdateExpectedRevision(ctx context.Context, p *domain.Paymen
 	res, err := r.db.ExecContext(ctx, queryUpdatePaymentExpectedRevision,
 		p.DisplayName, p.Provider, p.Type, p.State, p.Message,
 		p.PayUrl, p.SuccessUrl, p.OutOrderId, p.InvoiceUrl,
-		idempotencyKey, p.UpdatedAt, p.Revision, p.ID, p.OrganizationID, expectedRevision,
+		idempotencyKey, p.UpdatedAt, p.Revision,
+		p.ChannelOrderNo, p.AttemptCount, p.LastErrorCode, p.LastErrorMessage,
+		p.ID, p.OrganizationID, expectedRevision,
 	)
 	if err != nil {
 		return err

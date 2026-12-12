@@ -58,6 +58,13 @@ VALUES (?, ?, 'cas-payment', 'CAS payment', 'test', 'one-time', JSON_ARRAY(), 'C
 	})
 
 	repo := mysqlpayments.NewRepository(db)
+	// Seed settlement fields before the management read. The extended single
+	// row projection and CAS write set must preserve them byte-for-byte.
+	_, err = db.ExecContext(ctx, `UPDATE payments
+SET channel_order_no='preset-channel', attempt_count=2,
+    last_error_code='PRESET', last_error_message='preset-error'
+WHERE id=?`, paymentID)
+	require.NoError(t, err)
 	first, err := repo.GetByIDForOrganization(ctx, paymentID, orgID)
 	require.NoError(t, err)
 	stale, err := repo.GetByIDForOrganization(ctx, paymentID, orgID)
@@ -73,6 +80,16 @@ VALUES (?, ?, 'cas-payment', 'CAS payment', 'test', 'one-time', JSON_ARRAY(), 'C
 	appErr := apperrors.FromError(err)
 	require.Equal(t, apperrors.CodePreconditionFailed, appErr.Code)
 	require.EqualValues(t, 2, appErr.Meta["revision"])
+	var preservedChannel, preservedCode, preservedMessage string
+	var preservedAttempts int
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT channel_order_no, attempt_count, last_error_code, last_error_message
+		 FROM payments WHERE id=?`, paymentID).
+		Scan(&preservedChannel, &preservedAttempts, &preservedCode, &preservedMessage))
+	require.Equal(t, "preset-channel", preservedChannel)
+	require.Equal(t, 2, preservedAttempts)
+	require.Equal(t, "PRESET", preservedCode)
+	require.Equal(t, "preset-error", preservedMessage)
 
 	internal, err := repo.GetByID(ctx, paymentID)
 	require.NoError(t, err)

@@ -58,6 +58,19 @@ func newPayRow() []driver.Value {
 	}
 }
 
+// payExtendedCols matches the single-row projection used by GetByID and the
+// organization-scoped read; list queries continue to use payCols/newPayRow.
+func payExtendedCols() []string {
+	return append(append([]string{}, payCols()[:29]...),
+		"channel_order_no", "attempt_count", "refunded_amount", "refunding_amount",
+		"last_error_code", "last_error_message", "created_at", "updated_at", "revision")
+}
+
+func withExtendedPayColumns(base []driver.Value) []driver.Value {
+	row := append([]driver.Value{}, base[:29]...)
+	return append(row, "ch-order-1", int64(2), 0.0, 0.0, "", "", base[29], base[30], base[31])
+}
+
 // newPayRowNoIdem 没有 idempotency_key 的行
 func newPayRowNoIdem() []driver.Value {
 	productsJSON, _ := json.Marshal([]string{"plan-pro"})
@@ -80,7 +93,7 @@ func TestRepository_GetByID_Found(t *testing.T) {
 
 	mock.ExpectQuery(regexp.QuoteMeta(queryGetPaymentByID)).
 		WithArgs(testPayID).
-		WillReturnRows(sqlmock.NewRows(payCols()).AddRow(newPayRow()...))
+		WillReturnRows(sqlmock.NewRows(payExtendedCols()).AddRow(withExtendedPayColumns(newPayRow())...))
 
 	r := NewRepository(db)
 	p, err := r.GetByID(context.Background(), testPayID)
@@ -99,7 +112,7 @@ func TestRepository_GetByID_FoundNoIdem(t *testing.T) {
 
 	mock.ExpectQuery(regexp.QuoteMeta(queryGetPaymentByID)).
 		WithArgs(testPayID).
-		WillReturnRows(sqlmock.NewRows(payCols()).AddRow(newPayRowNoIdem()...))
+		WillReturnRows(sqlmock.NewRows(payExtendedCols()).AddRow(withExtendedPayColumns(newPayRowNoIdem())...))
 
 	r := NewRepository(db)
 	p, err := r.GetByID(context.Background(), testPayID)
@@ -115,7 +128,7 @@ func TestRepository_GetByID_NotFound(t *testing.T) {
 
 	mock.ExpectQuery(regexp.QuoteMeta(queryGetPaymentByID)).
 		WithArgs("bad").
-		WillReturnRows(sqlmock.NewRows(payCols()))
+		WillReturnRows(sqlmock.NewRows(payExtendedCols()))
 
 	r := NewRepository(db)
 	p, err := r.GetByID(context.Background(), "bad")
@@ -286,7 +299,7 @@ func TestRepository_Update(t *testing.T) {
 			"Updated", "alipay", "one-time", "succeeded", "ok",
 			"https://new-pay.example.com", "https://new-success.example.com",
 			"new-out-xyz", "", sql.NullString{String: "new-idem", Valid: true},
-			fixedNow6, int64(2), testPayID, testOrgID6,
+			fixedNow6, int64(2), "", 0, "", "", testPayID, testOrgID6,
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
@@ -318,6 +331,7 @@ func TestRepository_UpdateExpectedRevisionStaleReturnsCurrentRevision(t *testing
 		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
 			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
 			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), int64(2),
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
 			testPayID, testOrgID6, int64(1)).
 		WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(querySelectPaymentRevision)).
@@ -372,7 +386,7 @@ func TestRepository_GetByIDForOrganization(t *testing.T) {
 
 	mock.ExpectQuery(regexp.QuoteMeta(queryGetPaymentByIDForOrganization)).
 		WithArgs(testPayID, testOrgID6).
-		WillReturnRows(sqlmock.NewRows(payCols()).AddRow(newPayRow()...))
+		WillReturnRows(sqlmock.NewRows(payExtendedCols()).AddRow(withExtendedPayColumns(newPayRow())...))
 
 	r := NewRepository(db)
 	p, err := r.GetByIDForOrganization(context.Background(), testPayID, testOrgID6)
@@ -388,7 +402,7 @@ func TestRepository_GetByIDForOrganization_ForeignTenantNotFound(t *testing.T) {
 
 	mock.ExpectQuery(regexp.QuoteMeta(queryGetPaymentByIDForOrganization)).
 		WithArgs(testPayID, "foreign-org").
-		WillReturnRows(sqlmock.NewRows(payCols()))
+		WillReturnRows(sqlmock.NewRows(payExtendedCols()))
 
 	r := NewRepository(db)
 	p, err := r.GetByIDForOrganization(context.Background(), testPayID, "foreign-org")

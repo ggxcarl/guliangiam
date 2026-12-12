@@ -14,11 +14,13 @@ const btPayments = "`payments`"
 // jsonNullLiteral 是 MySQL TEXT 列里 JSON null 的序列化文本。
 const jsonNullLiteral = "null"
 
-// queryGetPaymentByID 占位符：id(1)
-const queryGetPaymentByID = `SELECT id, organization_id, name, display_name, provider, type, products, product_name, product_display_name, detail, currency, price, user_id, person_name, person_id_card, person_email, person_phone, invoice_type, invoice_title, invoice_tax_id, invoice_remark, invoice_url, order_id, out_order_id, pay_url, success_url, status, message, idempotency_key, created_at, updated_at, revision FROM ` + btPayments + ` WHERE id = ?`
+// queryGetPaymentByID 占位符：id(1). The single-row projection includes the
+// callback/charge columns so read-modify-write paths do not overwrite them
+// with zero values; list queries intentionally keep the narrower projection.
+const queryGetPaymentByID = `SELECT id, organization_id, name, display_name, provider, type, products, product_name, product_display_name, detail, currency, price, user_id, person_name, person_id_card, person_email, person_phone, invoice_type, invoice_title, invoice_tax_id, invoice_remark, invoice_url, order_id, out_order_id, pay_url, success_url, status, message, idempotency_key, channel_order_no, attempt_count, refunded_amount, refunding_amount, last_error_code, last_error_message, created_at, updated_at, revision FROM ` + btPayments + ` WHERE id = ?`
 
 // queryGetPaymentByIDForOrganization 占位符：id(1)、organization_id(2)。
-const queryGetPaymentByIDForOrganization = `SELECT id, organization_id, name, display_name, provider, type, products, product_name, product_display_name, detail, currency, price, user_id, person_name, person_id_card, person_email, person_phone, invoice_type, invoice_title, invoice_tax_id, invoice_remark, invoice_url, order_id, out_order_id, pay_url, success_url, status, message, idempotency_key, created_at, updated_at, revision FROM ` + btPayments + ` WHERE id = ? AND organization_id = ?`
+const queryGetPaymentByIDForOrganization = `SELECT id, organization_id, name, display_name, provider, type, products, product_name, product_display_name, detail, currency, price, user_id, person_name, person_id_card, person_email, person_phone, invoice_type, invoice_title, invoice_tax_id, invoice_remark, invoice_url, order_id, out_order_id, pay_url, success_url, status, message, idempotency_key, channel_order_no, attempt_count, refunded_amount, refunding_amount, last_error_code, last_error_message, created_at, updated_at, revision FROM ` + btPayments + ` WHERE id = ? AND organization_id = ?`
 
 // queryListPayments 占位符计数：
 //
@@ -35,11 +37,12 @@ const queryCountPayments = `SELECT COUNT(*) FROM ` + btPayments + ` WHERE (CASE 
 
 const queryInsertPayment = `INSERT INTO ` + btPayments + ` (id, organization_id, name, display_name, provider, type, products, product_name, product_display_name, detail, currency, price, user_id, person_name, person_id_card, person_email, person_phone, invoice_type, invoice_title, invoice_tax_id, invoice_remark, invoice_url, order_id, out_order_id, pay_url, success_url, status, message, idempotency_key, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-const queryUpdatePayment = `UPDATE ` + btPayments + ` SET display_name=?, provider=?, type=?, status=?, message=?, pay_url=?, success_url=?, out_order_id=?, invoice_url=?, idempotency_key=?, updated_at=?, revision=? WHERE id=? AND organization_id=?`
+const queryUpdatePayment = `UPDATE ` + btPayments + ` SET display_name=?, provider=?, type=?, status=?, message=?, pay_url=?, success_url=?, out_order_id=?, invoice_url=?, idempotency_key=?, updated_at=?, revision=?, channel_order_no=?, attempt_count=?, last_error_code=?, last_error_message=? WHERE id=? AND organization_id=?`
 
-// queryUpdatePaymentExpectedRevision is the management CAS path; callback and
-// state-worker updates continue to use queryUpdatePayment.
-const queryUpdatePaymentExpectedRevision = `UPDATE ` + btPayments + ` SET display_name=?, provider=?, type=?, status=?, message=?, pay_url=?, success_url=?, out_order_id=?, invoice_url=?, idempotency_key=?, updated_at=?, revision=? WHERE id=? AND organization_id=? AND revision=?`
+// queryUpdatePaymentExpectedRevision is the management/charge CAS path. It
+// mirrors PostgreSQL's extended write set so charge outcomes and claim
+// counters survive both management and orchestration updates.
+const queryUpdatePaymentExpectedRevision = `UPDATE ` + btPayments + ` SET display_name=?, provider=?, type=?, status=?, message=?, pay_url=?, success_url=?, out_order_id=?, invoice_url=?, idempotency_key=?, updated_at=?, revision=?, channel_order_no=?, attempt_count=?, last_error_code=?, last_error_message=? WHERE id=? AND organization_id=? AND revision=?`
 
 const querySelectPaymentRevision = `SELECT revision FROM ` + btPayments + ` WHERE id = ? AND organization_id = ?`
 
