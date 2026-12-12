@@ -401,6 +401,18 @@ func TestMySQLHTTPLoginManagementReadAndPaymentConfig(t *testing.T) {
 	require.Equal(t, http.StatusOK, constraintsResp.StatusCode, string(constraintsBody))
 	require.Contains(t, string(constraintsBody), `"organizationId":"`+mysqlVerifyOrgID+`"`)
 
+	patchParentResp := mysqlVerifyRequest(t, client, http.MethodPatch,
+		server.URL+"/api/v1/organizations/"+mysqlVerifyOrgID,
+		csrf, "01a0ea76-0c00-7000-8000-00000000f01a",
+		map[string]any{"displayName": "MySQL Verify Renamed"})
+	patchParentBody, _ := io.ReadAll(patchParentResp.Body)
+	_ = patchParentResp.Body.Close()
+	require.Equal(t, http.StatusOK, patchParentResp.StatusCode, string(patchParentBody))
+	var renamed string
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT display_name FROM organizations WHERE id=?`, mysqlVerifyOrgID).Scan(&renamed))
+	require.Equal(t, "MySQL Verify Renamed", renamed)
+
 	// Restrict the first admin to its own tenant, then verify both explicit
 	// cross-tenant targeting and path-ID confusion against a real second org.
 	execMySQLVerifyFixture(t, ctx, db,
@@ -436,4 +448,19 @@ func TestMySQLHTTPLoginManagementReadAndPaymentConfig(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx,
 		`SELECT resolution_state FROM pay_recon_items WHERE id=?`, mysqlVerifyItem2ID).Scan(&otherState))
 	require.Equal(t, "pending", otherState)
+
+	createOrgResp := mysqlVerifyRequest(t, client, http.MethodPost,
+		server.URL+"/api/v1/organizations?organizationId="+mysqlVerifyOrgID,
+		csrf, "01a0ea76-0c00-7000-8000-00000000f01b",
+		map[string]any{
+			"slug": "must-not-provision-" + mysqlVerifyOrgID, "displayName": "Must Not Provision",
+			"status": "active", "parentId": mysqlVerifyOrgID,
+		})
+	createOrgBody, _ := io.ReadAll(createOrgResp.Body)
+	_ = createOrgResp.Body.Close()
+	require.Equal(t, http.StatusForbidden, createOrgResp.StatusCode, string(createOrgBody))
+	var createdCount int
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM organizations WHERE slug=?`, "must-not-provision-"+mysqlVerifyOrgID).Scan(&createdCount))
+	require.Zero(t, createdCount)
 }
