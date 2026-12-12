@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/webhookevents"
@@ -245,12 +246,31 @@ func (r Repository) Update(ctx context.Context, e *domain.WebhookEvent) error {
 		idempotencyKey = sql.NullString{String: e.IdempotencyKey, Valid: true}
 	}
 
-	_, err := r.db.ExecContext(ctx, queryUpdate,
+	expectedRevision := e.Revision
+	res, err := r.db.ExecContext(ctx, queryUpdate,
 		responseCode, responseBody, e.Status, e.RetryCount,
 		nullTime(e.NextRetryAt), idempotencyKey,
-		e.UpdatedAt, e.Revision, e.ID,
+		e.UpdatedAt, e.ID, expectedRevision,
 	)
-	return err
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		e.Revision = expectedRevision + 1
+		return nil
+	}
+	var currentRevision int64
+	if err := r.db.QueryRowContext(ctx, querySelectRevision, e.ID).Scan(&currentRevision); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return apperrors.NewNotFound("webhook event not found")
+		}
+		return err
+	}
+	return apperrors.NewRevisionMismatch("webhook_event", currentRevision)
 }
 
 func (r Repository) Delete(ctx context.Context, id string) error {

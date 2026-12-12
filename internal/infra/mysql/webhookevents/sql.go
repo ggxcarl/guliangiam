@@ -57,9 +57,10 @@ const (
 
 	// queryUpdate — 更新 webhook_event。
 	// 参数顺序：response_code, response_body, status, retry_count, next_retry_at,
-	//           idempotency_key, updated_at, revision, id
-	// 共 9 个
-	queryUpdate = `UPDATE ` + btWebhookEvents + ` SET response_code=?, response_body=?, status=?, retry_count=?, next_retry_at=?, idempotency_key=?, updated_at=?, revision=? WHERE id=?`
+	//           idempotency_key, updated_at, id, expected_revision。
+	// revision 由数据库原子递增，WHERE 校验调用方读取的旧版本。
+	queryUpdate         = `UPDATE ` + btWebhookEvents + ` SET response_code=?, response_body=?, status=?, retry_count=?, next_retry_at=?, idempotency_key=?, updated_at=?, revision=revision+1 WHERE id=? AND revision=?`
+	querySelectRevision = `SELECT revision FROM ` + btWebhookEvents + ` WHERE id = ?`
 
 	// queryDelete — 删除 webhook_event。
 	queryDelete = `DELETE FROM ` + btWebhookEvents + ` WHERE id=?`

@@ -191,6 +191,7 @@ type mockEventRepo struct {
 	getByIDErr        error
 	listExistingCalls int
 	createBatchCalls  int
+	updateHook        func()
 }
 
 func (r *mockEventRepo) GetByID(ctx context.Context, id string) (*eventdomain.WebhookEvent, error) {
@@ -244,8 +245,17 @@ func (r *mockEventRepo) Create(ctx context.Context, event *eventdomain.WebhookEv
 }
 
 func (r *mockEventRepo) Update(ctx context.Context, event *eventdomain.WebhookEvent) error {
+	if r.updateHook != nil {
+		hook := r.updateHook
+		r.updateHook = nil
+		hook()
+	}
 	for i, e := range r.events {
 		if e.ID == event.ID {
+			if e.Revision != event.Revision {
+				return apperrors.NewRevisionMismatch("webhook_event", e.Revision)
+			}
+			event.Revision++
 			r.events[i] = event
 			return nil
 		}

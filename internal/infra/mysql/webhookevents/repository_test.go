@@ -427,8 +427,8 @@ func TestRepository_Update(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(queryUpdate)).
 		WithArgs(
 			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
-			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
-			testEventID,
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+			testEventID, int64(2),
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 

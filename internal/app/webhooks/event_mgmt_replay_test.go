@@ -6,7 +6,10 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
+
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	recordsdomain "github.com/guliangiam/guliangiam/internal/domain/records"
@@ -75,6 +78,37 @@ func TestService_ReplayWebhookEvent_SingleReplayedAudit(t *testing.T) {
 	assert.Equal(t, "pending", eventRepo.events[0].Status)
 	assert.Equal(t, 0, eventRepo.events[0].RetryCount)
 	assert.Nil(t, eventRepo.events[0].NextRetryAt)
+}
+
+func TestService_ReplayWebhookEvent_StaleRevisionDoesNotEnqueue(t *testing.T) {
+	now := time.Now()
+	eventRepo := &mockEventRepo{events: []*eventdomain.WebhookEvent{
+		{ID: "evt-1", WebhookID: "wh-1", Status: "failed", Revision: 2, CreatedAt: now, UpdatedAt: now},
+	}}
+	eventRepo.updateHook = func() {
+		// Simulate a concurrent worker committing revision 3. Replace the
+		// stored pointer so the service's loaded aggregate keeps revision 2;
+		// mutating it in place would hide the conflict behind pointer aliasing.
+		concurrent := *eventRepo.events[0]
+		concurrent.Revision = 3
+		concurrent.Status = "delivered"
+		eventRepo.events[0] = &concurrent
+	}
+	outbox := &captureOutboxRepo{}
+	svc := Service{
+		Clock: fakeClock{fixedTime: now},
+		UUID:  fakeUUIDGenerator{fixedID: "replay-outbox-stale"},
+		UOW: &replayAuditUOW{testUnitOfWork: &testUnitOfWork{
+			webhookRepo: &mockWebhookRepo{webhooks: []*domain.Webhook{{ID: "wh-1", OrganizationID: "org-9"}}},
+			eventRepo:   eventRepo,
+			outboxRepo:  outbox,
+		}},
+	}
+
+	err := svc.ReplayWebhookEvent(platformScopeContext(), "evt-1", "")
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodePreconditionFailed, apperrors.FromError(err).Code)
+	assert.Empty(t, outbox.enqueued, "a failed ledger CAS must roll back before outbox enqueue")
 }
 
 // BE-B-22 regression: under platform scope (empty organizationID) the replay
