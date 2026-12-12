@@ -94,6 +94,74 @@ func (r *providerOutboxRepo) snapshot() func() {
 	return func() { r.items = items }
 }
 
+func TestUnifiedService_GetRejectsTamperedDetailAnchorBeforeNativeRead(t *testing.T) {
+	const (
+		providerID = "provider-1"
+		orgID      = "org-1"
+		foreignID  = "foreign-provider"
+	)
+	repo := &mockProviderRepo{
+		providers: []*domain.Provider{{
+			ID: providerID, OrganizationID: orgID, Family: domain.FamilyPayment,
+			Name: "alipay", DisplayName: "Alipay", Kind: "alipay", Enabled: true,
+		}},
+		configs: []*domain.ProviderConfig{{
+			ProviderID: providerID, ConfigType: registryConfigType,
+			Config: map[string]any{
+				"family": "payment", "kind": "alipay", "variant": "sandbox", "status": "active", "detailId": foreignID,
+			},
+		}},
+	}
+	native := &mockPaymentChannelConfigRepo{}
+	uow := paymentRotationUnitOfWork{testUnitOfWork: &testUnitOfWork{providerRepo: repo}, channelConfigs: native}
+	svc := &UnifiedService{UOW: uow}
+
+	_, err := svc.Get(context.Background(), providerID, "payment", orgID)
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeNotFound, apperrors.FromError(err).Code)
+}
+
+type tenantScopedPaymentDetailRepo struct {
+	*mockPaymentChannelConfigRepo
+	scopedReads int
+}
+
+func (r *tenantScopedPaymentDetailRepo) GetByID(context.Context, string) (*domainpayment.PayChannelConfig, error) {
+	return nil, apperrors.NewInternal("unscoped native read must not be used for tenant requests")
+}
+
+func (r *tenantScopedPaymentDetailRepo) GetByIDForOrganization(ctx context.Context, id, organizationID string) (*domainpayment.PayChannelConfig, error) {
+	r.scopedReads++
+	return &domainpayment.PayChannelConfig{ID: id, OrganizationID: organizationID}, nil
+}
+
+func TestUnifiedService_GetLoadsNativeDetailWithTrustedOrganization(t *testing.T) {
+	const (
+		providerID = "provider-1"
+		orgID      = "org-1"
+	)
+	repo := &mockProviderRepo{
+		providers: []*domain.Provider{{
+			ID: providerID, OrganizationID: orgID, Family: domain.FamilyPayment,
+			Name: "alipay", DisplayName: "Alipay", Kind: "alipay", Enabled: true,
+		}},
+		configs: []*domain.ProviderConfig{{
+			ProviderID: providerID, ConfigType: registryConfigType,
+			Config: map[string]any{
+				"family": "payment", "kind": "alipay", "variant": "sandbox", "status": "active", "detailId": providerID,
+			},
+		}},
+	}
+	native := &tenantScopedPaymentDetailRepo{mockPaymentChannelConfigRepo: &mockPaymentChannelConfigRepo{}}
+	uow := paymentRotationUnitOfWork{testUnitOfWork: &testUnitOfWork{providerRepo: repo}, channelConfigs: native}
+	svc := &UnifiedService{UOW: uow}
+
+	provider, err := svc.Get(context.Background(), providerID, "payment", orgID)
+	require.NoError(t, err)
+	require.NotNil(t, provider.Detail)
+	assert.Equal(t, 1, native.scopedReads)
+}
+
 type mockPaymentChannelConfigRepo struct {
 	created []*domainpayment.PayChannelConfig
 	updated []*domainpayment.PayChannelConfig
@@ -129,7 +197,7 @@ func (r *mockPaymentChannelConfigRepo) Update(ctx context.Context, config *domai
 
 type paymentRotationUnitOfWork struct {
 	*testUnitOfWork
-	channelConfigs *mockPaymentChannelConfigRepo
+	channelConfigs domainpayment.ChannelConfigsRepo
 }
 
 func (u paymentRotationUnitOfWork) PaymentChannelConfigs() domainpayment.ChannelConfigsRepo {

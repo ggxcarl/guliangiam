@@ -78,7 +78,14 @@ func (s *UnifiedService) loadProvider(ctx context.Context, repo domain.Repositor
 		if provider.metadata.DetailID == "" {
 			return nil, apperrors.NewInternal("provider detail anchor is missing")
 		}
-		if err := s.loadNativeDetail(ctx, nativeSource, provider); err != nil {
+		if provider.metadata.DetailID != id {
+			// Native detail rows share the provider ID by construction. A
+			// divergent anchor means the reserved registry metadata was
+			// tampered with (or data is corrupt); following it by raw ID can
+			// cross tenants on MySQL where no RLS masks the row.
+			return nil, apperrors.NewNotFound("provider not found")
+		}
+		if err := s.loadNativeDetail(ctx, nativeSource, provider, organizationID); err != nil {
 			return nil, err
 		}
 	}

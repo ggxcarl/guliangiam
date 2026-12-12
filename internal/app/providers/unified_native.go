@@ -253,7 +253,7 @@ func notificationProviders(source any) (domainnotification.Repository, error) {
 	return repos.NotificationProviders(), nil
 }
 
-func (s *UnifiedService) loadNativeDetail(ctx context.Context, source any, provider *Provider) error {
+func (s *UnifiedService) loadNativeDetail(ctx context.Context, source any, provider *Provider, organizationID string) error {
 	detailID := provider.metadata.DetailID
 	switch provider.Registration.Family {
 	case domain.FamilyAI:
@@ -271,9 +271,12 @@ func (s *UnifiedService) loadNativeDetail(ctx context.Context, source any, provi
 		if err != nil {
 			return err
 		}
-		detail, err := repo.GetByID(ctx, detailID)
+		detail, err := repo.GetByIDForOrganization(ctx, detailID, organizationID)
 		if err != nil {
 			return err
+		}
+		if organizationID != "" && detail.OrganizationID != organizationID {
+			return apperrors.NewNotFound("payment provider not found")
 		}
 		provider.Detail = detail
 	case domain.FamilyNotification:
@@ -281,9 +284,12 @@ func (s *UnifiedService) loadNativeDetail(ctx context.Context, source any, provi
 		if err != nil {
 			return err
 		}
-		detail, err := repo.GetByID(ctx, detailID)
+		detail, err := repo.GetByIDForOrganization(ctx, detailID, organizationID)
 		if err != nil {
 			return err
+		}
+		if organizationID != "" && detail.OrganizationID != organizationID {
+			return apperrors.NewNotFound("notification provider not found")
 		}
 		provider.Detail = detail
 	case domain.FamilyIdentity:
