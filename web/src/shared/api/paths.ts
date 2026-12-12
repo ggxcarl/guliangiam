@@ -211,6 +211,10 @@ export const PAY_CALLBACK_RECEIPTS = "/api/v1/pay-callback-receipts";
 export const ORGANIZATIONS = "/api/v1/organizations";
 export const ORGANIZATIONS_NAMES = "/api/v1/organizations/names";
 export const ORGANIZATION_BY_ID = (id: string) => `/api/v1/organizations/${encodeURIComponent(id)}`;
+export const ORGANIZATION_PARENT_MOVE_CONSTRAINTS = (id: string) =>
+  `/api/v1/organizations/${encodeURIComponent(id)}/parent-move-constraints`;
+export const ORGANIZATION_POLICY_INHERITANCE_PREVIEW = (id: string) =>
+  `/api/v1/organizations/${encodeURIComponent(id)}/policy-inheritance/preview`;
 export const ORGANIZATION_BY_SLUG = (slug: string) =>
   `/api/v1/organizations/by-slug/${encodeURIComponent(slug)}`;
 export const ORGANIZATION_SECURITY_POLICY = (id: string) =>

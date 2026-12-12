@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useRef } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { AsyncSearchSelect } from "@/shared/ui/AsyncSearchSelect";
-import { getOrganizationOptions } from "@/shared/api/iam/organization";
+import { getOrganizationOptions, getParentMoveConstraints } from "@/shared/api/iam/organization";
 import { useSessionStore } from "@/features/session/session-store";
 
 type OrganizationSelectProps = {
@@ -29,6 +30,12 @@ type OrganizationSelectProps = {
    * parentId 链计算；列表分页之外的组织不在候选内，天然不可选。
    */
   excludeDescendantsOf?: string;
+  /**
+   * editOrganizationId enables parent-move governance: same-root candidates
+   * only, and the selector is disabled while an ancestor policy lock forbids
+   * detachment or when constraints cannot be loaded.
+   */
+  editOrganizationId?: string;
 };
 
 export const OrganizationSelect = memo(function OrganizationSelect({
@@ -42,12 +49,42 @@ export const OrganizationSelect = memo(function OrganizationSelect({
   autoFillSessionOrg = true,
   excludeIds,
   excludeDescendantsOf,
+  editOrganizationId,
 }: OrganizationSelectProps) {
+  const constraintsQuery = useQuery({
+    queryKey: ["organizations", "parent-move-constraints", editOrganizationId ?? ""],
+    queryFn: () => getParentMoveConstraints(editOrganizationId!),
+    enabled: Boolean(editOrganizationId),
+    retry: false,
+    staleTime: 30_000,
+  });
+  const constraints = constraintsQuery.data;
+  const sameRootKey = (constraints?.treeOrganizations ?? []).map((org) => org.id).join(",");
+  const sameRootIds = new Set(sameRootKey ? sameRootKey.split(",") : []);
+  const governanceEnabled = Boolean(
+    editOrganizationId && constraints && !constraints.allowCrossRoot,
+  );
+  const isOptionDisabled = (value: string) => governanceEnabled && !sameRootIds.has(value);
+  const selectorDisabled = Boolean(
+    editOrganizationId &&
+    (constraintsQuery.isPending || constraintsQuery.isError || constraints?.parentChangeLocked),
+  );
+
   // excludeIds 以内容而非引用参与依赖，避免父组件每次渲染传新数组导致重复加载。
   const excludeKey = (excludeIds ?? []).join(",");
   const loader = useCallback(
     async (search: string) => {
-      const orgs = await getOrganizationOptions();
+      const options = await getOrganizationOptions();
+      let orgs = options;
+      if (governanceEnabled && constraints?.treeOrganizations?.length) {
+        const byID = new Map(options.map((org) => [org.id, org]));
+        for (const org of constraints.treeOrganizations) {
+          if (!byID.has(org.id)) {
+            byID.set(org.id, { ...org, name: org.slug, label: org.displayName, value: org.id });
+          }
+        }
+        orgs = Array.from(byID.values());
+      }
       const excluded = new Set(excludeKey ? excludeKey.split(",") : []);
       if (excludeDescendantsOf) {
         excluded.add(excludeDescendantsOf);
@@ -76,15 +113,29 @@ export const OrganizationSelect = memo(function OrganizationSelect({
             (o.displayName ?? "").toLowerCase().includes(search.toLowerCase())),
       );
       // label 统一为「displayName (slug)」形态；无 slug 时退化为单值。
-      return filtered.map((o) => ({
-        label:
-          o.displayName && o.displayName !== o.slug
-            ? `${o.displayName} (${o.slug})`
-            : o.slug || o.displayName,
-        value: o.id,
-      }));
+      return filtered.map((o) => {
+        const crossRoot = governanceEnabled && !sameRootIds.has(o.id);
+        return {
+          label:
+            o.displayName && o.displayName !== o.slug
+              ? `${o.displayName} (${o.slug})`
+              : o.slug || o.displayName,
+          value: o.id,
+          disabled: crossRoot,
+        };
+      });
     },
-    [excludeKey, excludeDescendantsOf],
+    // constraints object is stable for the lifetime of the successful query;
+    // sameRootKey covers content changes without a new Set each render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      excludeKey,
+      excludeDescendantsOf,
+      constraints,
+      governanceEnabled,
+      sameRootKey,
+      editOrganizationId,
+    ],
   );
 
   // ── 默认值自动注入 ────────────────────────────────────
@@ -110,7 +161,9 @@ export const OrganizationSelect = memo(function OrganizationSelect({
       placeholder={placeholder}
       ariaLabel={ariaLabel}
       style={style}
-      allowClear={allowClear}
+      allowClear={allowClear && !constraints?.parentChangeLocked}
+      disabled={selectorDisabled}
+      isOptionDisabled={editOrganizationId ? isOptionDisabled : undefined}
       loader={loader}
     />
   );

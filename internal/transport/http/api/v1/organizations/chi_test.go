@@ -356,6 +356,120 @@ func TestLegacyUnprefixedOrganizationPathsAre404(t *testing.T) {
 	}
 }
 
+type parentMovePolicyStub struct {
+	nodes    map[string]*orgdomain.MFAPolicyOrganization
+	topology []orgdomain.OrganizationTopologyNode
+}
+
+func (s parentMovePolicyStub) GetMFAPolicyOrganization(_ context.Context, id string) (*orgdomain.MFAPolicyOrganization, error) {
+	return s.nodes[id], nil
+}
+
+func (s parentMovePolicyStub) ListPolicyInheritance(context.Context, string) ([]orgdomain.PolicyInheritanceRule, error) {
+	return nil, nil
+}
+
+func (s parentMovePolicyStub) ListOrganizationTopology(context.Context, string) ([]orgdomain.OrganizationTopologyNode, error) {
+	return s.topology, nil
+}
+
+func newParentMoveConstraintsHandler() Handler {
+	const (
+		rootID  = "01a0ea76-0c00-7000-8000-000000000001"
+		childID = "01a0ea76-0c00-7000-8000-000000000002"
+	)
+	policy := parentMovePolicyStub{
+		nodes: map[string]*orgdomain.MFAPolicyOrganization{
+			rootID:  {ID: rootID},
+			childID: {ID: childID, ParentID: rootID},
+		},
+		topology: []orgdomain.OrganizationTopologyNode{
+			{ID: rootID, Slug: "root", DisplayName: "Root"},
+			{ID: childID, ParentID: rootID, Slug: "child", DisplayName: "Child"},
+		},
+	}
+	return Handler{Service: apppkg.Service{
+		UOW:               stubIdentityUoW{repository: stubOrganizationRepository{}},
+		PolicyInheritance: policy,
+	}}
+}
+
+func TestGetParentMoveConstraints_RejectsUntrustedIDs(t *testing.T) {
+	const (
+		childID = "01a0ea76-0c00-7000-8000-000000000002"
+		otherID = "01a0ea76-0c00-7000-8000-000000000003"
+	)
+	cases := []struct {
+		name   string
+		pathID string
+		scope  tenantctx.TenantScope
+	}{
+		{
+			name:   "missing tenant context",
+			pathID: childID,
+		},
+		{
+			name:   "ordinary tenant addressing another organization",
+			pathID: otherID,
+			scope: tenantctx.TenantScope{
+				OrganizationID: childID,
+				Mode:           tenantctx.TenantFilterStrict,
+			},
+		},
+		{
+			name:   "platform non-uuid id is not forwarded to the repository",
+			pathID: "not-a-uuid",
+			scope: tenantctx.TenantScope{
+				OrganizationID: childID,
+				Mode:           tenantctx.TenantFilterSuperAdmin,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			router := testRouter()
+			// Nil service panics if the handler is reached; Recoverer would turn
+			// that into 500, so 404 proves transport-level rejection.
+			RegisterChiRoutes(router, newHandlerWithNilService())
+			req := httptest.NewRequest(http.MethodGet,
+				"/api/v1/organizations/"+tc.pathID+"/parent-move-constraints", nil)
+			if tc.scope.Mode != "" {
+				req = req.WithContext(tenantctx.WithTenantScope(
+					req.Context(), tc.scope.OrganizationID, "", tc.scope.Mode))
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			resp := rec.Result()
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusNotFound, resp.StatusCode)
+		})
+	}
+}
+
+func TestGetParentMoveConstraints_ReturnsSameRootTopology(t *testing.T) {
+	const childID = "01a0ea76-0c00-7000-8000-000000000002"
+	router := testRouter()
+	RegisterChiRoutes(router, newParentMoveConstraintsHandler())
+
+	req := httptest.NewRequest(http.MethodGet,
+		"/api/v1/organizations/"+childID+"/parent-move-constraints", nil)
+	req = req.WithContext(tenantctx.WithTenantScope(
+		req.Context(), childID, "", tenantctx.TenantFilterStrict))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	resp := rec.Result()
+	defer resp.Body.Close()
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var body apppkg.ParentMoveConstraints
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	assert.Equal(t, childID, body.OrganizationID)
+	assert.Equal(t, "01a0ea76-0c00-7000-8000-000000000001", body.RootOrganizationID)
+	assert.False(t, body.AllowCrossRoot)
+	assert.False(t, body.ParentChangeLocked)
+	require.Len(t, body.TreeOrganizations, 2)
+}
+
 func TestRealRoutes_GetOrganizations_Names(t *testing.T) {
 	router := testRouter()
 	RegisterChiRoutes(router, newHandlerWithNilService())

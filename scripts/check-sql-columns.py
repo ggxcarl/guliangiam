@@ -574,7 +574,7 @@ def find_table_aliases(sql, tables):
     cte_names = {
         match.group(1).lower()
         for match in re.finditer(
-            r"(?:\bWITH|,)\s*([a-z_][a-z0-9_]*)\s+AS\s*\(",
+            r"(?:\bWITH(?:\s+RECURSIVE)?|,)\s*([a-z_][a-z0-9_]*)\s+AS\s*\(",
             sql,
             re.IGNORECASE,
         )

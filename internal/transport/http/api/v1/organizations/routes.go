@@ -25,6 +25,14 @@ func Routes() []route.Definition {
 		},
 		{
 			Method:      "GET",
+			Pattern:     "/api/v1/organizations/{id}/parent-move-constraints",
+			OperationID: "GetOrganizationParentMoveConstraints",
+			Summary:     "Get same-tree and ancestor-lock constraints for changing an organization parent",
+			Permission:  "organizations:read",
+			Surface:     route.SurfaceManagement,
+		},
+		{
+			Method:      "GET",
 			Pattern:     "/api/v1/organizations/{id}/policy-inheritance/preview",
 			OperationID: "PreviewOrganizationPolicyInheritance",
 			Summary:     "Preview the effective value and lock chain of one policy key",

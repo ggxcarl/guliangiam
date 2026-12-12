@@ -52,6 +52,15 @@ vi.mock("react-router-dom", async (importOriginal) => {
 });
 
 vi.mock("@/shared/api/iam/organization", () => ({
+  getParentMoveConstraints: async () => ({
+    organizationId: "org-1",
+    rootOrganizationId: "org-1",
+    parentChangeLocked: false,
+    allowCrossRoot: false,
+    lockedPolicyKeys: [],
+    treeOrganizations: [],
+  }),
+
   getOrganization: (...args: unknown[]) => mockGetOrganization(...args),
   getDeploymentRegions: (...args: unknown[]) => mockGetDeploymentRegions(...args),
   getOrganizationOptions: (...args: unknown[]) => mockGetOrganizationOptions(...args),

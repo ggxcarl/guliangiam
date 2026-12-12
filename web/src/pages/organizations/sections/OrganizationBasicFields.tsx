@@ -61,6 +61,7 @@ export function OrganizationBasicFields({
             <OrganizationSelect
               autoFillSessionOrg={false}
               allowClear
+              editOrganizationId={mode === "edit" ? currentOrganizationId : undefined}
               excludeDescendantsOf={mode === "edit" ? currentOrganizationId : undefined}
               placeholder={tr("organization.parentOrganization")}
             />

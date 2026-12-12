@@ -91,6 +91,20 @@ func RegisterChiRoutes(router chi.Router, handler Handler) {
 		route.WriteCreated(w, "/api/v1/organizations/"+response.ID, response)
 	})
 
+	router.Get("/api/v1/organizations/{id}/parent-move-constraints", func(w http.ResponseWriter, r *http.Request) {
+		organizationID, err := trustedOrganizationID(r)
+		if err != nil {
+			route.WriteError(w, r, err)
+			return
+		}
+		constraints, err := handler.GetParentMoveConstraints(r.Context(), organizationID)
+		if err != nil {
+			route.WriteError(w, r, err)
+			return
+		}
+		route.WriteJSON(w, http.StatusOK, constraints)
+	})
+
 	router.Get("/api/v1/organizations/{id}/policy-inheritance/preview", func(w http.ResponseWriter, r *http.Request) {
 		organizationID, err := trustedOrganizationID(r)
 		if err != nil {

@@ -13,6 +13,23 @@ check = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(check)
 
 
+class TableAliasTests(unittest.TestCase):
+    def test_recursive_cte_name_is_not_reported_as_missing_table(self) -> None:
+        sql = """
+WITH RECURSIVE tree AS (
+    SELECT o.id FROM guliangiam.organizations AS o
+    UNION ALL
+    SELECT child.id FROM guliangiam.organizations AS child
+    JOIN tree AS parent ON child.parent_id = parent.id
+)
+SELECT id FROM tree
+"""
+        aliases, found, unknown = check.find_table_aliases(sql, {"organizations"})
+        self.assertEqual(["organizations", "organizations"], found)
+        self.assertEqual([], unknown)
+        self.assertNotIn("parent", aliases, "CTE aliases stay unresolved and are skipped")
+
+
 class ListCountExpressionTests(unittest.TestCase):
     def test_concatenated_columns_keep_where_clause(self) -> None:
         constants = {"notificationColumns": "id, title, content"}

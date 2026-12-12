@@ -20,6 +20,7 @@ import { useTranslation } from "react-i18next";
 type SelectOption = {
   label: string;
   value: string;
+  disabled?: boolean;
 };
 
 type AsyncSearchSelectProps = {
@@ -35,6 +36,9 @@ type AsyncSearchSelectProps = {
   className?: string;
   loader: (search: string) => Promise<SelectOption[]>;
   staticOptions?: SelectOption[];
+  disabled?: boolean;
+  /** Final per-option gate applied after async reloads/value merging. */
+  isOptionDisabled?: (value: string) => boolean;
 };
 
 function normalizeValueOptions(value?: string | string[] | null): SelectOption[] {
@@ -61,6 +65,8 @@ export function AsyncSearchSelect({
   className,
   loader,
   staticOptions,
+  disabled,
+  isOptionDisabled,
 }: AsyncSearchSelectProps) {
   const { t } = useTranslation("common");
   const [request, setRequest] = useState({ search: "", retry: 0 });
@@ -101,8 +107,10 @@ export function AsyncSearchSelect({
     normalizeValueOptions(value).forEach((item) => merged.set(item.value, item));
     (staticOptions ?? []).forEach((item) => merged.set(item.value, item));
     options.forEach((item) => merged.set(item.value, item));
-    return Array.from(merged.values());
-  }, [options, staticOptions, value]);
+    return Array.from(merged.values()).map((item) =>
+      isOptionDisabled?.(item.value) ? { ...item, disabled: true } : item,
+    );
+  }, [options, staticOptions, value, isOptionDisabled]);
 
   const renderPopup = useCallback(
     (menu: React.ReactNode) => (
@@ -139,6 +147,7 @@ export function AsyncSearchSelect({
       style={style}
       className={className}
       value={value ?? undefined}
+      disabled={disabled}
       options={mergedOptions}
       onSearch={(search) =>
         setRequest((current) => (current.search === search ? current : { search, retry: 0 }))

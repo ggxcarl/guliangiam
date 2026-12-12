@@ -34,6 +34,15 @@ vi.mock("@/shared/hooks/usePermissions", () => ({
 }));
 
 vi.mock("@/shared/api/iam/organization", () => ({
+  getParentMoveConstraints: async () => ({
+    organizationId: "org-1",
+    rootOrganizationId: "org-1",
+    parentChangeLocked: false,
+    allowCrossRoot: false,
+    lockedPolicyKeys: [],
+    treeOrganizations: [],
+  }),
+
   getOrganizationsPaginated: (...args: unknown[]) => mockGetOrganizationsPaginated(...args),
   deleteOrganization: (...args: unknown[]) => mockDeleteOrganization(...args),
 }));

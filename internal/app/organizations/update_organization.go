@@ -78,10 +78,13 @@ func (s *Service) patchOrganizationTx(ctx context.Context, tx appuow.UnitOfWork,
 		organization.RegionCode = *command.RegionCode
 	}
 	if command.ParentID != nil {
-		if err := validateOrganizationParentChain(ctx, tx.Organizations(), organization.ID, *command.ParentID); err != nil {
-			return err
+		requestedParentID := canonicalOrganizationID(*command.ParentID)
+		if requestedParentID != canonicalOrganizationID(organization.ParentID) {
+			if err := s.validateParentMove(ctx, tx.Organizations(), organization, requestedParentID); err != nil {
+				return err
+			}
 		}
-		organization.ParentID = *command.ParentID
+		organization.ParentID = requestedParentID
 	}
 
 	if command.DisplayName != nil {
