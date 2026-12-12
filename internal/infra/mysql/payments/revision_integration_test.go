@@ -12,7 +12,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
 	domain "github.com/guliangiam/guliangiam/internal/domain/payments"
+	domainrecords "github.com/guliangiam/guliangiam/internal/domain/records"
 	mysqlpayments "github.com/guliangiam/guliangiam/internal/infra/mysql/payments"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
@@ -143,4 +145,73 @@ WHERE id=?`, paymentID)
 	require.Equal(t, "paid", message)
 	require.Equal(t, 4, attemptCount)
 	require.Equal(t, "claim-error", lastErrorMessage)
+}
+
+func TestReconApprovalAuditFailureRollsBackMySQL(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("MYSQL_DSN"))
+	if dsn == "" {
+		t.Skip("MYSQL_DSN is required for real MySQL recon rollback evidence")
+	}
+	if !strings.Contains(dsn, "_verify") {
+		t.Skip("refusing recon rollback test: database name must contain _verify")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	db, err := sql.Open("mysql", dsn)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	require.NoError(t, db.PingContext(ctx))
+
+	orgID, resolverID, approverID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	batchID, itemID := uuid.NewString(), uuid.NewString()
+	_, err = db.ExecContext(ctx, `INSERT INTO organizations (id, slug, display_name, status) VALUES (?, ?, 'Recon rollback', 'active')`, orgID, "recon-rb-"+orgID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO users (id, organization_id, username) VALUES (?, ?, 'resolver'), (?, ?, 'approver')`, resolverID, orgID, approverID, orgID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO pay_recon_batches
+(id, organization_id, channel, batch_date, status, diff_count, created_at, updated_at, revision)
+VALUES (?, ?, 'alipay', CURDATE(), 'completed', 1, NOW(6), NOW(6), 1)`, batchID, orgID)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO pay_recon_items
+(id, batch_id, diff_type, resolved, resolution_state, resolved_by, resolved_at, created_at)
+VALUES (?, ?, 'amount_mismatch', true, 'resolved', ?, NOW(6), NOW(6))`, itemID, batchID, resolverID)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM records WHERE organization_id=?", orgID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM outbox WHERE organization_id=?", orgID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM users WHERE organization_id=?", orgID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM organizations WHERE id=?", orgID)
+	})
+
+	repo := mysqlpayments.NewReconRepository(db)
+	_, err = repo.ApproveItemWithAudit(ctx, itemID, orgID, approverID,
+		func(originalOperator string) (*domainrecords.Record, *domainoutbox.OutboxEvent, error) {
+			// actor_id is a real FK. Using a missing UUID makes the records
+			// INSERT fail inside the approval transaction without triggers or
+			// schema changes, proving the approval UPDATE is rolled back.
+			now := time.Now().UTC()
+			return &domainrecords.Record{
+				ID: uuid.NewString(), OrganizationID: orgID, ActorID: uuid.NewString(),
+				Action: "payment.recon.item.approved", ResourceType: "pay_recon_item",
+				ResourceID: itemID, Surface: domainrecords.SurfaceManagement, CreatedAt: now,
+			}, &domainoutbox.OutboxEvent{
+				ID: uuid.NewString(), OrganizationID: &orgID, AggregateType: "pay_recon_item",
+				AggregateID: itemID, EventType: "payment.recon.item.approved",
+				Payload: []byte(`{}`), AvailableAt: now,
+			}, nil
+		})
+	require.Error(t, err)
+
+	var state string
+	var approvedBy sql.NullString
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT resolution_state, approved_by FROM pay_recon_items WHERE id=?`, itemID).
+		Scan(&state, &approvedBy))
+	require.Equal(t, "resolved", state)
+	require.False(t, approvedBy.Valid)
+	var records, outbox int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM records WHERE organization_id=?`, orgID).Scan(&records))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM outbox WHERE organization_id=?`, orgID).Scan(&outbox))
+	require.Zero(t, records)
+	require.Zero(t, outbox)
 }
