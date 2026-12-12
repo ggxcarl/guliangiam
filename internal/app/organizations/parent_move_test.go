@@ -7,8 +7,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/google/uuid"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/scopeauthorizer"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
 
@@ -100,4 +102,81 @@ func TestPatchOrganizationPlatformCanMoveAcrossRoots(t *testing.T) {
 	})
 	require.NoError(t, err, "platform/system operators retain cross-root operational authority")
 	assert.Equal(t, "other-child", repo.items["child"].ParentID)
+}
+
+func targetedParentMoveContext(targetID string, allowed ...string) context.Context {
+	targets := []uuid.UUID{uuid.MustParse(targetID)}
+	for _, id := range allowed {
+		targets = append(targets, uuid.MustParse(id))
+	}
+	ctx := scopeauthorizer.WithAdminScope(context.Background(), scopeauthorizer.AdminScope{
+		Class: scopeauthorizer.AdminScopeClassTargeted, TargetTenants: targets,
+	})
+	ctx = scopeauthorizer.WithAuthorizedTargetTenant(ctx, uuid.MustParse(targetID))
+	// Cross is the mode injected only after ScopeAuthorizer allows this exact
+	// target. It must not be mistaken for an all-tenant platform bypass.
+	return tenantctx.WithTenantScope(ctx, targetID, "", tenantctx.TenantFilterCross)
+}
+
+func TestTargetedAdminParentMoveCannotUseUncoveredSiblingOrTopology(t *testing.T) {
+	const (
+		rootID    = "00000000-0000-7000-8000-000000000001"
+		childID   = "00000000-0000-7000-8000-000000000002"
+		siblingID = "00000000-0000-7000-8000-000000000003"
+	)
+	svc, repo := newParentMoveService(t, false)
+	for id, parent := range map[string]string{rootID: "", childID: rootID, siblingID: rootID} {
+		repo.items[id] = &orgdomain.Organization{ID: id, ParentID: parent, Revision: 1}
+	}
+	ctx := targetedParentMoveContext(childID)
+
+	constraints, err := svc.GetParentMoveConstraints(ctx, childID)
+	require.NoError(t, err)
+	assert.True(t, constraints.ParentChangeRestricted)
+	assert.True(t, constraints.ParentChangeLocked)
+	assert.Empty(t, constraints.RootOrganizationID)
+	assert.Empty(t, constraints.TreeOrganizations)
+	assert.Empty(t, constraints.LockedPolicyKeys)
+
+	err = svc.PatchOrganization(ctx, PatchOrganizationCommand{
+		ID: childID, ParentID: parentMovePointer(siblingID),
+	})
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeUnprocessableEntity, apperrors.FromError(err).Code)
+	assert.Equal(t, "parent_not_found", apperrors.FromError(err).Meta["reason"])
+	assert.Equal(t, rootID, repo.items[childID].ParentID)
+}
+
+func TestTargetedAdminCanMoveToAnotherExplicitlyCoveredParent(t *testing.T) {
+	const (
+		rootID    = "00000000-0000-7000-8000-000000000001"
+		childID   = "00000000-0000-7000-8000-000000000002"
+		siblingID = "00000000-0000-7000-8000-000000000003"
+	)
+	svc, repo := newParentMoveService(t, false)
+	for id, parent := range map[string]string{rootID: "", childID: rootID, siblingID: rootID} {
+		repo.items[id] = &orgdomain.Organization{ID: id, ParentID: parent, Revision: 1}
+	}
+	ctx := targetedParentMoveContext(childID, siblingID)
+
+	err := svc.PatchOrganization(ctx, PatchOrganizationCommand{
+		ID: childID, ParentID: parentMovePointer(siblingID),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, siblingID, repo.items[childID].ParentID)
+}
+
+func TestTargetedAdminParentMoveRequiresExactAuthorizedTarget(t *testing.T) {
+	const (
+		childID = "00000000-0000-7000-8000-000000000002"
+		otherID = "00000000-0000-7000-8000-000000000009"
+	)
+	svc, _ := newParentMoveService(t, false)
+	ctx := scopeauthorizer.WithAdminScope(context.Background(), scopeauthorizer.AdminScope{
+		Class: scopeauthorizer.AdminScopeClassTargeted, TargetTenants: []uuid.UUID{uuid.MustParse(childID)},
+	})
+	ctx = scopeauthorizer.WithAuthorizedTargetTenant(ctx, uuid.MustParse(otherID))
+	_, err := svc.GetParentMoveConstraints(ctx, childID)
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeNotFound, apperrors.FromError(err).Code)
 }

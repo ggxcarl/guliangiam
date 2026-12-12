@@ -82,6 +82,23 @@ describe("OrganizationSelect parent-move governance", () => {
     expect(option).not.toHaveClass("ant-select-item-option-disabled");
   });
 
+  it("keeps the selector read-only for a targeted admin without parent scope", async () => {
+    mockConstraints.mockResolvedValue({
+      organizationId: "child",
+      rootOrganizationId: "",
+      parentChangeLocked: true,
+      parentChangeRestricted: true,
+      allowCrossRoot: false,
+      lockedPolicyKeys: [],
+      treeOrganizations: [],
+    });
+    render(<OrganizationSelect editOrganizationId="child" value="root" allowClear />, {
+      wrapper: createTestWrapper({ withApp: false }),
+    });
+
+    await waitFor(() => expect(screen.getByRole("combobox")).toBeDisabled());
+  });
+
   it("disables the whole selector while an ancestor lock prevents detachment", async () => {
     mockConstraints.mockResolvedValue({
       organizationId: "child",

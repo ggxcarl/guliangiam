@@ -161,7 +161,9 @@ export const OrganizationSelect = memo(function OrganizationSelect({
       placeholder={placeholder}
       ariaLabel={ariaLabel}
       style={style}
-      allowClear={allowClear && !constraints?.parentChangeLocked}
+      allowClear={
+        allowClear && !constraints?.parentChangeLocked && !constraints?.parentChangeRestricted
+      }
       disabled={selectorDisabled}
       isOptionDisabled={editOrganizationId ? isOptionDisabled : undefined}
       loader={loader}

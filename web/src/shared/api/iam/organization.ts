@@ -479,6 +479,7 @@ export type ParentMoveConstraints = {
   organizationId: string;
   rootOrganizationId: string;
   parentChangeLocked: boolean;
+  parentChangeRestricted: boolean;
   allowCrossRoot: boolean;
   lockedPolicyKeys: string[];
   treeOrganizations: ParentMoveOrganization[];
@@ -488,6 +489,7 @@ const parentMoveConstraintsSchema = z.object({
   organizationId: z.string(),
   rootOrganizationId: z.string(),
   parentChangeLocked: z.boolean(),
+  parentChangeRestricted: z.boolean().default(false),
   allowCrossRoot: z.boolean().default(false),
   lockedPolicyKeys: z.array(z.string()).default([]),
   treeOrganizations: z

@@ -8,18 +8,23 @@ import (
 	"github.com/google/uuid"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/scopeauthorizer"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
 
 // ParentMoveConstraints exposes topology facts needed by the organization form
 // before a user attempts a parent change. It contains no ancestor policy values.
 type ParentMoveConstraints struct {
-	OrganizationID     string                   `json:"organizationId"`
-	RootOrganizationID string                   `json:"rootOrganizationId"`
-	ParentChangeLocked bool                     `json:"parentChangeLocked"`
-	AllowCrossRoot     bool                     `json:"allowCrossRoot"`
-	LockedPolicyKeys   []string                 `json:"lockedPolicyKeys"`
-	TreeOrganizations  []ParentMoveOrganization `json:"treeOrganizations"`
+	OrganizationID     string `json:"organizationId"`
+	RootOrganizationID string `json:"rootOrganizationId"`
+	ParentChangeLocked bool   `json:"parentChangeLocked"`
+	// ParentChangeRestricted marks a targeted/none/unknown platform-admin
+	// request whose explicit tenant authorization does not include a parent
+	// candidate. The selector is read-only and no tree/root metadata is exposed.
+	ParentChangeRestricted bool                     `json:"parentChangeRestricted"`
+	AllowCrossRoot         bool                     `json:"allowCrossRoot"`
+	LockedPolicyKeys       []string                 `json:"lockedPolicyKeys"`
+	TreeOrganizations      []ParentMoveOrganization `json:"treeOrganizations"`
 }
 
 // ParentMoveOrganization is the minimum option metadata for the same-root
@@ -136,6 +141,21 @@ func (c *organizationPolicyChain) lockedByAncestor(organizationID string) []stri
 // GetParentMoveConstraints returns topology/lock metadata for an already
 // authorized target organization. Ancestor policy values are never returned.
 func (s *Service) GetParentMoveConstraints(ctx context.Context, organizationID string) (*ParentMoveConstraints, error) {
+	// Classify a restricted platform scope before any system-scoped chain or
+	// topology read. Such requests get no root/lock/sibling disclosure and no
+	// parent selector; candidate authorization is enforced again on PATCH.
+	if _, restricted, targetAuthorized := restrictedParentMoveScope(ctx, organizationID); restricted {
+		if !targetAuthorized {
+			return nil, apperrors.NewNotFound("organization not found")
+		}
+		return &ParentMoveConstraints{
+			OrganizationID:         organizationID,
+			ParentChangeLocked:     true,
+			ParentChangeRestricted: true,
+			LockedPolicyKeys:       []string{},
+			TreeOrganizations:      []ParentMoveOrganization{},
+		}, nil
+	}
 	chain, err := s.buildOrganizationPolicyChain(ctx, s.UOW.Organizations(), organizationID)
 	if err != nil {
 		return nil, err
@@ -173,8 +193,42 @@ func (s *Service) GetParentMoveConstraints(ctx context.Context, organizationID s
 }
 
 func isPlatformOrganizationScope(ctx context.Context) bool {
+	if scope, ok := scopeauthorizer.AdminScopeFromContext(ctx); ok {
+		// An explicit non-all admin classification must never be upgraded by
+		// a stale/over-broad tenant mode.
+		return scope.GrantsAllTenants()
+	}
 	mode := tenantctx.TenantScopeFromContext(ctx).Mode
 	return mode == tenantctx.TenantFilterSuperAdmin || mode == tenantctx.TenantFilterSystem
+}
+
+// restrictedParentMoveScope classifies targeted/none/unknown platform-admin
+// requests. Ordinary tenant sessions have no AdminScope annotation and keep
+// the same-root rules below. A restricted request must carry the explicit
+// authorized target injected by ScopeAuthorizerMiddleware; candidate parents
+// must independently be covered by the admin's effective scope.
+func restrictedParentMoveScope(ctx context.Context, targetOrganizationID string) (scopeauthorizer.AdminScope, bool, bool) {
+	scope, ok := scopeauthorizer.AdminScopeFromContext(ctx)
+	if !ok || scope.GrantsAllTenants() {
+		return scope, false, false
+	}
+	targetID, err := uuid.Parse(canonicalOrganizationID(targetOrganizationID))
+	if err != nil || !scope.Covers(targetID) {
+		return scope, true, false
+	}
+	// A targeted request must carry the exact explicit target authorized by
+	// ScopeAuthorizerMiddleware. Missing/mismatched target fails closed; the
+	// parent-move service never derives cross-tenant intent from a body/query.
+	authorizedTarget, hasAuthorizedTarget := scopeauthorizer.AuthorizedTargetTenantFromContext(ctx)
+	if !hasAuthorizedTarget || authorizedTarget != targetID {
+		return scope, true, false
+	}
+	return scope, true, true
+}
+
+func parentMoveCandidateCovered(scope scopeauthorizer.AdminScope, organizationID string) bool {
+	candidateID, err := uuid.Parse(canonicalOrganizationID(organizationID))
+	return err == nil && scope.Covers(candidateID)
 }
 
 // validateParentMove enforces same-root remounting for ordinary tenant
@@ -183,7 +237,14 @@ func isPlatformOrganizationScope(ctx context.Context) bool {
 // tenant scope; the narrow chain reader is only used after that authorization
 // check to compare roots and validate topology.
 func (s *Service) validateParentMove(ctx context.Context, tx orgdomain.Repository, organization *orgdomain.Organization, requestedParentID string) error {
-	if isPlatformOrganizationScope(ctx) {
+	adminScope, restricted, targetAuthorized := restrictedParentMoveScope(ctx, organization.ID)
+	if restricted {
+		// A targeted/none/unknown platform classification must have an
+		// explicit authorized target for this exact organization.
+		if !targetAuthorized {
+			return apperrors.NewNotFound("organization not found")
+		}
+	} else if isPlatformOrganizationScope(ctx) {
 		return validateOrganizationParentChain(ctx, tx, organization.ID, requestedParentID)
 	}
 
@@ -199,10 +260,19 @@ func (s *Service) validateParentMove(ctx context.Context, tx orgdomain.Repositor
 
 	requestedParentID = strings.TrimSpace(requestedParentID)
 	if requestedParentID == "" {
+		if restricted {
+			// Clearing the parent detaches the target from the authorized
+			// tree. It is never needed to retain an already authorized parent.
+			return parentMoveUnprocessable("parent_not_authorized", "parent organization is not covered by this administrator's scope")
+		}
 		if oldChain.rootID != organization.ID {
 			return parentMoveUnprocessable("cross_root_parent", "moving a child organization to a new root is not allowed")
 		}
 		return nil
+	}
+	if restricted && !parentMoveCandidateCovered(adminScope, requestedParentID) {
+		// Do not reveal whether the uncovered candidate exists in another root.
+		return parentMoveUnprocessable("parent_not_found", "parent organization is not available in the current organization tree")
 	}
 
 	// Resolve the candidate's exact parent chain through the narrow policy

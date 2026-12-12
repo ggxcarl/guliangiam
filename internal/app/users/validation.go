@@ -121,6 +121,9 @@ func validateUpdateUserProfileCommand(command UpdateUserProfileCommand) error {
 	if err := phonefmt.ValidatePhone(command.Phone, "profile.phone"); err != nil {
 		return err
 	}
+	if err := validateOptionalDate(command.Birthday, "profile.birthday"); err != nil {
+		return err
+	}
 	if err := validateOptionalDate(command.IDCardExpiry, "idCardExpiry"); err != nil {
 		return err
 	}
