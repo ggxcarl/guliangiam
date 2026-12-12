@@ -5,9 +5,11 @@ import (
 	"errors"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/mfachallenges"
+	"github.com/guliangiam/guliangiam/internal/infra/postgres/pgerror"
 	"github.com/guliangiam/guliangiam/internal/infra/postgres/shared"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type Repository struct {
@@ -22,10 +24,17 @@ func (r Repository) GetByID(ctx context.Context, id string) (*domain.Challenge, 
 	var row challengeRow
 	err := r.db.QueryRow(ctx, queryGetChallengeByID, id).Scan(&row.ID, &row.OrganizationID, &row.UserID, &row.ApplicationID, &row.State, &row.MethodType, &row.Metadata, &row.ExpiresAt, &row.VerifiedAt, &row.CreatedAt, &row.UpdatedAt, &row.Revision)
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, apperrors.NewNotFound("login challenge not found")
 		}
-		return nil, err
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == pgerror.CodeInvalidTextRepresentation {
+			// Malformed challenge IDs are caller input, not database outages.
+			// The auth use case deliberately turns this NotFound into the same
+			// opaque "invalid or expired challenge" response as a missing row.
+			return nil, apperrors.NewNotFound("login challenge not found")
+		}
+		return nil, pgerror.Map(err)
 	}
 
 	return toDomain(row), nil
