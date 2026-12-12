@@ -86,6 +86,34 @@ func refreshFixture(now time.Time, familyID string, revokedAt *time.Time) (*mock
 	return &mockTokenRepo{tokens: []*domain.Token{access}, refreshTokens: []*domain.RefreshToken{rt}}, rt
 }
 
+func TestRefreshAccessToken_RejectsInactiveUserBeforeRotation(t *testing.T) {
+	for _, mutate := range []func(*userdomain.User){
+		func(u *userdomain.User) { u.Status = "disabled" },
+		func(u *userdomain.User) { u.Status = "locked" },
+		func(u *userdomain.User) { u.IsForbidden = true },
+		func(u *userdomain.User) {
+			deletedAt := time.Now().Add(-time.Minute)
+			u.IsDeleted = true
+			u.DeletedAt = &deletedAt
+		},
+	} {
+		now := time.Now()
+		repo, refresh := refreshFixture(now, "family-root", nil)
+		svc := familyTestService(now, repo)
+		user := svc.UOW.(*testUnitOfWork).userRepo.users[0]
+		mutate(user)
+		beforeAccessRevokes := repo.tokens[0].RevokedAt
+
+		_, err := svc.RefreshAccessToken(context.Background(), RefreshAccessTokenCommand{
+			OrganizationID: "org-1", RefreshToken: "gl_prt_seed",
+		})
+		require.Error(t, err)
+		assert.Equal(t, apperrors.CodeInvalidArgument, apperrors.FromError(err).Code)
+		assert.Nil(t, beforeAccessRevokes)
+		assert.Nil(t, refresh.RevokedAt, "inactive-user rejection must not rotate/revoke as a reuse event")
+	}
+}
+
 // 轮换保持家族不变。
 func TestRefreshAccessToken_RotationPreservesFamily(t *testing.T) {
 	now := time.Now()

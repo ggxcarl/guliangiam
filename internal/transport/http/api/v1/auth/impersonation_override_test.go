@@ -18,6 +18,8 @@ import (
 	orgmock "github.com/guliangiam/guliangiam/internal/domain/organizations/mock"
 	sessiondomain "github.com/guliangiam/guliangiam/internal/domain/sessions"
 	sessionsmock "github.com/guliangiam/guliangiam/internal/domain/sessions/mock"
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
+	usersmock "github.com/guliangiam/guliangiam/internal/domain/users/mock"
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
 )
 
@@ -119,6 +121,11 @@ func cookieSessionService(t *testing.T, ctrl *gomock.Controller) *appauth.Servic
 	tx.EXPECT().Sessions().Return(&credentialAwareSessionRepo{Repository: sessionRepo, byHash: adminSession}).AnyTimes()
 	tx.EXPECT().Organizations().Return(orgRepo).AnyTimes()
 	orgRepo.EXPECT().GetByID(gomock.Any(), "org-1").Return(&orgdomain.Organization{ID: "org-1", Slug: "acme"}, nil).AnyTimes()
+	userRepo := usersmock.NewMockRepository(ctrl)
+	userRepo.EXPECT().GetByIDForOrganization(gomock.Any(), "admin-1", "org-1").Return(&userdomain.User{
+		ID: "admin-1", OrganizationID: "org-1", Username: "admin", Status: "active",
+	}, nil).AnyTimes()
+	tx.EXPECT().Users().Return(userRepo).AnyTimes()
 
 	return &appauth.Service{UOW: authUoW, Clock: clock.SystemClock{}}
 }

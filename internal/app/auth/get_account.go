@@ -35,6 +35,9 @@ func (s *Service) GetAccount(ctx context.Context, query AccountQuery) (*AccountC
 		if err != nil {
 			return err
 		}
+		if err := validateAccountUserActive(user); err != nil {
+			return err
+		}
 		acct := toAccountContext(organization, user, query.AccessToken)
 		result = &acct
 		return nil

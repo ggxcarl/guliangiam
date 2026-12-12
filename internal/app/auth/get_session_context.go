@@ -157,6 +157,9 @@ func (s *Service) resolveCachedSession(ctx context.Context, session *sessiondoma
 			return activityErr
 		}
 		mergeAuthoritativeActivity(session, activity)
+		if err := validateSessionUserLiveness(ctx, tx, session); err != nil {
+			return err
+		}
 
 		var resolveErr error
 		policy, resolveErr = sessionpolicy.ResolvePolicy(ctx, tx.Organizations(), session.OrganizationID)
@@ -241,6 +244,9 @@ func (s *Service) resolveSessionFromStore(ctx context.Context, tokenHash string,
 			return err
 		}
 
+		if err := validateSessionUserLiveness(txCtx, tx, session); err != nil {
+			return err
+		}
 		policy, err := sessionpolicy.ResolvePolicy(txCtx, tx.Organizations(), session.OrganizationID)
 		if err != nil {
 			return err
@@ -270,7 +276,11 @@ func (s *Service) resolveSessionFromStore(ctx context.Context, tokenHash string,
 // revoked → absolute/idle expiry → client binding. The touch decision is
 // returned rather than performed so callers can keep the read path read-only.
 func evaluateSession(session *sessiondomain.Session, policy sessionpolicy.Policy, now time.Time, clientIP, clientUserAgent string) (*SessionIdentity, *sessiondomain.Session, sessionpolicy.ClientBinding, bool, error) {
-	if session.RevokedAt != nil {
+	if session.RevokedAt != nil || sessiondomain.IsTerminal(string(session.SessionState)) {
+		// Administrative state transitions may mark a session expired/revoked
+		// without backfilling revoked_at. Terminal state is independently
+		// authoritative; checking only the timestamp leaves those cookies
+		// usable until absolute expiry.
 		return nil, nil, policy.Binding, false, apperrors.NewUnauthorized("session is revoked")
 	}
 	if !session.ExpiresAt.After(now) || sessionpolicy.IsIdleExpired(now, session.LastSeenAt, policy.IdleTimeout) {

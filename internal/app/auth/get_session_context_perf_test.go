@@ -10,6 +10,7 @@ import (
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	recordsdomain "github.com/guliangiam/guliangiam/internal/domain/records"
 	sessiondomain "github.com/guliangiam/guliangiam/internal/domain/sessions"
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -74,13 +75,22 @@ type perfUOW struct {
 	audituow.AuditUOW
 	sessions sessiondomain.Repository
 	orgs     orgdomain.Repository
+	users    userdomain.Repository
 	cached   *sessiondomain.Session
 	txCount  int
 }
 
 func (u *perfUOW) Sessions() sessiondomain.Repository  { return u.sessions }
 func (u *perfUOW) Organizations() orgdomain.Repository { return u.orgs }
-func (u *perfUOW) Records() recordsdomain.Repository   { return u.RecordsOrNoop(nil) }
+func (u *perfUOW) Users() userdomain.Repository {
+	if u.users != nil {
+		return u.users
+	}
+	return &loginTestUserRepository{users: map[string]*userdomain.User{
+		"user-perf-1": {ID: "user-perf-1", OrganizationID: "org-perf-1", Status: "active"},
+	}}
+}
+func (u *perfUOW) Records() recordsdomain.Repository { return u.RecordsOrNoop(nil) }
 func (u *perfUOW) CachedSession(_ context.Context, id string) (*sessiondomain.Session, bool) {
 	if u.cached != nil && (u.cached.ID == id || u.cached.TokenHash == id) {
 		return u.cached, true

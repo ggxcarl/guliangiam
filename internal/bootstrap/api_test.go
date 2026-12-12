@@ -2197,6 +2197,13 @@ func TestV1UsersRoutes(t *testing.T) {
 		t.Fatalf("user isForbidden = false, want true")
 	}
 
+	// Disabling user-1 revokes its sessions (and live liveness rejects it), so
+	// the remaining administrator assertions must use the independent
+	// session-7 operator, just like the delete/credential checks below.
+	performJSONRequest := func(_ *testing.T, _ http.Handler, method, target string, body any) *httptest.ResponseRecorder {
+		return performJSONRequestWithSession(t, router, method, target, body, "session-7")
+	}
+
 	invalidPatchRecorder := performJSONRequest(t, router, http.MethodPatch, "/api/v1/users/user-1", map[string]any{
 		"status":   "   ",
 		"revision": float64(2),
@@ -2358,10 +2365,11 @@ func TestV1UsersRoutes(t *testing.T) {
 		"password": "NewPassword!2026",
 	})
 	assertStatus(t, setPasswordRecorder, http.StatusOK)
-	// 自改密保护是故意的生产行为：操作者（user-1）对自己重置口令 → 422。
-	selfResetRecorder := performJSONRequestAsPlatformAdmin(t, router, http.MethodPost, "/api/v1/users/user-1/set-password?organizationId=org-1", map[string]any{
+	// 自改密保护是故意的生产行为：操作者（session-7/user-2）对自己重置口令
+	// 会被拒绝；这里把目标改为同一操作者 user-2，避免禁用 user-1 后语义错位。
+	selfResetRecorder := performJSONRequestAsPlatformAdminSession(t, router, http.MethodPost, "/api/v1/users/user-2/set-password?organizationId=org-1", map[string]any{
 		"password": "NewPassword!2026",
-	})
+	}, "session-7")
 	assertStatus(t, selfResetRecorder, http.StatusUnprocessableEntity)
 	var credentialsResponse map[string]any
 	if err := json.Unmarshal(credentialsRecorder.Body.Bytes(), &credentialsResponse); err != nil {
@@ -2853,6 +2861,18 @@ func newTestV1RouterWithSessions(t *testing.T) (chi.Router, *fakeOrganizationRep
 					PasswordAlgo: "argon2id",
 				},
 			},
+			// session-7 belongs to this independent operator and must remain
+			// valid when user-1 is disabled/deleted by the route tests.
+			"user-2": {
+				ID:             "user-2",
+				OrganizationID: "org-1",
+				Username:       "operator",
+				UserType:       "standard",
+				Status:         "active",
+				CreatedAt:      fixedNow(),
+				UpdatedAt:      fixedNow(),
+				Revision:       1,
+			},
 		},
 	}
 	sessionRepo := &fakeSessionRepository{
@@ -3224,13 +3244,17 @@ func performJSONRequestWithSession(t *testing.T, router http.Handler, method str
 // readability, so a pinned non-UUID target would be misread by the app as an
 // unresolved slug - an artifact of the fixture, not of the trusted-tenant rule.
 func performJSONRequestAsPlatformAdmin(t *testing.T, router http.Handler, method string, target string, body any) *httptest.ResponseRecorder {
+	return performJSONRequestAsPlatformAdminSession(t, router, method, target, body, "session-1")
+}
+
+func performJSONRequestAsPlatformAdminSession(t *testing.T, router http.Handler, method string, target string, body any, sessionID string) *httptest.ResponseRecorder {
 	t.Helper()
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		t.Fatalf("json.Marshal() error = %v", err)
 	}
 	request := httptest.NewRequest(method, target, bytes.NewReader(encoded))
-	request.AddCookie(&http.Cookie{Name: authtransport.SessionCookieName, Value: "session-1"})
+	request.AddCookie(&http.Cookie{Name: authtransport.SessionCookieName, Value: sessionID})
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer test-token")
 	request = request.WithContext(tenantctx.WithTenantScope(request.Context(), "", "", tenantctx.TenantFilterSuperAdmin))
