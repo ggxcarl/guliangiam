@@ -400,7 +400,7 @@ func TestTokenExchangeRequest_ToCommand(t *testing.T) {
 			ClientSecret:       "secret-001",
 			RequestedTokenType: "urn/ietf/params/oauth/token-type/access_token",
 		}
-		cmd := r.toCommand()
+		cmd := r.toCommand(httptest.NewRequest(http.MethodPost, "/api/v1/auth/tokens/token-exchange", nil))
 		assert.Equal(t, "urn/ietf/params/oauth/grant-type/token-exchange", cmd.GrantType)
 		assert.Equal(t, "subject-token-001", cmd.SubjectToken)
 		assert.Equal(t, "urn/ietf/params/oauth/token-type/access_token", cmd.SubjectTokenType)

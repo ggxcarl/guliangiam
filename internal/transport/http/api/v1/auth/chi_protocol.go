@@ -39,13 +39,13 @@ func registerProtocolRoutes(router chi.Router, handler Handler) {
 
 	// RFC 8693 Token Exchange
 	router.Post("/tokens/token-exchange", func(w http.ResponseWriter, r *http.Request) {
-		var request TokenExchangeRequest
-		if err := route.DecodeJSON(r, &request); err != nil {
+		request, err := decodeTokenExchangeRequest(r)
+		if err != nil {
 			route.WriteError(w, r, err)
 			return
 		}
 
-		response, err := handler.GetTokenExchangeToken(r.Context(), request.toCommand())
+		response, err := handler.GetTokenExchangeToken(r.Context(), request.toCommand(r))
 		if err != nil {
 			route.WriteError(w, r, err)
 			return
