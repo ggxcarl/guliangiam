@@ -1247,11 +1247,11 @@ items:
     status: open
     surface: API
     severity: high
-    impact: "角色禁用或删除后，user_role_bindings 中的角色可因 is_enabled=false 或 ON DELETE CASCADE 不再进入 ListRoleNames，但已有 Casbin 用户 grouping 不会因此自动重投影；RemoveRole 以 role.ID 清理 v0/v1，而用户 grouping 的实际形态是 (username, role.name, org_slug)，角色名与 ID 通常不同，旧权限可能继续生效。角色继承（role.RoleIDs）与策略更新失败也缺少持久化补偿。"
-    gap: "DeleteRole/UpdateRole 在数据库提交后调用 RemoveRole/SyncRole，失败会向已提交请求返回错误但没有 outbox；禁用角色时 SyncRole 直接返回且不清理已有用户 grouping。需要先固定角色名/ID、父子继承、内置角色与 enforcer 多模型语义，再实现按受影响用户集合的可靠重投影或正确的角色级 grouping 清理，并覆盖历史脏行。"
-    current_disposition: "保持 open，不在未核实授权模型和角色继承语义前直接删除/重写全部角色 grouping。下一批先补真实 Casbin 复现与应用回归，再以事务 outbox/受影响用户投影或角色级幂等清理修复；不得把用户绑定路径的 OPEN-API-110 事件误认为已覆盖角色生命周期。"
-    close_condition: "真实 PG/MySQL + Casbin 鉴权证明角色禁用、删除、改名/继承变更后旧权限按预期失效，新权限正确生效；策略存储失败、进程崩溃、重试与并发绑定不产生残留或错误继承；内置角色保护、跨租户隔离、缓存失效及历史存量清理均有回归证据。"
-    code_reference: internal/app/roles/delete_role.go + internal/app/roles/update_role.go + internal/infra/casbin/manager.go + internal/infra/casbin/adapter.go + internal/infra/postgres/users/sql.go + contracts/schema/30_authz.yaml
+    impact: "角色禁用或删除后，user_role_bindings 中的角色可因 is_enabled=false 或 ON DELETE CASCADE 不再进入 ListRoleNames，但已有 Casbin 用户 grouping 不会因此自动重投影；历史 RemoveRole 以 role.ID 清理 v0/v1，而用户 grouping 的实际形态是 (username, role.name, org_slug)，角色名与 ID 通常不同，旧权限可能继续生效。角色继承（role.RoleIDs）与策略更新失败也缺少持久化补偿。"
+    gap: "终态删除已增加同事务 role_lifecycle_projection outbox、组织角色锁与名称复用检查；worker 在名字未复用时清理用户→role.name 及遗留 roleID 父子 g 边，名字已复用时完全跳过以免误删新角色；创建同名角色时在组织锁内确认名字空闲，并在同一角色 DB 事务清除历史 name g 边。真实 PG/MySQL Casbin 规则、重新加载鉴权与创建时清理测试通过。仍未覆盖：禁用/重新启用、角色改名、RoleIDs 继承树更新、同名重建后的历史 roleID 残留、p 策略及同名用户直接授权的区分、独立周期对账；也尚无真实 HTTP 删角流程与组织锁并发等待证据。"
+    current_disposition: "保持 open。不得把已完成的删除 g 清理描述为角色生命周期全闭环，也不得按 role.name 批量删除 p 策略（可能误伤同名用户的直接授权）。下一批需先固定禁用/启用、改名、父子继承和内置角色语义，再实现受影响用户重投影或角色级策略迁移，并补真实 HTTP/并发/历史存量证据。"
+    close_condition: "真实 PG/MySQL + Casbin HTTP 鉴权证明角色禁用、删除、改名/继承变更后旧权限按预期失效，新权限正确生效；同名重建、策略存储失败、进程崩溃、重试与并发绑定不产生残留或错误继承；p 策略与同名用户直接授权可区分，内置角色保护、跨租户隔离、缓存失效及历史存量清理均有回归证据。"
+    code_reference: internal/app/roles/create_role.go + internal/app/roles/delete_role.go + internal/app/roles/update_role.go + internal/app/users/role_lifecycle_projection.go + internal/infra/casbin/manager.go + internal/infra/casbin/adapter.go + internal/infra/postgres/roles/repository.go + internal/infra/mysql/roles/repository.go + internal/infra/postgres/users/sql.go + contracts/schema/30_authz.yaml
     closed: false
 
 

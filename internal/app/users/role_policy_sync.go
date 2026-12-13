@@ -21,6 +21,7 @@ import (
 // user's current role set into the policy store.
 type RolePolicyManager interface {
 	SyncUserRoles(ctx context.Context, orgID, orgSlug, username string, roleNames []string) error
+	CleanupDeletedRole(ctx context.Context, orgID, roleID, roleName string, includeRoleName bool) error
 }
 
 const (
@@ -42,22 +43,21 @@ type roleProjectionPayload struct {
 // The worker reloads the latest bindings, so repeated/out-of-order events are
 // safe and never replay a stale role list embedded in the event.
 func (s *Service) enqueueRoleProjection(ctx context.Context, tx appuow.UnitOfWork, organizationID, userID string) error {
-	return EnqueueUserRoleProjection(ctx, tx, s.UUID, s.RolePolicies, organizationID, userID)
+	if s.RolePolicies == nil {
+		return nil
+	}
+	return EnqueueUserRoleProjection(ctx, tx, s.UUID, organizationID, userID)
 }
 
 // EnqueueUserRoleProjection lets other application use cases that write
 // user-role bindings directly participate in the same durable projection
-// protocol. A nil policy manager preserves test/unwired behaviour.
+// protocol. Callers decide whether a policy store is configured.
 func EnqueueUserRoleProjection(
 	ctx context.Context,
 	tx appuow.UnitOfWork,
 	uuidGenerator platformuuid.Generator,
-	rolePolicies RolePolicyManager,
 	organizationID, userID string,
 ) error {
-	if rolePolicies == nil {
-		return nil
-	}
 	if uuidGenerator == nil {
 		return apperrors.NewInternal("uuid generator unavailable for role projection")
 	}
@@ -151,17 +151,23 @@ func NewRoleProjectionOutboxHandler(uow appuow.UnitOfWork, rolePolicies RolePoli
 }
 
 func (h *RoleProjectionOutboxHandler) Handle(ctx context.Context, item *platformoutbox.OutboxItem) error {
-	if h == nil || h.rolePolicies == nil || h.uow == nil {
+	if h == nil || h.rolePolicies == nil {
 		return platformoutbox.Permanent(apperrors.NewInternal("role projection handler is not configured"))
 	}
 	if item == nil {
 		return platformoutbox.Permanent(apperrors.NewInvalidArgument("role projection event is nil"))
 	}
+	ctx = tenantctx.System(ctx)
+	if item.AggregateType == RoleLifecycleAggregateType {
+		return h.handleRoleLifecycle(ctx, item)
+	}
+	if h.uow == nil {
+		return platformoutbox.Permanent(apperrors.NewInternal("role projection handler is not configured"))
+	}
 	var payload roleProjectionPayload
 	if err := json.Unmarshal(item.Payload, &payload); err != nil || payload.UserID == "" {
 		return platformoutbox.Permanent(apperrors.NewInvalidArgument("invalid role projection payload"))
 	}
-	ctx = tenantctx.System(ctx)
 	if payload.Deleted {
 		// The user row may already be invisible after soft deletion, so the
 		// deletion transaction carries the stable grouping subject and org slug.
@@ -194,6 +200,13 @@ func (s *Service) resyncUserRoles(ctx context.Context, userID string) error {
 		// to the same set instead of replaying its payload snapshot.
 		if err := tx.Users().LockByID(ctx, userID); err != nil {
 			return err
+		}
+		if locker, ok := tx.Users().(interface {
+			LockRoleBindingsByUser(context.Context, string) error
+		}); ok {
+			if err := locker.LockRoleBindingsByUser(ctx, userID); err != nil {
+				return err
+			}
 		}
 		user, err := tx.Users().GetByID(ctx, userID)
 		if err != nil {

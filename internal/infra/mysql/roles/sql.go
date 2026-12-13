@@ -73,6 +73,27 @@ WHERE id = ? AND revision = ? AND organization_id = ?`
 	// 参数：role id(1)、organization_id(2)
 	querySelectRevision = `SELECT revision FROM ` + btRoles + ` WHERE id = ? AND organization_id = ?`
 
+	queryLockOrganizationForRoleMutations = `
+SELECT id FROM ` + "`organizations`" + `
+WHERE id = ?
+FOR UPDATE`
+
+	queryDeleteStaleRoleNameGroupings = `
+DELETE cr FROM ` + "`casbin_rules`" + ` cr
+JOIN ` + "`enforcers`" + ` e ON e.id = cr.enforcer_id
+WHERE e.organization_id = ? AND cr.ptype = 'g' AND cr.v1 = ?`
+
+	queryRoleExistsByName = `
+SELECT EXISTS(
+    SELECT 1 FROM ` + btRoles + `
+    WHERE organization_id = ? AND name = ?
+)`
+
+	queryLockRoleByIDForOrganization = `
+SELECT id FROM ` + btRoles + `
+WHERE id = ? AND organization_id = ?
+FOR UPDATE`
+
 	// queryDeleteRole 删除 role；跨租户按不存在处理。
 	// 参数：role id(1)、organization_id(2)
 	queryDeleteRole = `DELETE FROM ` + btRoles + ` WHERE id = ? AND organization_id = ?`

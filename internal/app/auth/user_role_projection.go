@@ -20,7 +20,10 @@ func enqueueSignupRoleProjection(
 	svc *Service,
 	organizationID, userID string,
 ) error {
+	if svc.UserRolePolicies == nil {
+		return nil
+	}
 	return appusers.EnqueueUserRoleProjection(
-		ctx, tx, svc.UUIDGenerator, svc.UserRolePolicies, organizationID, userID,
+		ctx, tx, svc.UUIDGenerator, organizationID, userID,
 	)
 }

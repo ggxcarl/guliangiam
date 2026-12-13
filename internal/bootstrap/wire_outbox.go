@@ -101,11 +101,13 @@ func wireOutboxDeps(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, dr
 	//     (a) llm_metering_events — AI Gateway 审计表
 	//     (b) metering_events — Commerce billing 计费表 (仅 llm_usage + ai.usage.recorded)
 	ssfSignerHolder := ssfoutbound.NewSignerHolder()
+	roleProjectionHandler := appusers.NewRoleProjectionOutboxHandler(unitOfWork, casbinManager)
 	outboxRegistry := platformoutbox.MapRegistry{
-		appauth.PushMfaOutboxAggregateType:    appauth.NewPushMfaOutboxHandler(unitOfWork, pushNotifierSource{load: pushNotifier}, platformclock.SystemClock{}, slog.Default()),
-		appproviders.ConsistencyAggregateType: appproviders.NewConsistencyOutboxHandler(slog.Default()),
-		appusers.RoleProjectionAggregateType:  appusers.NewRoleProjectionOutboxHandler(unitOfWork, casbinManager),
-		"webhook":                             appwebhooks.NewDeliveryOutboxHandler(unitOfWork, webhookDeliverySender, slog.Default()),
+		appauth.PushMfaOutboxAggregateType:     appauth.NewPushMfaOutboxHandler(unitOfWork, pushNotifierSource{load: pushNotifier}, platformclock.SystemClock{}, slog.Default()),
+		appproviders.ConsistencyAggregateType:  appproviders.NewConsistencyOutboxHandler(slog.Default()),
+		appusers.RoleProjectionAggregateType:   roleProjectionHandler,
+		appusers.RoleLifecycleAggregateType:    roleProjectionHandler,
+		"webhook":                              appwebhooks.NewDeliveryOutboxHandler(unitOfWork, webhookDeliverySender, slog.Default()),
 	}
 	// 提供方登出（S-12）：登出请求只做本地吊销 + 入队；外部 POST 由本 Handler 在
 	// Worker 内执行，重试/退避/死信沿用既有 Outbox 配置。无 KEK 时不会有携带

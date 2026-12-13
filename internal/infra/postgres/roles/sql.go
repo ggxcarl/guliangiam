@@ -47,6 +47,30 @@ SELECT revision
 FROM guliangiam.roles
 WHERE id = $1::uuid AND organization_id = $2::uuid`
 
+	queryLockOrganizationForRoleMutations = `
+SELECT id::text FROM guliangiam.organizations
+WHERE id = $1::uuid
+FOR UPDATE`
+
+	queryDeleteStaleRoleNameGroupings = `
+DELETE FROM guliangiam.casbin_rules cr
+USING guliangiam.enforcers e
+WHERE cr.enforcer_id = e.id
+  AND e.organization_id = $1::uuid
+  AND cr.ptype = 'g'
+  AND cr.v1 = $2`
+
+	queryRoleExistsByName = `
+SELECT EXISTS(
+    SELECT 1 FROM guliangiam.roles
+    WHERE organization_id = $1::uuid AND name = $2
+)`
+
+	queryLockRoleByIDForOrganization = `
+SELECT id::text FROM guliangiam.roles
+WHERE id = $1::uuid AND organization_id = $2::uuid
+FOR UPDATE`
+
 	queryDeleteRole = `
 DELETE FROM guliangiam.roles
 WHERE id = $1::uuid AND organization_id = guliangiam.resolve_org_id($2)`

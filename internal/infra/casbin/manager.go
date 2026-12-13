@@ -477,6 +477,37 @@ func (mgr *Manager) SyncUserRoles(ctx context.Context, orgID, orgSlug, username 
 	return nil
 }
 
+// CleanupDeletedRole is the durable outbox handler entry point for a terminal
+// role deletion. The role name is carried in the event because the roles row
+// has already been deleted when the worker runs.
+func (mgr *Manager) CleanupDeletedRole(ctx context.Context, orgID, roleID, roleName string, includeRoleName bool) error {
+	if mgr == nil {
+		return nil
+	}
+	enforcerID, err := mgr.ResolveEnforcerUUID(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	cleaner, ok := mgr.adapter.Scoped(enforcerID).(interface {
+		RemoveDeletedRoleGroupings(context.Context, string, string, string) error
+	})
+	if !ok {
+		return apperrors.NewUnavailable("casbin policy store does not support deleted-role cleanup")
+	}
+	if !includeRoleName {
+		roleName = ""
+	}
+	if err := cleaner.RemoveDeletedRoleGroupings(ctx, enforcerID, roleID, roleName); err != nil {
+		return err
+	}
+	mgr.Invalidate(enforcerID)
+	mgr.InvalidateOrg(orgID)
+	if mgr.cache != nil {
+		mgr.cache.Invalidate()
+	}
+	return nil
+}
+
 func (mgr *Manager) RemoveRole(ctx context.Context, orgID, roleID string) error {
 	if mgr == nil {
 		return nil

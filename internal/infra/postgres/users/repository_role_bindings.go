@@ -26,6 +26,24 @@ func (r Repository) DeleteRoleBindingsByUser(ctx context.Context, userID string)
 	return err
 }
 
+// LockRoleBindingsByUser takes shared locks on every role currently bound to
+// the user. Role deletion takes the corresponding exclusive role lock, so a
+// projection cannot read an old name and write it after terminal cleanup.
+func (r Repository) LockRoleBindingsByUser(ctx context.Context, userID string) error {
+	rows, err := r.db.Query(ctx, queryLockRoleBindingsForUser, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var roleID string
+		if err := rows.Scan(&roleID); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
 func (r Repository) ListRoleBindingsByUser(ctx context.Context, userID string) ([]domain.UserRoleBinding, error) {
 	rows, err := r.db.Query(ctx, queryListRoleBindingsByUser, userID)
 	if err != nil {

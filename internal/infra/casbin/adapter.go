@@ -318,6 +318,42 @@ func (a Adapter) ReplaceUserGroupings(ctx context.Context, username, orgSlug str
 	return nil
 }
 
+// RemoveDeletedRoleGroupings removes only g rows. User bindings use role name
+// in v1; legacy role inheritance may use role ID in either v0 or v1.
+func (a Adapter) RemoveDeletedRoleGroupings(ctx context.Context, enforcerID, roleID, roleName string) error {
+	if a.pool == nil || enforcerID == "" || roleID == "" {
+		return nil
+	}
+	tx, err := a.pool.Begin(ctx)
+	if err != nil {
+		return apperrors.WrapInternal(err, "begin deleted-role grouping cleanup")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	statements := make([]struct {
+		sql string
+		arg string
+	}, 0, 2)
+	if roleName != "" {
+		statements = append(statements, struct {
+			sql string
+			arg string
+		}{`DELETE FROM "guliangiam".casbin_rules WHERE enforcer_id = $1 AND ptype = 'g' AND v1 = $2`, roleName})
+	}
+	statements = append(statements, struct {
+		sql string
+		arg string
+	}{`DELETE FROM "guliangiam".casbin_rules WHERE enforcer_id = $1 AND ptype = 'g' AND (v0 = $2 OR v1 = $2)`, roleID})
+	for _, statement := range statements {
+		if _, err := tx.Exec(ctx, statement.sql, enforcerID, statement.arg); err != nil {
+			return apperrors.WrapInternal(err, "delete deleted-role groupings")
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return apperrors.WrapInternal(err, "commit deleted-role grouping cleanup")
+	}
+	return nil
+}
+
 func field(rule []string, idx int) string {
 	if idx < len(rule) {
 		return rule[idx]

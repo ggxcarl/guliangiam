@@ -21,13 +21,28 @@ type recordedRoleSync struct {
 	roles    []string
 }
 
+type recordedRoleCleanup struct {
+	orgID    string
+	roleID   string
+	roleName string
+}
+
 type recordingRolePolicyManager struct {
-	calls []recordedRoleSync
-	err   error
+	calls        []recordedRoleSync
+	cleanupCalls []recordedRoleCleanup
+	err          error
 }
 
 func (m *recordingRolePolicyManager) SyncUserRoles(_ context.Context, orgID, orgSlug, username string, roleNames []string) error {
 	m.calls = append(m.calls, recordedRoleSync{orgID: orgID, orgSlug: orgSlug, username: username, roles: append([]string(nil), roleNames...)})
+	return m.err
+}
+
+func (m *recordingRolePolicyManager) CleanupDeletedRole(_ context.Context, orgID, roleID, roleName string, includeRoleName bool) error {
+	if !includeRoleName {
+		roleName = ""
+	}
+	m.cleanupCalls = append(m.cleanupCalls, recordedRoleCleanup{orgID: orgID, roleID: roleID, roleName: roleName})
 	return m.err
 }
 
@@ -242,6 +257,88 @@ func TestRoleProjectionOutboxHandler_DeletedUsesCommittedSubject(t *testing.T) {
 	call := manager.calls[0]
 	if call.orgID != orgID || call.orgSlug != "built-in" || call.username != "approver" || call.roles != nil {
 		t.Fatalf("unexpected deletion projection: %+v", call)
+	}
+}
+
+func TestRoleProjectionOutboxHandler_DeletedRoleLifecycle(t *testing.T) {
+	manager := &recordingRolePolicyManager{}
+	svc := roleSyncFixture(t, manager)
+	handler := NewRoleProjectionOutboxHandler(svc.UOW.(appuow.UnitOfWork), manager)
+	orgID := "org-1"
+	item := &platformoutbox.OutboxItem{
+		AggregateType:  RoleLifecycleAggregateType,
+		OrganizationID: &orgID,
+		Payload:        []byte(`{"roleId":"role-1","roleName":"editor","action":"deleted"}`),
+	}
+
+	if err := handler.Handle(context.Background(), item); err != nil {
+		t.Fatalf("Handle() error = %v", err)
+	}
+	want := recordedRoleCleanup{orgID: orgID, roleID: "role-1", roleName: "editor"}
+	if len(manager.cleanupCalls) != 1 || manager.cleanupCalls[0] != want {
+		t.Fatalf("cleanup calls = %+v, want %+v", manager.cleanupCalls, want)
+	}
+}
+
+func TestRoleLifecycleOutboxHandler_SkipsNameCleanupWhenReused(t *testing.T) {
+	manager := &recordingRolePolicyManager{}
+	svc := roleSyncFixture(t, manager)
+	svc.UOW.(*svcTestUnitOfWork).roles = svcAnyRoleRepo{nameExists: true}
+	handler := NewRoleProjectionOutboxHandler(svc.UOW.(appuow.UnitOfWork), manager)
+	orgID := "org-1"
+	item := &platformoutbox.OutboxItem{
+		AggregateType:  RoleLifecycleAggregateType,
+		OrganizationID: &orgID,
+		Payload:        []byte(`{"roleId":"role-1","roleName":"editor","action":"deleted"}`),
+	}
+	if err := handler.Handle(context.Background(), item); err != nil {
+		t.Fatalf("Handle() error = %v", err)
+	}
+	if len(manager.cleanupCalls) != 0 {
+		t.Fatalf("cleanup calls = %+v, want 0 for reused name", manager.cleanupCalls)
+	}
+}
+
+func TestRoleLifecycleOutboxHandler_CleanupFailureIsRetryable(t *testing.T) {
+	manager := &recordingRolePolicyManager{err: apperrors.NewUnavailable("policy store unavailable")}
+	svc := roleSyncFixture(t, manager)
+	handler := NewRoleProjectionOutboxHandler(svc.UOW.(appuow.UnitOfWork), manager)
+	orgID := "org-1"
+	item := &platformoutbox.OutboxItem{
+		AggregateType:  RoleLifecycleAggregateType,
+		OrganizationID: &orgID,
+		Payload:        []byte(`{"roleId":"role-1","roleName":"editor","action":"deleted"}`),
+	}
+	err := handler.Handle(context.Background(), item)
+	if err == nil || platformoutbox.IsPermanent(err) {
+		t.Fatalf("error = %v, want retryable failure", err)
+	}
+	manager.err = nil
+	if err := handler.Handle(context.Background(), item); err != nil {
+		t.Fatalf("retry Handle() error = %v", err)
+	}
+	if len(manager.cleanupCalls) != 2 {
+		t.Fatalf("cleanup calls = %d, want failure + retry", len(manager.cleanupCalls))
+	}
+}
+
+func TestRoleProjectionOutboxHandler_InvalidRoleLifecycleIsPermanent(t *testing.T) {
+	manager := &recordingRolePolicyManager{}
+	svc := roleSyncFixture(t, manager)
+	handler := NewRoleProjectionOutboxHandler(svc.UOW.(appuow.UnitOfWork), manager)
+	orgID := "org-1"
+	item := &platformoutbox.OutboxItem{
+		AggregateType:  RoleLifecycleAggregateType,
+		OrganizationID: &orgID,
+		Payload:        []byte(`{"roleId":"role-1","roleName":"editor","action":"disabled"}`),
+	}
+
+	err := handler.Handle(context.Background(), item)
+	if !platformoutbox.IsPermanent(err) {
+		t.Fatalf("error = %v, want permanent", err)
+	}
+	if len(manager.cleanupCalls) != 0 {
+		t.Fatalf("cleanup calls = %d, want 0", len(manager.cleanupCalls))
 	}
 }
 

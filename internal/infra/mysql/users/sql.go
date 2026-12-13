@@ -289,6 +289,13 @@ FROM ` + "`user_role_bindings`" + ` ur
 JOIN ` + "`roles`" + ` r ON ur.role_id = r.id
 WHERE ur.user_id = ? AND r.is_enabled = 1
 ORDER BY r.name`
+	queryLockRoleBindingsForUser = `
+SELECT r.id
+FROM ` + "`user_role_bindings`" + ` ur
+JOIN ` + "`roles`" + ` r ON r.id = ur.role_id
+WHERE ur.user_id = ?
+ORDER BY r.id
+FOR SHARE OF r`
 	queryListGroupMembershipsByUserIDs = `SELECT user_id, group_id FROM ` + "`user_group_memberships`" + ` WHERE user_id IN (PLACEHOLDER_IDS)`
 
 	queryGetPasswordHistory = `

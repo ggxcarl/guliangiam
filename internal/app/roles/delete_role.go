@@ -2,8 +2,10 @@ package roles
 
 import (
 	"context"
+	"log/slog"
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	appusers "github.com/guliangiam/guliangiam/internal/app/users"
 	domain "github.com/guliangiam/guliangiam/internal/domain/roles"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
@@ -22,8 +24,29 @@ func (s *Service) DeleteRole(ctx context.Context, organizationID, id string) err
 			return err
 		}
 
+		if locker, ok := tx.Roles().(interface {
+			LockOrganizationForRoleMutations(context.Context, string) error
+		}); ok {
+			if err := locker.LockOrganizationForRoleMutations(ctx, role.OrganizationID); err != nil {
+				return err
+			}
+		}
+		if locker, ok := tx.Roles().(interface {
+			LockByIDForOrganization(context.Context, string, string) error
+		}); ok {
+			if err := locker.LockByIDForOrganization(ctx, role.ID, organizationID); err != nil {
+				return err
+			}
+		}
 		if err := tx.Roles().Delete(ctx, id, organizationID); err != nil {
 			return err
+		}
+		if s.CasbinManager != nil {
+			if err := appusers.EnqueueRoleLifecycleProjection(ctx, tx, s.UUID, role.OrganizationID, appusers.RoleLifecyclePayload{
+				RoleID: role.ID, RoleName: role.Name, Action: appusers.RoleLifecycleDeleted,
+			}); err != nil {
+				return err
+			}
 		}
 
 		if err := s.embedAuditEvent(
@@ -44,7 +67,14 @@ func (s *Service) DeleteRole(ctx context.Context, organizationID, id string) err
 	}
 
 	if deletedRole != nil && s.CasbinManager != nil {
-		if syncErr := s.CasbinManager.RemoveRole(ctx, deletedRole.OrganizationID, deletedRole.ID); syncErr != nil {
+		if cleaner, ok := s.CasbinManager.(interface {
+			CleanupDeletedRole(context.Context, string, string, string, bool) error
+		}); ok {
+			if syncErr := cleaner.CleanupDeletedRole(ctx, deletedRole.OrganizationID, deletedRole.ID, deletedRole.Name, false); syncErr != nil {
+				slog.WarnContext(ctx, "post-commit deleted role cleanup failed; outbox will retry",
+					"role_id", deletedRole.ID, "organization_id", deletedRole.OrganizationID, "error", syncErr)
+			}
+		} else if syncErr := s.CasbinManager.RemoveRole(ctx, deletedRole.OrganizationID, deletedRole.ID); syncErr != nil {
 			return apperrors.WrapInternal(syncErr, "delete role: casbin cleanup failed")
 		}
 	}

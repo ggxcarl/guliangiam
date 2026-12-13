@@ -132,6 +132,23 @@ func (r Repository) ListRoleNames(ctx context.Context, userID string) ([]string,
 	return names, nil
 }
 
+// LockRoleBindingsByUser shared-locks role rows participating in the user's
+// bindings; terminal role deletion waits for an in-flight projection.
+func (r Repository) LockRoleBindingsByUser(ctx context.Context, userID string) error {
+	rows, err := r.db.QueryContext(ctx, queryLockRoleBindingsForUser, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var roleID string
+		if err := rows.Scan(&roleID); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
 func (r Repository) ListRoleBindingsByUserIDs(ctx context.Context, userIDs []string) (map[string][]domain.UserRoleBinding, error) {
 	if len(userIDs) == 0 {
 		return map[string][]domain.UserRoleBinding{}, nil

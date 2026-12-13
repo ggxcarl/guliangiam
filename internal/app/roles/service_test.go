@@ -107,7 +107,30 @@ func boolPtr(b bool) *bool { return &b }
 // ---------------------------------------------------------------------------
 
 type mockRoleRepo struct {
-	roles []*roledomain.Role
+	roles        []*roledomain.Role
+	staleDeletes int
+}
+
+func (r *mockRoleRepo) DeleteStaleRoleNameGroupings(context.Context, string, string) error {
+	r.staleDeletes++
+	return nil
+}
+
+func (r *mockRoleRepo) LockOrganizationForRoleMutations(context.Context, string) error {
+	return nil
+}
+
+func (r *mockRoleRepo) ExistsByNameForOrganization(_ context.Context, _ string, name string) (bool, error) {
+	for _, role := range r.roles {
+		if role.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (r *mockRoleRepo) LockByIDForOrganization(context.Context, string, string) error {
+	return nil
 }
 
 func (r *mockRoleRepo) GetByIDForOrganization(ctx context.Context, id, organizationID string) (*roledomain.Role, error) {
@@ -156,6 +179,7 @@ type testUnitOfWork struct {
 	audituow.AuditUOW
 	roleRepo *mockRoleRepo
 	records  recordsdomain.Repository
+	outbox   domainoutbox.Repository
 }
 
 // fakeRecordsRepo captures audit rows written inside the transaction. Only
@@ -244,7 +268,7 @@ func (u testUnitOfWork) Actions() actionsdomain.Repository { return nil }
 
 func (u testUnitOfWork) Metering() meteringdomain.Repository { return nil }
 
-func (u *testUnitOfWork) Outbox() domainoutbox.Repository { return u.OutboxOrNoop(nil) }
+func (u *testUnitOfWork) Outbox() domainoutbox.Repository { return u.OutboxOrNoop(u.outbox) }
 
 func (u *testUnitOfWork) WithinTransaction(ctx context.Context, fn func(ctx context.Context, tx appuow.UnitOfWork) error) error {
 	return fn(ctx, u)
@@ -402,6 +426,58 @@ func TestService_DeleteRole(t *testing.T) {
 	if len(repo.roles) != 0 {
 		t.Errorf("expected 0 roles in repo, got %d", len(repo.roles))
 	}
+}
+
+type deleteRolePolicyStub struct {
+	cleanupCalls int
+}
+
+func (*deleteRolePolicyStub) SyncRole(context.Context, string, *roledomain.Role) error {
+	return nil
+}
+func (*deleteRolePolicyStub) RemoveRole(context.Context, string, string) error { return nil }
+func (s *deleteRolePolicyStub) CleanupDeletedRole(context.Context, string, string, string, bool) error {
+	s.cleanupCalls++
+	return nil
+}
+
+func TestDeleteRole_EnqueuesTerminalCleanup(t *testing.T) {
+	repo := &mockRoleRepo{roles: []*roledomain.Role{
+		{ID: "role-1", OrganizationID: "org-1", Name: "editor", IsEnabled: true},
+	}}
+	outbox := &capturingRoleOutbox{}
+	policy := &deleteRolePolicyStub{}
+	uow := &testUnitOfWork{roleRepo: repo, outbox: outbox}
+	svc := Service{
+		Clock: fakeClock{fixedTime: time.Now()}, UUID: &fakeUUIDGenerator{fixedID: "event-1"},
+		UOW: uow, CasbinManager: policy,
+	}
+
+	if err := svc.DeleteRole(context.Background(), "org-1", "role-1"); err != nil {
+		t.Fatalf("DeleteRole() error = %v", err)
+	}
+	var lifecycleEvents int
+	for _, event := range outbox.events {
+		if event.AggregateType == "role_lifecycle_projection" {
+			lifecycleEvents++
+		}
+	}
+	if lifecycleEvents != 1 {
+		t.Fatalf("role lifecycle events = %d, want 1 (all: %d)", lifecycleEvents, len(outbox.events))
+	}
+	if policy.cleanupCalls != 1 {
+		t.Fatalf("immediate cleanup calls = %d, want 1", policy.cleanupCalls)
+	}
+}
+
+type capturingRoleOutbox struct {
+	domainoutbox.Repository
+	events []*domainoutbox.OutboxEvent
+}
+
+func (o *capturingRoleOutbox) Enqueue(_ context.Context, event *domainoutbox.OutboxEvent) error {
+	o.events = append(o.events, event)
+	return nil
 }
 
 func TestService_DeleteRole_NotFound(t *testing.T) {

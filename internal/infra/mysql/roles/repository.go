@@ -209,6 +209,49 @@ func (r Repository) Update(ctx context.Context, role *domain.Role) error {
 	return nil
 }
 
+// LockOrganizationForRoleMutations serializes role creation/deletion with the
+// outbox name-reuse check until the surrounding transaction commits.
+func (r Repository) LockOrganizationForRoleMutations(ctx context.Context, organizationID string) error {
+	var id string
+	if err := r.db.QueryRowContext(ctx, queryLockOrganizationForRoleMutations, organizationID).Scan(&id); err != nil {
+		if err == sql.ErrNoRows {
+			return apperrors.NewNotFound("organization not found")
+		}
+		return err
+	}
+	return nil
+}
+
+// DeleteStaleRoleNameGroupings removes old user→name g rows in the creating
+// transaction, preventing a recreated role from inheriting stale subjects.
+func (r Repository) DeleteStaleRoleNameGroupings(ctx context.Context, organizationID, roleName string) error {
+	_, err := r.db.ExecContext(ctx, queryDeleteStaleRoleNameGroupings, organizationID, roleName)
+	return err
+}
+
+// ExistsByNameForOrganization detects reuse of a deleted role name before an
+// asynchronous cleanup removes user→name grouping edges.
+func (r Repository) ExistsByNameForOrganization(ctx context.Context, organizationID, name string) (bool, error) {
+	var exists bool
+	if err := r.db.QueryRowContext(ctx, queryRoleExistsByName, organizationID, name).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
+// LockByIDForOrganization takes the exclusive role lock used to serialize
+// deletion with user-role projections.
+func (r Repository) LockByIDForOrganization(ctx context.Context, id, organizationID string) error {
+	var lockedID string
+	if err := r.db.QueryRowContext(ctx, queryLockRoleByIDForOrganization, id, organizationID).Scan(&lockedID); err != nil {
+		if err == sql.ErrNoRows {
+			return apperrors.NewNotFound("role not found")
+		}
+		return err
+	}
+	return nil
+}
+
 // Delete 按 id + organization_id 删除 role；跨租户按不存在处理。
 func (r Repository) Delete(ctx context.Context, id, organizationID string) error {
 	res, err := r.db.ExecContext(ctx, queryDeleteRole, id, organizationID)

@@ -353,6 +353,16 @@ func (r *svcMockOrgRepo) HasDeletedWithSlug(_ context.Context, _ string) (bool, 
 // use cases perform before writing role bindings / group memberships.
 type svcAnyRoleRepo struct {
 	roledomain.Repository
+	nameExists bool
+	lockErr    error
+}
+
+func (r svcAnyRoleRepo) LockOrganizationForRoleMutations(context.Context, string) error {
+	return r.lockErr
+}
+
+func (r svcAnyRoleRepo) ExistsByNameForOrganization(context.Context, string, string) (bool, error) {
+	return r.nameExists, nil
 }
 
 func (svcAnyRoleRepo) GetByIDForOrganization(_ context.Context, id, organizationID string) (*roledomain.Role, error) {
