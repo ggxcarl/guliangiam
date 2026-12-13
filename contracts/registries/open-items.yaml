@@ -1287,6 +1287,17 @@ items:
     code_reference: internal/bootstrap/chi.go + internal/transport/http/api/v1/resources/object_read.go + internal/app/resources/read_object.go + internal/app/resources/upload_resource.go + internal/infra/postgres/resources/sql.go + internal/infra/mysql/resources/sql.go + contracts/schema/30_authz.yaml + db/postgresql/V29__resources_resources.sql
     closed: false
 
+  - id: OPEN-API-115
+    status: open
+    surface: API
+    severity: high
+    impact: "公共邮箱/短信验证码当前只有 organization/type/recipient，没有 purpose/flow/user/binding 维度；登录、MFA、密码重置、匿名验证与联系方式绑定共用同一 pending 码池。拿到某收件地址验证码的人可将它用于同一组织、同一地址的另一用途，例如把登录码用于邮箱已验证标记或联系方式绑定。该问题本身不等于跨租户账号接管：攻击者仍需收到目标地址的码，但破坏用途隔离与验证证据语义。"
+    gap: "2026-12-14 静态核对 SendVerification/VerifyCode、auth.matchVerificationCode、UpdateAccount.consumeContactVerification 与 users.VerifyUserContactVerification：发送命令无 purpose，verifications 表无 purpose 列，消费按 recipient+type+code+org 匹配；更新账号和管理员标记验证都会消费同一码。另发现公共 /api/v1/auth/verification-code/verify 之前信任请求体 organizationId，空值可跳过组织匹配；现已在 transport 层于可信 TenantScope 非空时覆盖 body org，并有纯函数与现有 verifications/app 测试。尚未完成：①purpose 枚举与兼容迁移、发送端按登录/注册/重置/绑定/MFA 显式写入，所有消费点强制匹配；②发送端匿名 body organizationId 与登录应用/域名上下文的绑定审查，避免借任意租户 provider 发信；③空 TenantScope 嵌入路径的兼容处置；④跨用途拒绝、过期/重放/并发消费、真实 PG/MySQL HTTP 与邮件/短信 provider 证据。"
+    current_disposition: "保持 open。当前只修复了 verify 的租户上下文覆盖，不能声称验证码用途隔离已完成。任何 purpose 改造必须同步登录、MFA、密码重置、邀请/注册、账号绑定和管理员联系方式验证，保留历史 pending 码的兼容或明确失效策略；不得只在某一个消费点加字符串判断。"
+    close_condition: "验证码从发送到消费具有不可伪造的 purpose（必要时含 user/application/binding）绑定；跨用途、跨用户、跨组织、跨应用、重放和并发消费均拒绝且不改变业务验证状态；正常登录/注册/重置/MFA/绑定流程在真实 PG/MySQL HTTP 与至少一种邮件、短信 provider 或其受控仿真下通过；历史码迁移/失效策略有证据。"
+    code_reference: contracts/schema/20_identity.yaml + internal/app/verifications/send_verify.go + internal/app/auth/verification_adapter.go + internal/app/auth/update_account.go + internal/app/users/contact_verification.go + internal/transport/http/api/v1/verifications/handler.go + internal/transport/http/api/v1/verifications/chi.go
+    closed: false
+
 
 discipline:
   - "引用形态：代码注释与文档写作 '开放项注册表 OPEN-<面>-<序号>' 或直接写标识"

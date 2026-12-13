@@ -1,10 +1,23 @@
 package verifications
 
 import (
+	"context"
 	"testing"
 
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	"github.com/stretchr/testify/assert"
 )
+
+func TestTrustedVerificationOrganizationIgnoresEmptyAndUsesScope(t *testing.T) {
+	orgID, ok := trustedVerificationOrganization(context.Background())
+	assert.False(t, ok)
+	assert.Empty(t, orgID)
+
+	ctx := tenantctx.WithTenantScope(context.Background(), "01900000-0000-7000-8000-000000000001", "acme", tenantctx.TenantFilterOptional)
+	orgID, ok = trustedVerificationOrganization(ctx)
+	assert.True(t, ok)
+	assert.Equal(t, "01900000-0000-7000-8000-000000000001", orgID)
+}
 
 func TestSendVerificationCodeRequest_Fields(t *testing.T) {
 	t.Run("full_fields", func(t *testing.T) {

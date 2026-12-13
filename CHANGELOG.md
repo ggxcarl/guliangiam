@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-14 **fix(auth/verifications)：公共验证码校验绑定可信租户上下文**：`/api/v1/auth/verification-code/verify` 不再让请求体 `organizationId` 覆盖中间件解析出的租户；存在可信 TenantScope 时一律以 scope 为准，只有无租户上下文的嵌入调用保留 legacy 应用行为。新增 scope 解析测试，verifications 与 app/verifications 全量测试通过。静态审查同时确认验证码缺少 purpose/flow/user 维度，登录、MFA、重置和联系方式绑定共用码池；该用途隔离缺口及匿名发送端组织选择已登记 `OPEN-API-115`，未在本批声称完成。
+
 - 2026-12-14 **fix(resources)：上传与读取权限跟随业务对象**：上传端点不再把所有表单统一钉在 `resources:write`，而是按已知 tag 选择 `users:write`/`tickets:write`/`products:write`，未知 tag 保持 `resources:write`；对象读取对非上传者按 `users`/`tickets`/`resources` 分别校验 read，并在资源查询前完成跨租户 ScopeAuthorizer。新增中间件与对象处理器正负矩阵，证明仅持有泛资源写权限不能上传工单附件、非 owner 无业务读权限不能下载证件/工单。真实普通用户 HTTP、历史对象业务归属与读取审计仍由 `OPEN-API-114` 跟踪。
 
 - 2026-12-14 **fix(security/resources)：移除匿名上传目录暴露并收紧对象读取**：`/uploads/*` 不再由 `http.FileServer` 直接服务整个存储根，改为精确 `organizations/{uuid}/uploads/{uuid.ext}` 键读取，拒绝目录索引、非 UUID 键、编码分隔符和路径穿越；匿名仅允许被组织/应用品牌字段实际引用且 tag 为 `logo`/`logo-dark`/`favicon` 的对象，上传 tag 自身不再构成公开依据。私有对象要求活动会话，上传者本人或 `users`/`tickets`/`resources` 对应读权限经 Casbin+ReBAC 后读取，跨租户显式调用 ScopeAuthorizer。V29 为 `resources` 增加可空 `created_by` 与用户 FK，新上传记录绑定已验证 session user，PG/MySQL 仓储同步精确键与公开引用查询。真实 PG 隔离库完成 V29 迁移，PG/MySQL 事务回滚 fixture 验证归属、跨组织不可见和品牌引用；真实 PG HTTP 验证匿名目录与证件对象 404、管理员对象 200、跨组织键和穿越路径 404。普通用户完整矩阵、历史对象业务记录级归属、跨租户管理员、MySQL HTTP 与生产对象存储/Range 尚未完成，`OPEN-API-114` 保持 open；反向代理和对象存储桶的额外公开映射仍需部署核查。

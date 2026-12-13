@@ -2,8 +2,10 @@ package verifications
 
 import (
 	"context"
+	"strings"
 
 	appverifications "github.com/guliangiam/guliangiam/internal/app/verifications"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	"github.com/guliangiam/guliangiam/internal/transport/http/presenter"
 )
 
@@ -51,7 +53,24 @@ func (h Handler) SendVerificationCode(ctx context.Context, request SendVerificat
 	}, nil
 }
 
+// trustedVerificationOrganization returns the middleware-resolved tenant.
+// The boolean is false only for embedded calls with no tenant scope.
+func trustedVerificationOrganization(ctx context.Context) (string, bool) {
+	scope := tenantctx.TenantScopeFromContext(ctx)
+	orgID := strings.TrimSpace(scope.OrganizationID)
+	return orgID, orgID != ""
+}
+
 func (h Handler) VerifyCode(ctx context.Context, request VerifyCodeRequest) error {
+	// The request body's organizationId is caller-controlled and must never
+	// widen or replace the tenant resolved by the authentication/tenant
+	// middleware. When a trusted scope exists, pin verification to it. Only
+	// embedders with no tenant context retain the legacy org-agnostic app
+	// behavior (and the app still enforces a body org when one is explicitly
+	// supplied by a trusted management caller).
+	if orgID, ok := trustedVerificationOrganization(ctx); ok {
+		request.OrganizationID = orgID
+	}
 	return h.Service.VerifyCode(ctx, appverifications.VerifyCodeCommand{
 		Type:           request.Type,
 		Recipient:      request.Recipient,
