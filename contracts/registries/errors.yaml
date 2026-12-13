@@ -176,7 +176,7 @@ protocol:
     namespace: dpop
 
   # ──────────────────────────────────────────────────────────────────
-  # AI 网关域错误码（见 docs/design/ai-gateway/README.md 错误码章节）
+  # AI 网关域错误码（见 docs/design/ai-gateway/ai-gateway.md 错误码章节）
   # ──────────────────────────────────────────────────────────────────
   - code: ai_quota_exceeded
     http: 429

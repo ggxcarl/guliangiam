@@ -1,13 +1,6 @@
-# 控制台页面注册表
+# 控制台菜单与页面注册表
 
-> 设计锚点：[DESIGN:frontend/registry]
-
-> 本文件是「控制台有哪些页面、怎么导航、每个页面属于哪种交互模式」的唯一人类可读宿主。
-> 菜单表和页面功能注册表均由 `scripts/gen_frontend_registry.py` 逐字节产出，禁止手写。
-> 前端菜单与路由注册表的唯一事实源为 `web/src/features/navigation/menu.tsx`。
-> 遵循 docs/README.md 写作红线。
-
----
+> 本文件由 `scripts/gen_frontend_registry.py` 生成，禁止手改。设计说明见 [控制台设计](console.md)。
 
 ## 菜单表
 
@@ -30,8 +23,6 @@
 | `security` | `nav.certs` | `/certs`、`/identity-pools`、`/idv`、`/iga`、`/keys`、`/radius-accountings`、`/radius-configs`、`/risk`、`/rules` |
 
 <!-- MENU-TABLE:END -->
-
----
 
 ## 页面功能注册表
 

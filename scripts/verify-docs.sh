@@ -226,9 +226,9 @@ search_stale_code_paths() {
 # 以「收敛记录」「落地记录」「第 N 批」为标题的逐批叙事：它们不是变更日志的名字，
 # 但作用完全一样，只拦标题词会全部漏过。
 search_inline_changelog() {
-  grep -RInE '^#+[[:space:]]*(变更记录|修订记录|版本历史|更新历史|变更历史|收敛记录|落地记录|Change ?Log|Revision History)[[:space:]]*$|^\|[[:space:]]*版本[[:space:]]*\|[[:space:]]*日期|^#+[[:space:]]*.*第[一二三四五六七八九十百零0-9]+批' docs --include='*.md' |
-    grep -v '批准' |
-    grep -vE '^docs/README\.md:[0-9]+:.*(禁止写入|不得写入|必须写作|规则 10)' || true
+  # SDLC 受控文档允许并要求自身版本表；这里只拦截逐批收敛/落地叙事。
+  grep -RInE '^#+[[:space:]]*(收敛记录|落地记录)[[:space:]]*$|^#+[[:space:]]*.*第[一二三四五六七八九十百零0-9]+批' docs --include='*.md' |
+    grep -v '批准' || true
 }
 
 echo "[1/4] checking stale documentation paths"
@@ -252,7 +252,7 @@ if [[ -n "$(search_stale_values)" ]]; then
   exit 1
 fi
 
-echo "[3/4] checking inline change records (must live in CHANGELOG.md only)"
+echo "[3/4] checking inline batch narratives (document version tables are allowed)"
 if [[ -n "$(search_inline_changelog)" ]]; then
   search_inline_changelog
   echo "变更记录只允许写入仓库根目录 CHANGELOG.md；docs/ 下的规范/设计文档只保存正文与当前状态（README §4 规则 10）" >&2
@@ -267,21 +267,29 @@ test -f docs/README.md
 test -f docs/GuliangIAM-开发规范.md
 test -f docs/acceptance-criteria.md
 test -f docs/traceability-matrix.md
+test -f docs/business/business-case.md
 test -f docs/architecture/README.md
 test -f docs/architecture/system-overview.md
-test -f docs/architecture/api-surfaces.md
-test -f docs/architecture/data-model.md
-test -f docs/architecture/security-model.md
-test -f docs/architecture/layers.md
+test -f docs/architecture/runtime-and-modules.md
+test -f docs/architecture/security-architecture.md
+test -f docs/architecture/threat-model.md
 test -f docs/architecture/observability.md
-test -f docs/architecture/multi-region.md
-test -f docs/architecture/technology-selection.md
+test -f docs/architecture/resilience-and-multi-region.md
+test -f docs/database/README.md
+test -f docs/database/conceptual-model.md
+test -f docs/database/logical-model.md
+test -f docs/database/physical-model.md
 test -f docs/design/README.md
-test -f docs/design/frontend/README.md
+test -f docs/design/frontend/console.md
+test -f docs/engineering/document-control.md
+test -f docs/testing/test-strategy.md
 test -f docs/requirements/functional.md
 test -f docs/requirements/non-functional.md
 test -f docs/operations/README.md
 test -f docs/operations/deployment.md
+test -f docs/operations/rollback.md
+test -f docs/operations/incident-response.md
+test -f docs/release/acceptance-report.md
 test -f docs/registries/README.md
 test -f docs/adr/README.md
 test -f CHANGELOG.md
@@ -291,6 +299,12 @@ test -f CONTRIBUTING.md
 # 文档事实门禁：①docs/ 正文禁止三态状态标注（目标态规范，docs/adr/ 例外）；
 # ②废弃规模数字面量不得复活（文档禁止手写计数）；
 # ③手册文档版本与 CHANGELOG 沿革一致。文档引用事实只写「事实源路径 + 复现命令」。
+echo "[4/4] checking SDLC document identity and completeness"
+python3 scripts/check_sdlc_docs.py --root docs
+
+echo "[4/4] checking generated database dictionary"
+python3 scripts/gen_database_dictionary.py --check
+
 echo "[4/4] checking documentation facts"
 bash scripts/check-doc-facts.sh
 

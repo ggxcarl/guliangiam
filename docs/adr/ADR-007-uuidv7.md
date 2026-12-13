@@ -1,42 +1,45 @@
-# ADR-007: UUIDv7 主键策略（应用层生成，无数据库默认值）
+---
+doc_id: GL-IAM-ADR-007
+title: UUIDv7 主键策略
+version: 1.0.0
+status: draft
+owner: 架构负责人
+approver: null
+baseline: b90e114
+upstream: []
+downstream: []
+related: [internal/platform/uuid/generator.go, internal/bootstrap/runtime.go, scripts/schema_common.py, contracts/schema/00_infra.yaml, web/src/shared/types/generated/schema-types.ts]
+classification: internal
+---
 
-- 状态：[Current]/[Target] — 应用层 UUIDv7 生成器已落地，DDL 库函数默认值已归零（PostgreSQL 与 MySQL 生成基线均无 `uuidv7()` 默认值依赖）；MySQL 第二基线建表记录与 INSERT 显式赋 id 门禁取证为 [Target]
-- 日期：2026-09-17（目标态重构；原决策 2026-09-13）
+# ADR-007：UUIDv7 主键策略
+
+| 版本 | 日期 | 角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 架构负责人 | 明确应用生成、无库函数默认及证据边界 | 待评审 |
+
+**决策状态：Current**——UUIDv7 生成器和应用显式写入存在；**Target**——全仓每条 INSERT 与各方言真实库的显式 ID 约束仍需持续门禁和抽验。
 
 ## 背景
-
-GuliangIAM 从第一张表起就要确定主键形态，候选各有硬伤：自增序列（`BIGSERIAL`）暴露业务规模、跨方言不可移植（序列主键曾在 `casbin_rules.id` 踩坑）；UUIDv4 全局随机导致 B-tree 索引随机写与页分裂，且多实例并发生成无序；库内时间有序方案（如专用扩展）绑定数据库大版本与方言。项目同时已确定多方言目标（ADR-023），主键必须在 MySQL/国产库上同构可得，因此候选收敛到“应用层生成的时间有序 UUID”。
+主键需要跨 PG/MySQL/国产方言、可离线生成、避免暴露连续业务序号，并兼顾 B-tree 局部性。数据库函数或扩展会把结构基线绑定到特定引擎，随机 UUIDv4 又会造成索引随机写。
 
 ## 决策
+- 业务表主键使用 UUID，应用通过 `uuid.Generator` 端口和 `V7Generator` 生成 RFC 9562 UUIDv7，并在 INSERT 中显式提供 `id`。
+- 声明式 Schema 不依赖 `uuidv7()`、序列或方言专有主键默认值；内部自增 ID 不得替代跨协议稳定标识。
+- `sessions.id` 等内部 UUID 可用于外键和管理关联，但不得直接作为 Cookie bearer；外部凭据遵守 ADR-040。
+- 请求中的 UUID 必须经过解析、租户与资源授权；知道 ID 不等于拥有访问权。
 
-全部表主键使用 RFC 9562 UUIDv7（时间有序 UUID），由应用层 `internal/platform/uuid`（`uuid.Generator` 端口 + `V7Generator`，基于 `github.com/google/uuid` 的 `NewV7()`）生成并在 INSERT 时显式写入；具体生成函数、方言兼容性与迁移路径必须由 SQL/CI 验证，不以未验证的数据库大版本或扩展为前提。
+## 理由与替代方案
+UUIDv7 保留 UUID 的全局唯一和不可枚举性，同时具有时间有序前缀。UUIDv4 的随机性损害索引局部性；BIGSERIAL 暴露规模且不利于分布式生成；雪花 ID 需要号段/时钟治理；数据库 `uuidv7()` 扩展不利于多方言和升级基线。
 
-## 理由与后果
-
-- 正面：时间有序显著降低主键索引随机写；无中心发号器、多实例并发生成不冲突；逻辑类型 `UUID` 在各方言可映射（ADR-023 3.3.2）；16 字节定长，分布式系统中碰撞概率可忽略。
-- 负面：比 bigint 多占存储（16 字节）且肉眼不可读；要求全部写路径统一经过生成器端口，绕过端口直接依赖库默认值会形成双轨（见下方目标态小节）；批量导入也须显式赋 id。
-
-## 从零目标态：DDL 无库函数默认值（归零已达成；门禁取证为 [Target]）
-
-本决策的完整形态是「应用层生成 + DDL 无任何主键默认值」双条件；应用层路径已建成，DDL 侧的库函数退场随 [ADR-022](ADR-022-declarative-schema-versioned-migration.md) 声明式迁移一并完成：
-
-1. **应用层路径已建成并被关键写路径使用**：`internal/platform/uuid/generator.go` 实现 V7 生成；组合根 `internal/bootstrap/runtime.go` 注入 `platformuuid.V7Generator{}`；授权码等关键表 INSERT 显式携带 `id` 列。
-2. **DDL 侧目标态**：声明式 Schema 生成的 DDL 中主键一律 `id UUID NOT NULL`（无默认值），不包含 `guliangiam.uuidv7()` 等方言专有函数（ADR-022 决策 7）；生成器校验全部 INSERT 语句显式赋 `id`。
-3. **现状收敛**：结构链已 squash 为生成式 V1 基线，`grep -c 'DEFAULT guliangiam.uuidv7()' db/postgresql/V1__guliangiam_schema_init.sql` **实测为 0**——方言函数默认值已随声明式 Schema 落地删除，不以"留着备用"为由保留。
-4. **出口判据**：DDL 中 `guliangiam.uuidv7()` 零命中、MySQL 第二基线建表无 schema 函数依赖、INSERT 显式赋 id 门禁通过。
-
-## 替代方案
-
-- **以数据库 `uuidv7()` 函数/扩展作为唯一生成源**：放弃理由——正是当前张力的来源：函数依赖 plpgsql/pgcrypto 与具体方言，MySQL/达梦等无等价物（ADR-023）；库函数只适合作为迁移期兜底，不作为目标架构。
-- **UUIDv4**：放弃理由——完全随机造成主键索引随机写与页分裂，且无时间序，失去按 id 粗排序与同代记录聚集的能力。
-- **BIGSERIAL / 雪花号段**：放弃理由——序列不可移植并暴露业务规模（`casbin_rules.id` 已有前车之鉴）；雪花方案需要中心节点或号段治理与时钟回拨保护，重造发号器基础设施。
+## 后果
+时钟回拨和同一毫秒并发由生成器/随机位处理，业务不应把 UUID 当作可信时间戳。批量导入、迁移和原始 SQL 必须自行提供 ID；历史数据中的非 UUID 标识需在协议边界兼容，而不能破坏主键约束。
 
 ## 验证证据
-
-- 应用层生成器：`internal/platform/uuid/generator.go` 核对为 `google/uuid` 的 `NewV7()`；`go test ./internal/platform/uuid/ -count=1` → `ok`；组合根注入点核实；`go build ./...` 退出 0。
-- DDL 残留：`grep -c 'DEFAULT guliangiam.uuidv7()' db/postgresql/V1__guliangiam_schema_init.sql` 实测 **0**；`db/mysql/V1__guliangiam_schema_init.sql` 中 UUIDv7 仅出现在列注释（应用层生成说明），无 schema 函数依赖（核验 2026-11-21）。出口判据中的「归零」已满足。
-- 待取证项（[Target]）：MySQL 第二基线建表记录、INSERT 显式赋 id 门禁输出（随 ADR-022 声明式迁移取证批次关闭）。
+- 代码事实：`internal/platform/uuid/generator.go`；组合根注入 `platformuuid.V7Generator{}`；`scripts/schema_common.py` 统一补列但不添加主键默认函数。
+- 静态复验：`grep -R "DEFAULT .*uuidv7" db/postgresql db/mysql || true`，并运行 `python3 scripts/gen_schema.py --dialect postgresql --check`。
+- 单元复验：`go test ./internal/platform/uuid ./internal/infra/postgres/users -run 'UUID|Create|Insert' -count=1`。
+- 真实库验证应在隔离 PG/MySQL 检查 INSERT 显式 ID、跨组织读取和索引行为；编译与 DDL 零差异不证明所有手写 INSERT 已供值。
 
 ## 复审条件
-
-ADR-022 声明式迁移落地后更新本 ADR 证据并移除"过渡期现状"表述；`github.com/google/uuid` 的 v7 API 或 RFC 9562 发生不兼容变更；ADR-023 第二基线（MySQL 8.4 LTS+）建表验证暴露新的主键兼容性问题时复审。
+更换 ID 标准、引入外部系统分配主键、需要可逆业务编码或发现时钟/索引问题时复审。不得为兼容某一数据库而悄悄恢复库函数默认值或混用连续主键。

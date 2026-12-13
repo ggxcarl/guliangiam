@@ -1,149 +1,174 @@
 # GuliangIAM
 
-> Unified multi-tenant Identity and Access Management platform — authentication, authorization, protocol gateway, commerce and AI gateway, plus a React management console.
+> Multi-tenant identity and access management platform with authentication, authorization, protocol gateway, identity governance, commerce, AI gateway, and a React management console.
 
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 [![Go Version](https://img.shields.io/badge/go-1.27%2B-00ADD8)](https://go.dev/doc/go1.27)
-[![React](https://img.shields.io/badge/react-19%2B-61dafb.svg)](https://react.dev/)
+[![React](https://img.shields.io/badge/react-19-61dafb.svg)](https://react.dev/)
 [![Ant Design](https://img.shields.io/badge/ant--design-6-1677ff.svg)](https://ant.design/)
 [![PostgreSQL](https://img.shields.io/badge/postgresql-18-4169e1.svg)](https://www.postgresql.org/)
-[![Redis](https://img.shields.io/badge/redis-8.2-ff69b4.svg)](https://redis.io/)
-[![Release](https://img.shields.io/github/v/tag/guliangiam/guliangiam?label=release)](https://github.com/guliangiam/guliangiam/releases)
+[![Redis](https://img.shields.io/badge/redis-8-ff69b4.svg)](https://redis.io/)
 
----
+## Overview
 
-## ✨ Highlights
+GuliangIAM is a modular Go monolith organized around domain, application, infrastructure, and transport layers. It serves management, authentication, and protocol traffic from one backend and embeds the production frontend in the container image.
 
-- **Modular Go monolith** (Clean Architecture: Domain → App → Infra → Transport → Platform). Routing with [chi v5](https://go-chi.io/), data access with [pgx/v5](https://github.com/jackc/pgx) — parameterized SQL, no ORM.
-- **Complete protocol coverage**: OAuth 2.1, OpenID Connect, SAML 2.0, CAS, SCIM 2.0, LDAP, SMTP/SMS login.
-- **Multi-tenant authorization**: Rebac RBAC + Casbin enforcement, per-organizations roles / permissions / policies.
-- **Declarative single source of truth**: DDL, migrations, OpenAPI, frontend types and registry rendering all generated from `contracts/schema/*.yaml`. Zero-diff gates guarantee docs ↔ contracts ↔ implementation never drift (ADR-022, ADR-012).
-- **AI gateway**: Multi-model upstream abstraction (Anthropic, OpenAI, custom), tenant-level quota, request audit, cost tracking.
-- **Commercial subsystem**: Product / plan / pricing / coupon catalog tied to IAM organizations.
-- **Production-grade security**: Argon2id password hashing, AES-256-GCM / SM4-GCM field encryption (no plaintext fallback), JWT key ring, SSRF guard, RLS, CSRF, rate limiting.
-- **Dialect baseline**: PostgreSQL 18 is the only runtime baseline; MySQL / openGauss / KingBaseES dialects are generated and verified but follow the runtime gates documented in ADR-023.
+The main capabilities are:
 
-## 🧱 Tech Stack
+- Identity structures: organizations, users, groups, roles, applications, providers, invitations, and administrative scope.
+- Authentication and protocols: password, MFA, WebAuthn/passkeys, social login, OAuth 2.x/OIDC, SAML 2.0, CAS, SCIM 2.0, LDAP, and related enterprise integration paths. Individual protocols and external providers require their own interoperability verification.
+- Authorization and governance: RBAC, Casbin enforcement, relation-based authorization in targeted domains, JIT access, access reviews, B2B federation, and workload identity.
+- Platform controls: trusted tenant resolution, explicit organization filtering, PostgreSQL RLS where supported, transactional audit records, outbox delivery, idempotency, rate limiting, CSRF protection, and credential masking.
+- Commerce and AI: product/order/payment/subscription flows and AI provider routing, quotas, metering, and request audit.
+- Console: React 19, TypeScript, Vite, Ant Design 6, TanStack Query, Zustand, i18n, and generated API/contract artifacts.
+
+PostgreSQL 18 is the product and upgrade baseline. MySQL has a separate infrastructure implementation with documented capability gaps. GaussDB/openGauss and KingbaseES reuse parts of the PostgreSQL path but are only partially adapted; real-instance compatibility is not established. See [ADR-023](docs/adr/ADR-023-multi-dialect-abstraction.md), `OPEN-API-105`, `OPEN-API-106`, and `OPEN-API-112` in the [open-item registry](contracts/registries/open-items.yaml).
+
+## Technology stack
 
 | Layer | Choice |
-|-------|--------|
-| Language | Go 1.27+ |
-| Backend | chi · pgx/v5 · go-redis · Casbin · go-sqlmock |
-| Frontend | React 19 · Vite · TypeScript · Ant Design 6 |
-| Database | PostgreSQL 18 (runtime baseline) · MySQL (dialect) |
-| Cache | Redis (multi-replica fairness; process-memory fallback is safe-by-default) |
-| Observability | OpenTelemetry · Prometheus / Grafana |
-| Build | GoReleaser · semantic-release · pnpm |
-| Deploy | Docker Compose · Kubernetes (manifest in `k8s.yaml`) |
+|---|---|
+| Language | Go; exact minimum in [`go.mod`](go.mod) |
+| HTTP and data access | chi v5, pgx/v5, parameterized SQL, no ORM |
+| Frontend | React 19, TypeScript, Vite, Ant Design 6, pnpm |
+| Primary database | PostgreSQL 18 with schema declarations, versioned migrations, and RLS |
+| Optional compatible stores | MySQL infrastructure dialect; generated DDL for MySQL, KingbaseES, and GaussDB |
+| Shared runtime state | Redis 8 where configured; process-local fallback does not preserve multi-replica semantics |
+| Deployment | Dockerfile, Docker Compose, Kubernetes manifest in [`k8s.yaml`](k8s.yaml) |
+| Contracts | Schema YAML, route declarations, registry YAML, generated migrations, OpenAPI, database dictionary, RTM, and frontend types |
 
-## 🚀 Quick Start
+## Quick start with Docker Compose
 
-### One-Click Docker Deploy (recommended)
+The default Compose file starts PostgreSQL, Redis, and the application. Its development-oriented defaults enable migration and seeding. Do not use these defaults for a shared or production environment.
 
-Everything in a single command — PostgreSQL + Redis + App with **auto-migration + auto-seeding**:
+Prerequisites: a current Docker Engine with Compose v2 and permission to publish local ports 8000, 5432, and 6379.
 
 ```bash
-# 1. Clone and prepare environment
 git clone https://github.com/guliangiam/guliangiam.git
 cd guliangiam
 cp .env.docker.example .env
-# Minimum: set POSTGRES_PASSWORD and ENCRYPTION_KEY_CURRENT (openssl rand -base64 32)
-
-# 2. One click — builds image, starts DB, migrates, seeds, serves
-docker compose --profile dev up -d
 ```
 
-That's it. Wait ~2-3 minutes (first build), then open **http://localhost:8000**.
+Edit `.env` before the first start:
 
-| Default | Value |
-|---------|-------|
-| Admin username | `admin` |
-| Admin password | `Guliang@2026` (dev sentinel — change after first login!) |
-| DB port | 5432 (localhost) |
-| Redis port | 6379 (localhost) |
+1. Set `POSTGRES_PASSWORD` to a local-only password. Use URL-safe characters or percent-encode it when it is embedded in `DB_DSN`.
+2. Generate `ENCRYPTION_KEY_CURRENT` with `openssl rand -base64 32` and replace the example value.
+3. Keep `ISSUER_URL=http://localhost:8000` for this local quick start.
 
-> **Production**: use `.env.production.example` → `.env.production`, skip `--profile dev`, and run migration as an explicit Job. See [docs/operations/deployment.md](docs/operations/deployment.md) for the full production baseline.
-
-### Local Development (alternative)
-
-If you prefer running the app directly on your machine:
+Build and start the services:
 
 ```bash
-# 1. Dependencies only (PostgreSQL + Redis)
-docker compose up -d
-
-# 2. Migrate + seed + run
-go run ./cmd/migrate up --seed
-go run .
-
-# Frontend dev server (hot reload)
-cd web && pnpm install && pnpm run dev   # http://localhost:5173
+docker compose up -d --build
+docker compose ps
+curl -fsS http://localhost:8000/healthz
 ```
 
-The production binary (via `docker build`) bundles `web/dist` into the same image — no separate static host needed.
+Open <http://localhost:8000>. First startup includes image build, database readiness, migration, and seed initialization, so it can take several minutes.
 
-## 🔐 Production Mandatory Configuration
+If the seed data and default administrator initialization are used without a custom `BOOTSTRAP_ADMIN_PASSWORD`, sign in with:
 
-The process refuses to start (`panic` or startup `503`) when any of the values below is missing or malformed. Settings **not** listed here (rate limits, provider credentials, captcha, SLS webhooks, payment channels, AI gateway upstreams, org branding) are either safe-by-default or editable from the admin console after first boot.
+| Item | Local development value |
+|---|---|
+| Username | `admin` |
+| Password | `Guliang@2026` |
+| Required action | Change the password at first sign-in |
 
-| Name | Scope | Notes |
-|------|-------|-------|
-| `DB_DSN` (or `POSTGRES_DSN` / `DATABASE_URL`) | Every env | Primary PostgreSQL 18 connection string |
-| `ENCRYPTION_KEY_CURRENT` (or legacy `ENCRYPTION_KEY`) | Every env | Field-level encryption key — AES-256-GCM (32 B base64) or SM4-GCM (16 B base64); `openssl rand -base64 32` |
-| `ISSUER_URL` | production | Public JWT issuer (absolute HTTPS URL) |
-| `METRICS_SCRAPE_TOKEN` | production | Bearer token for `/metrics` and `/debug/pprof` |
-| `PASSWORD_HISTORY_PEPPER` | production | Must be non-empty and not equal to the built-in dev sentinel |
-| `JWT_SIGNING_KEYS_FILE` | production | PEM key-ring path; production refuses process-local ephemeral keys |
-| `BOOTSTRAP_ADMIN_PASSWORD` | production (when seeding) | 12–128 chars, upper + lower + digit + special |
+The development sentinel is forbidden in staging and production. To preserve local data, stop the stack with `docker compose down`; do not add `-v` unless you intentionally delete the Compose volumes.
 
-Plus conditional requirements when you enable a capability — e.g. `VAULT_ADDR` / `VAULT_TOKEN` when `KMS_PROVIDER=vault`, five SM2 PEM files when `GM_TLS_ENABLED=true`, provider credentials when `STORAGE_TYPE` is non-`local`. Full table and Docker step-by-step are in `docs/operations/deployment.md`.
+If startup fails, inspect `docker compose logs app db` and compare the effective configuration with [deployment guide](docs/operations/deployment.md). Avoid running both `app` and `app-dev` profiles against the same host port; the ordinary command above does not enable the `dev` profile.
 
-## 🐘 Redis
+## Local backend and frontend development
 
-Redis is **not a hard prerequisite** — every subsystem falls back to in-process memory when it is absent. That said, it is the only cross-replica store for:
+Start only the dependencies:
 
-- Session cache revocation / shared invalidation
-- Fair rate-limiting (single-instance bucket otherwise)
-- AI gateway quota metering
-- CAPTCHA answer store across replicas
-- SAML replay cache / HIBP k-anonymity range cache / DPoP nonce cache / audit denial recorder
-
-Redis is **enabled by default** in `docker compose up -d`. Production operators should set:
-
-```dotenv
-RATE_LIMIT_REDIS_ADDR=redis:6379          # dedicated rate-limit Redis if you split
-RATE_LIMIT_REDIS_DB=1                     # to isolate quota/limiting traffic
-REDIS_ADDR=redis:6379
-REDIS_PASSWORD=...                        # empty in compose dev
-REDIS_DB=0                                # session cache / captcha / audit
-SESSION_CACHE_DRIVER=redis                # omit or set to redis; memory is also valid
-CAPTCHA_STORE_DRIVER=redis
+```bash
+docker compose up -d db redis
 ```
 
-Single-replica deployments may safely omit every `REDIS_*` variable — the service boots with memory fallbacks and logs an informational warning at startup.
+Prepare the local environment and install the Python and frontend tools:
 
-## 📚 Documentation
+```bash
+cp .env.example .env.local
+python3 -m pip install -r scripts/requirements.txt
+pnpm --dir web install --frozen-lockfile
+```
 
-- [docs/README.md](docs/README.md) — master document map (layering · design · requirements · ADR index · operations)
-- [docs/architecture/README.md](docs/architecture/README.md) — Clean Architecture, data model, security model, observability
-- [docs/design/README.md](docs/design/README.md) — auth / IAM / protocols / commerce / AI gateway / frontend
-- [docs/operations/deployment.md](docs/operations/deployment.md) — topology, migration jobs, backup and rollback
-- [docs/GuliangIAM-开发规范.md](docs/GuliangIAM-开发规范.md) — engineering gates and authoring contract
+Fill `.env.local` with the local database DSN and encryption settings. Non-production processes load `.env.local` and `.env`, while existing process environment variables take precedence. `DB_DSN` has priority over `POSTGRES_DSN`, which has priority over `DATABASE_URL`; verify the database name in startup logs.
 
-## 🤝 Contributing
+For an empty local database, start the backend once with explicit migration and seeding:
 
-Conventional Commits, all gates must pass, no generated files hand-edited, no production secrets in commits. Full workflow in [CONTRIBUTING.md](CONTRIBUTING.md).
+```bash
+go run . -migrate -seed
+```
+
+`-seed` implies `-migrate`. After initialization, subsequent runs can use `go run .`. The backend listens on `:8000` by default; `HTTP_ADDR` takes precedence over `HTTP_PORT`.
+
+In another terminal, start the Vite development server:
+
+```bash
+pnpm --dir web dev
+```
+
+The frontend development URL is <http://localhost:7101>, and the port is strict. Vite proxies API and protocol requests to `http://localhost:8000` by default. Set `VITE_API_TARGET` to change the target. See the [development environment guide](docs/engineering/development-environment.md) for WebAuthn origins, workers, code generation, and isolated test databases.
+
+The production image builds `web/dist` and serves it through the Go backend; a separate static host is not required.
+
+## Configuration and startup safety
+
+The authoritative variable names, precedence, defaults, required conditions, and deprecations are in [`contracts/registries/env.yaml`](contracts/registries/env.yaml) and the generated [environment-variable reference](docs/generated/env-registry.md). Important production settings include:
+
+- `APP_ENV=production`, with explicit `DB_DSN` or a supported DSN alias.
+- `ENCRYPTION_KEY_CURRENT` with the correct key length and algorithm; no plaintext fallback.
+- `ISSUER_URL` using the public HTTPS issuer.
+- `JWT_SIGNING_KEYS_FILE` pointing to a persistent, shared key ring.
+- `PASSWORD_HISTORY_PEPPER`, `METRICS_SCRAPE_TOKEN`, and other secrets injected through the deployment secret system.
+- `AUTO_MIGRATE=false` and `AUTO_SEED=false`; production migration runs as a separately controlled job.
+- `BOOTSTRAP_INTEGRITY_STRICT=true`; production cannot disable startup integrity checks.
+
+Additional settings become mandatory when KMS, storage, SM2 TLS, LDAP, payment, AI, or other integrations are enabled. Do not copy development values into production. The complete release sequence is in [deployment](docs/operations/deployment.md), and migration DSN differences between the server and `cmd/migrate` are documented there.
+
+By default, the server does not migrate or seed merely because it started. It still checks schema presence, migration-ledger continuity, core seed data, and administrator credential integrity. Compose development defaults and explicit `-migrate`/`-seed` flags are separate from that server default.
+
+Redis is optional for single-replica development only where the corresponding in-process fallback exists. Multi-replica session invalidation, fair rate limiting, quota coordination, replay caches, and related shared-state behavior require a correctly configured shared Redis or an equivalent validated design.
+
+## Documentation
+
+The [SDLC document center](docs/README.md) organizes the current documentation into seven stages: business analysis, requirements, architecture and database design, development configuration, testing, operations, and release closure.
+
+| Need | Entry point |
+|---|---|
+| Product scope and stakeholders | [Business case](docs/business/business-case.md) |
+| Requirements and acceptance | [Functional requirements](docs/requirements/functional.md), [acceptance criteria](docs/acceptance-criteria.md), [RTM](docs/traceability-matrix.md) |
+| Architecture and security | [System overview](docs/architecture/system-overview.md), [security architecture](docs/architecture/security-architecture.md), [threat model](docs/architecture/threat-model.md) |
+| Database design | [Conceptual, logical, and physical models](docs/database/README.md), [generated data dictionary](docs/generated/database/) |
+| Development and review | [Development standard](docs/GuliangIAM-开发规范.md), [environment guide](docs/engineering/development-environment.md), [review playbook](docs/engineering/review-playbook.md) |
+| Operations | [Deployment](docs/operations/deployment.md), [backup and DR](docs/operations/backup-and-dr.md), [rollback](docs/operations/rollback.md), [incident response](docs/operations/incident-response.md) |
+| Release evidence | [Test report](docs/testing/test-report.md), [acceptance report](docs/release/acceptance-report.md), [delivery validation](docs/release/delivery-validation-report.md) |
+
+Generated files must not be edited manually. The old documentation set is preserved read-only in `docs-archive/pre-sdlc-20261213/` and is not a current requirements or traceability source.
+
+## Contributing
+
+Use Conventional Commits, keep changes scoped, add regression tests, and update the relevant declaration source and generated artifacts. Do not commit secrets, real personal data, generated-file edits, or unrelated workspace changes.
 
 ```bash
 python3 -m pip install -r scripts/requirements.txt
-GOCACHE=$PWD/.gotmp/gocache PNPM_HOME=$PWD/.gotmp/pnpmhome \
-  RUN_CODE_CHECKS=1 bash scripts/verify-docs.sh
-go build ./... && go vet ./... && go test ./...
+go build ./...
+go test ./...
 bash scripts/check-layers.sh
+bash scripts/check-module-boundaries.sh --strict
+pnpm --dir web typecheck
+pnpm --dir web lint
+pnpm --dir web test --run
+bash scripts/check-generated-zero-diff.sh
+python3 scripts/check_sdlc_docs.py --root docs
+RUN_CODE_CHECKS=1 bash scripts/verify-docs.sh
 ```
 
-## 📄 License
+Database integration tests and migration replay require a fresh isolated database. Never point reset, truncate, or replay scripts at a shared development or production database. See [CONTRIBUTING.md](CONTRIBUTING.md) and [test plan](docs/testing/test-plan.md) for the full workflow.
 
- Copyright 2026 Beijing GuLiang Technology Co., Ltd. 
- 
- This product is licensed under the [Apache License 2.0](LICENSE). 
+## License
+
+Copyright 2026 Beijing GuLiang Technology Co., Ltd.
+
+Licensed under the [Apache License 2.0](LICENSE).

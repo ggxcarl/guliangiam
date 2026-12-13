@@ -1,36 +1,46 @@
-# ADR-030: SCIM 出站与 JML 身份生命周期编排（复用 Outbox 栈）
+---
+doc_id: GL-IAM-ADR-030
+title: SCIM 出站与 JML 身份生命周期编排
+version: 1.0.0
+status: draft
+owner: 架构负责人
+approver: null
+baseline: b90e114
+upstream: []
+downstream: []
+related: [internal/app/scim, internal/app/jml/orchestrator.go, cmd/scim-reconcile/main.go, internal/transport/http/api/v1/scim/routes.go, internal/outbound/ssf/handler.go, contracts/schema/80_governance.yaml]
+classification: internal
+---
 
-- 状态：[Current]/[Target]（入站 SCIM 服务端、出站 HTTP 客户端/DeliveryHandler 与 outbox Worker 已落地；调和漂移报告、死信/重放演练与 JML 全链路回归仍为 [Target]）
-- 日期：2026-09-14
+# ADR-030：SCIM 出站与 JML 身份生命周期编排
+
+| 版本 | 日期 | 角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 架构负责人 | 区分入站服务端、出站投递、对账和 JML 全链路 | 待评审 |
+
+**决策状态：Current**——入站 SCIM Users/Groups、出站 handler、期望态 diff、报告持久化和 CLI 存在；**Target**——下游兼容性、死信/重放、JML 全链路和外部供给/回收证据。
 
 ## 背景
-
-SRS PROV-010/011（§5.5.1）要求 SCIM 出站 Provisioning：连接器框架（配置/凭据/字段映射模板/事件订阅）与调和（reconciliation，期望态 diff + 漂移报告）。现状三件事实：①**入站 SCIM 服务端已有**（AUTH-072，`[Current]`：`internal/app/scim/service.go`、`internal/transport/http/api/v1/scim/`、`internal/infra/postgres/scim/`，`grep -rli scim internal/ --include='*.go'` 25 文件命中）；②**上游拉取同步器已有**（`internal/domain/syncers/syncer.go:19` 定义 `SyncerTypeSCIM`，方向为从上游目录拉取进平台）；③**出站 Client 已实现**：`internal/outbound/scim/client.go`（SCIM v2 HTTP 客户端、限流/重试）与 `handler.go`（DeliveryHandler）；④**Outbox Worker 已落地**：`internal/bootstrap/wire_outbox.go` 装配 `platform/outbox.Worker`，webhook 投递处理器见 `internal/app/webhooks/delivery_outbox.go`（outbox 单轨，ADR-008 已同步复核）。
+企业身份生命周期要求 Joiner/Mover/Leaver 在本地、下游 SaaS 和目录间一致。请求路径内同步推送会因外部不可用导致注册失败；只依赖事件又会产生漂移，因此需要 Outbox 投递与定期 expected-state 对账共同构成闭环。
 
 ## 决策
+- 入站 SCIM 服务端支持标准 User/Group 资源、过滤、分页、PATCH、ServiceProviderConfig/Schemas，并使用 SCIM 专用错误响应，不混用管理面错误契约。
+- 出站以版本化领域事件进入统一 Outbox/Worker，不在用户写请求内同步调用下游；重试、速率、死信和人工重放沿用 ADR-008。
+- 连接器凭据信封加密，出站目标经 SSRF 管控；字段映射、externalId、组成员关系和停用语义需可审计。
+- 对账拉取下游 User/Group，与 expected state 比较 missing/extra/attribute/state/member mismatch，报告持久化；自动修复与人工处置必须区分。
+- JML 编排组织加入、移动、离开及会话/令牌/权限联动；本地事务提交不等于所有下游已完成，需跟踪每个副作用状态。
 
-1. **出站投递复用 Outbox/Worker 统一栈**（25.4、INFRA-022）：SCIM 出站事件以 Outbox 领域事件为唯一事件源（8.5 事件清单：user.created/updated/deactivated、group.member.added/removed 等），经 Worker 领约投递，失败指数退避重试、并发与下游速率控制、死信与人工重放；**禁止请求路径内同步推送下游**（ADR-008 已有结论）。
-2. **连接器框架**（PROV-010）：连接器配置（base URL、Bearer 凭据**信封加密存储**走 8.7/ADR-015 信封）、字段映射模板 CRUD、事件订阅按需勾选；SSRF 出口管控与 Webhook 同口径（6.6，参数化）。
-3. **调和**（PROV-011）：定期/手动拉取下游 User/Group 列表与本地期望态 diff，产出漂移报告（缺失/多余/属性不一致），一键修复或人工逐项处置；报告留审计；下游持续不可用退避并告警。
+## 理由与替代方案
+Outbox 解决本地提交与外部请求的双写窗口，对账修复丢失事件、人工修改和漂移。请求内同步推送放大外部故障；只做定期全量同步时效不足；为每个厂商写独立生命周期工作流会重复建设。SCIM 标准接口覆盖通用 SaaS，特殊连接器可走适配器。
 
-   **已落地（引擎 + 下游拉取）**：`ReconcileUsers` / `ReconcileGroups` 对 expected/remote `UserRecord`/`GroupRecord` 做确定性 diff（用户：missing/extra/attributeMismatch/stateMismatch；组：missing/extra/memberMismatch，成员按集合排序），externalId 优先、大小写不敏感兜底，带 JSON 标签与单测；`ListRemoteUsers` / `ListRemoteGroups` 按 SCIM ListResponse 分页（startIndex/count/totalResults，边界上限防死循环），`FetchAndReconcile` 串联拉取与双报告，httptest 分页用例覆盖。报告持久化已落地：`scim_reconciliation_reports` 已随生成式 V1 基线声明（结构事实源 `contracts/schema/80_governance.yaml`；组织隔离 + RLS，用户/组报告 JSONB、状态与错误列），PostgreSQL 仓储 `NewReconciliationReportRepository` 提供追加与按组织分页查询；`cmd/scim-reconcile` 提供手动执行入口（expected-state 文件 → 下游分页拉取 → 双报告落库，漂移/失败非零退出）与 `-list` 分页查询已持久化报告；仓储在租户事务内显式设置 RLS GUC（`set_tenant_context`），因此无 HTTP 会话的 CLI 也能安全落库/查询。管理面另提供 `GET /api/v1/reconciliation/scim-reports`（会话组织范围 + 分页）供控制台读取报告。审计事件、一键修复、退避告警与定时调度仍为 [Target]。
-4. **JML 编排**（Joiner-Mover-Leaver）：建号/转岗/离职以领域事件统一驱动——Joiner 触发建号与授权申请（IGA-002，ADR-025）、Mover 触发角色变更重估与 SoD 复检（`sod_rules` 双时机校验）、Leaver 触发会话/令牌吊销（8.17）与下游 SCIM 停用投递；JML 与出站事件**同源同语义**（同一 Outbox 事件流），不建第二套事件管线。
-
-## 理由与后果
-
-入站（上游同步、SCIM 服务端）与出站（下游 provisioning）是两个方向，复用面仅在投递设施与事件源：出站天然需要 Outbox 的至少一次投递 + 幂等 + 死信语义，自建第二套重试/队列等于复制 ADR-008。凭据信封加密复用既有 `EncryptedFieldMapper` 模式（8.7 三个仓储已验证的接入方式）。代价：调和任务与投递 Worker 的调度参数（周期/批大小/速率）需要参数化；JML 全链路横跨 SCIM/IGA/会话吊销三域，回归面大。
-
-## 替代方案
-
-- **每应用独立轮询同步器**：时效受轮询周期限制（分钟级事件时效退化为小时级）、每个连接器重复实现重试/幂等/映射/速率控制，运维与缺陷面线性放大；放弃。
-- **第三方 provisioning 中间件**：多一跳有状态运维组件，字段映射逻辑仍在本地维护（收益不成比例），且下游用户数据流经第三方存在驻留约束（PRIV-010）风险；放弃。
-- **请求路径内同步推送下游**：第三方时延直接拖垮管理面 API（ADR-008 已有同类结论），失败语义与请求事务耦合；放弃。
+## 后果
+下游可能重复接收创建/更新，必须以 externalId/event ID 幂等；组成员和分页边界容易产生部分失败。对账报告可能含个人信息，需要访问控制和保留期。JML 跨系统失败需要补偿、重试和人工台账，不能宣称强一致。
 
 ## 验证证据
-
-- Current：入站 SCIM 服务端（`internal/app/scim/`、`internal/transport/http/api/v1/scim/`、`internal/infra/{postgres,mysql}/scim/`）与上游 syncer（`SyncerTypeSCIM`）已落地；出站 Client/DeliveryHandler 已实现（`internal/outbound/scim/`）；Outbox Worker 已落地（`internal/bootstrap/wire_outbox.go`、`internal/platform/outbox/`、`internal/infra/webhook/`）。
-- Target 出口条件：①连接器端到端投递测试（create/update/deactivate 三类事件 + Bearer 凭据密文落库）；②调和漂移报告三类差异正确且修复留痕（PROV-011 验收）；③死信与人工重放演练留痕（INFRA-022 语义）；④JML 全链路回归（joiner→授权申请→mover→SoD 复检→leaver→下游停用+会话吊销）。待取证项：投递 Worker 落地（ADR-008 收敛）后的批大小/速率参数、字段映射模板默认集。
+- 代码事实：`internal/app/scim`、`internal/app/jml/orchestrator.go`、`cmd/scim-reconcile/main.go`、SCIM 路由与报告表。
+- 复验：`go test ./internal/app/scim ./internal/app/jml ./internal/transport/http/api/v1/scim -count=1`。
+- 出站/对账：`go run ./cmd/scim-reconcile --help` 核对当前参数后，对隔离下游执行 dry-run、分页、漂移、报告落库和重放。
+- 外部 IdP/SaaS 的真实兼容性未逐一验证；完整 JML 还需覆盖 HR/目录触发、禁用、会话撤销和下游回收。
 
 ## 复审条件
-
-出口条件满足后转 `[Current]`；若事件源脱离 Outbox 领域事件（如引入外部事件总线直连下游）或新增非 SCIM 出站协议族（LDAP 出站等），须复审本 ADR 并评估是否扩展事件清单。
+引入新的供给协议、自动修复策略、HR 权威源或跨区域身份复制时复审。将外部系统设为身份权威、删除本地租户边界或跳过 SoD 必须重新裁决。

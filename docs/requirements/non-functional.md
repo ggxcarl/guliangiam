@@ -1,234 +1,157 @@
+---
+doc_id: GL-IAM-REQ-003
+title: 非功能性需求
+version: 1.0.0
+status: draft
+owner: 产品负责人、测试负责人、安全负责人
+approver: null
+baseline: b90e114
+upstream:
+- GL-IAM-REQ-001
+downstream:
+- GL-IAM-ARC-002
+related:
+- docs/requirements/README.md
+- contracts/registries/slo.yaml
+- contracts/registries/dr.yaml
+- contracts/registries/lifecycle.yaml
+- contracts/registries/open-items.yaml
+classification: internal
+---
+
 # 非功能性需求
 
-> 目标态规范「非功能性需求」；写作约束见 [docs/README.md](../README.md)。
+| 版本 | 日期 | 编制/修改角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 产品负责人、测试负责人、安全负责人 | 重建性能、安全、可靠性、隐私与灾备口径，保留 PRIV/DR 全部编号 | 待评审 |
 
----
+## 1. 测量原则与性能目标
 
-## 1. 性能需求
+### 1.1 事实、目标与 SLA 分离
 
+当前没有本批执行的压测、生产监控或容量报告，因此以下数值不是实测结果，也不是对客户的性能承诺。[待确认] SRE 与测试负责人须在目标硬件、数据库版本、数据量、租户分布和网络条件下执行 L2/L3 测试；关闭条件是报告包含环境、数据集、预热、并发模型、分位计算、错误率、外部依赖和原始结果。
 
-### 1.1 量化性能阈值
+| 维度 | 旧稿/候选目标，统一为待实测 | 测量边界 |
+|---|---|---|
+| 管理 API | P99 < 500 ms | 正常列表/详情/写入，不含批量导入导出、报表和外部渠道；包含鉴权、租户过滤、DB 与审计的路径须分别记录 |
+| 认证 API | P99 < 100 ms、P50 < 30 ms | 明确是否含 Argon2id、MFA、外部 IdP、通知和风险查询；不得用剔除关键步骤后的数字替代端到端结果 |
+| OAuth/OIDC/SAML/CAS | P99 < 100 ms | 按 authorize、token、introspect、revocation、断言回调分别统计；外部 IdP 调用单列 |
+| PostgreSQL 点查/轻量过滤 | P99 < 30 ms | 指定索引、数据量、缓存命中、连接池和 RLS 谓词；不得从缓冲区理想情况外推全部查询 |
+| Redis 限流/缓存 | P99 < 5 ms | 同区域网络、Lua 脚本和集群拓扑；记录 Redis 故障与降级 |
+| 稳态吞吐 | ≥ 1000 req/s | 按请求组合、认证/协议/管理面比例、错误率和资源饱和点定义，不能以空路径压测代替 |
+| Casbin 单次评估 | P99 < 2 ms | 指定策略规模、租户 Enforcer、缓存命中和 ReBAC 叠加情况 |
+| JWT 签发 | P99 < 1 ms | 指定算法、密钥规模和 KMS/HSM 调用是否包含 |
+| Argon2id 校验 | P99 < 100 ms | 使用实际参数、CPU 配额和并发；同时测量登录吞吐与 DoS 风险 |
 
-以下阈值为生产承诺值，所有目标值须经 L2 压测报告校准后作为生产 SLO 对外冻结，冻结后变更需通过变更审批。
+[目标设计] 上述阈值只有在对应场景实测并经产品、SRE 和架构批准后，才能进入发布基线或合同 SLA。回归发现显著退化时须保留报告，不得通过提高阈值、删除慢查询或改变分位口径静默关闭。
 
-| 维度 | 指标 | 阈值 | 测量口径 |
-|------|------|------|---------|
-| 管理面（Admin API） | P99 响应时间 | **< 500ms** | 端到端 HTTP（网络 + DB + 鉴权），剔除批量导入/导出/报表类 |
-| 认证面（Auth API） | P99 响应时间 | **< 100ms** | 端到端 HTTP，含 Argon2id 密码校验、Casbin Enforce、JWT 签发 |
-| 认证面（Auth API） | P50 响应时间 | **< 30ms** | 同上 |
-| 协议面（OAuth/OIDC/SAML） | P99 响应时间 | **< 100ms** | authorize/introspect/token/revocation 端点 |
-| 数据面（DB） | PostgreSQL P99 查询 | **< 30ms** | 单条点查 + 轻量过滤 |
-| 安全中间件 | Redis 限流/缓存 P99 | **< 5ms** | SEC-003 分布式 Lua 脚本 |
-| **整体吞吐** | 全平台并发请求率 | **≥ 1000 req/s** | 持续稳态；峰值 burst 能力由自动扩容保障 |
-| Casbin Enforce | P99 单次评估 | **< 2ms** | 多 Enforcer + 域隔离热路径缓存命中 |
-| JWT RS256 签发 | P99 单次签发 | **< 1ms** | ≥2048 位 RSA 密钥（默认 2048） |
-| Argon2id 密码哈希 | P99 单次 | **< 100ms** | 用户口令路径 m=64MiB, t=1, p=NumCPU（alexedwards DefaultParams，`internal/infra/cred/argon2id.go`） |
+### 1.2 容量模型
 
-**测量分层**（本表定义非功能性测量的最小证据层级）：
+容量验收至少覆盖：租户数、每租户用户/组/应用/令牌/会话/审计日增量、热点租户、单对象关系元组、Webhook/Outbox 积压、支付与计量事件、AI 流式并发及存储放大。测试须包含长尾分页、深翻页、批量导入、审计搜索、风险信号和清理任务与在线流量并行的场景。
 
-| 层级 | 内容 | 能否作为生产 SLO |
-|------|------|-----------------|
-| L0 | 哈希/加密/UUID/策略缓存等纯函数 | 否，只用于回归 |
-| L1 | Repository/事务/索引/连接池 | 部分 |
-| L2 | HTTP API/登录/令牌/分页 | 是 |
-| L3 | 多实例/故障/恢复/峰值 | 是 |
+旧稿的“10 万租户、单租户 100 万用户、1000 并发认证、shared/bridged/dedicated 用户数与 QPS 映射”没有当前注册表或实测证据支撑，仅可作为容量访谈的候选假设，不作为验收上限或交付承诺。[待确认] 产品负责人和 SRE 须基于试点客户数据重新基线化；关闭条件是形成经批准的容量模型、饱和指标和超过阈值后的限流/拆分/迁移策略。
 
----
+## 2. 安全性要求
 
-## 2. 安全性需求
+### 2.1 认证、令牌与会话
 
+- 浏览器和原生交互应用使用 Authorization Code + PKCE S256；禁止 implicit grant 和未精确校验的 redirect URI。客户端凭据、JWT bearer、设备授权和 token exchange 按各自 grant 的验收条件测试，不与授权码流程混用。
+- 平台 access/refresh token 的形态、TTL、存储和校验以当前代码及 `contracts/registries/lifecycle.yaml`、`contracts/registries/short-lived-state.yaml` 为准。默认摘要值为 access token 60 分钟、refresh 最大 30 天、session 最大 30 天/短会话 24 小时；这些是注册的生命周期基线，不是所有应用或客户的统一合同值。[契约事实] `contracts/registries/lifecycle.yaml` `tokens`。
+- Refresh token 必须旋转、绑定 family、检测重用并支持撤销；会话撤销、用户禁用、密码变更和管理员强制下线的联动须在真实请求中验证。跨副本吊销时延纳入 RISK-012。
+- JWT 按用途/profile 验签，检查算法白名单、`kid`、密钥状态、`iss`、`aud`、`exp`、`nbf` 及相应 profile 的额外约束。平台不透明 access/refresh token 不因名称中含 token 就套用 JWT claim 规则。
+- ID Token 仅在授权请求携带 `nonce` 时要求回显并精确校验；DPoP nonce 是独立挑战机制。`private_key_jwt` 与 JWT Bearer assertion 分别按客户端认证和授权 grant 校验，`jti` 防重放；客户端断言不替代授权 grant。
+- `client_secret_jwt`（HS256）为永久非目标：不得注册、宣告、接受或以新增 KMS 能力为由自动重开；重开须正式决策。该边界与 AUTH-023 一致。
+- MFA、step-up、trusted device、remember-me、密码历史和恢复码按对应 AUTH/USER/RISK 条目验收；敏感操作所需 AAL2/scope 的当前缺口以 `contracts/registries/open-items.yaml` 为准，不能仅凭“已有 MFA 页面”判定完成。
 
-### 2.1 合规基线
+### 2.2 传输、密码与密钥
 
-| 控制域 | 量化阈值 | 依据 |
-|--------|---------|------|
-| 等保 | **等保 2.0 三级** | 国家信息安全等级保护三级认证（GB/T 22239-2019） |
-| 审计合规 | **SOC 2 Type II** | 美国注册会计师协会服务组织控制报告，连续审计期 ≥ 12 个月 |
-| 隐私合规 | **GDPR 全适用** | 欧盟通用数据保护条例，含第 25 条设计默认、第 32 条安全处理、第 30 条处理活动记录（records of processing activities） |
+[代码事实] 主服务在启用 TLS 证书时可配置进程 TLS，生产最低 TLS 1.3，见 `internal/bootstrap/server.go`；`TLS_CERT_FILE`、`TLS_KEY_FILE`、`TLS_CLIENT_CA_FILE` 的语义以 `contracts/registries/env.yaml` 和当前代码为准。若由 Ingress/LB 终止 TLS，外部 TLS 版本、HSTS、证书链、HTTP 跳转和密码套件属于部署验收，不能从进程配置推断“全链路 TLS 1.3”。
 
-### 2.2 身份与令牌
+[代码事实] 用户口令与 Client Secret 使用不同 Argon2id 参数，核查入口为 `internal/infra/cred/argon2id.go`、`internal/platform/crypto/client_secret.go`；组织密码策略、历史和过期规则按 AUTH-004/007/008/069/070/071 验证。旧稿“所有密码统一至少 14 位、90 天过期、四类字符”未在本批核对其是否适用于全部组织和入口，因此不得作为当前统一事实；若作为安全基线，须由安全负责人确认默认值、覆盖范围和兼容性后写入策略契约。
 
-- 浏览器和移动端使用 Authorization Code + PKCE S256；**严格禁止 implicit grant 和未校验的 redirect URI**
-- Access Token 短时有效（默认 60 分钟），Refresh Token 必须旋转、绑定 family、检测重用并支持主动吊销（默认 30 天最大 TTL）
-- **JWT 按用途/profile 校验**：对实际 JWT 验签并校验算法白名单、`kid` 与密钥状态，再按对应 profile 校验 `iss`、`aud`、`exp`、`nbf` 等 claim；不得把单一 claim 集合套用到所有 JWT
-- **Access Token / Refresh Token**：不得仅因采用 JWT 就要求 `nonce`。平台 Access / Refresh Token 采用 `gl_pat_` / `gl_prt_` 前缀的不透明令牌，不做 JWT claim 校验；Access Token 按服务端状态、过期与吊销规则验证，Refresh Token 绑定 family、强制旋转并检测重用
-- **客户端 assertion**：`private_key_jwt` 及 JWT Bearer assertion 按客户端认证或授权 profile 校验 `iss`、`sub`、`aud`、`exp`、`jti` 与签名头；以 `jti` 做一次性重放保护，`nonce` 不是通用必填 claim
-- **`client_secret_jwt`（HS256；B2，2026-12-05）永久非目标**：不支持、不在 discovery 宣告，也不得作为受支持的客户端 assertion 进入验签流程；注册与运行期拒绝契约见功能需求的 JWT 客户端认证条款。安全理由是 client secret 仅以 Argon2id 哈希保存，而 HS256 验签需要原始 secret，且没有可用于该路径的 DB 托管 KEK/KMS；后续 KMS 能力不自动重开此非目标，重开须另行正式决策
-- **ID Token / OIDC profile**：授权请求携带 `nonce` 时，ID Token 必须回显该值且验证时精确匹配；授权请求未携带时不把 `nonce` 设为必填。入站 OIDC 验证同样以预期 nonce 为条件，不向其他令牌或 assertion 扩散该规则
-- **DPoP proof nonce**：是 DPoP 证明的独立服务端挑战/重放机制，不得与 OIDC ID Token 的 `nonce` 混用
-- **ID Token 签名算法由应用 `token_signing_method` 选择**（封闭枚举 `RS256` / `SM2-SM3`，事实源 `internal/platform/jwks/id_token_algorithms.go`；RSA 密钥不低于 2048 位（默认 2048，常量 `jwtSigningKeySize`），见 `internal/bootstrap/wire_jwks_keys.go` 与 `internal/platform/jwks/manager.go`）。密钥轮换宽限期 ≥ 2 × max token TTL = 60 天（ADR-015）
-- MFA 优先 WebAuthn，TOTP 为兼容方式；恢复码只展示一次且只存哈希
+- 生产根密钥由批准的 KMS/Vault/HSM 或当前支持的密钥机制托管，不得进入源码、镜像、ConfigMap、日志、事件或 API 响应。密钥轮换、retired 保留、重加密和吊销按 ADR-015 与 lifecycle 执行；注册的轮换重叠和 retired 删除宽限均为 60 天，实际操作须验证旧令牌/旧密文仍可处理到规定时点。
+- Provider、Webhook、LDAP、支付等需要可逆读取的 secret 使用当前信封加密或批准机制；Client Secret 与用户密码使用单向哈希，不得为了“统一加密”改为可逆存储。
+- 加密能力缺失、国密能力位不满足或 KMS 不可用时按配置 fail-fast、拒绝启用或显式降级；禁止静默回退到较弱算法。PRIV-009 和 DR-004 分别保留其 P0/P1 语义。
 
-### 2.3 传输与密码安全
+### 2.3 授权、租户与审计
 
-| 项目 | 量化阈值 |
-|------|---------|
-| **传输层** | **TLS 1.3 全链路强制**（HTTP → HTTPS 301；HSTS `max-age=63072000; includeSubDomains; preload`）；TLS 1.2 仅允许作为 FAPI 2.0 兼容降级路径且必须 mTLS |
-| **密码哈希** | **Argon2id 双路径参数**：用户口令 m=64MiB, t=1, p=NumCPU（alexedwards DefaultParams，`internal/infra/cred/argon2id.go`）；Client Secret m=64MiB, t=3, p=2（`internal/platform/crypto/client_secret.go`）。密码最低长度 ≥ **14 位**，强制大小写 + 数字 + 特殊字符四类，密码历史回溯默认 5 条（新写入 argon2id + pepper，遗留 SHA-256 历史仅兼容校验），密码过期默认 90 天 |
-| **密码泄露检查** | Have I Been Pwned k-匿名协议（P2 优先级），命中即强制重置 |
-| **密钥托管** | 生产根密钥由 KMS/Vault 管理（ADR-009/015），禁止写入代码、镜像、ConfigMap、日志或 CI 输出；密钥从 JWKS 移除（retired）到物理删除的宽限期 ≥ 60 天 |
+请求安全链至少覆盖限流/WAF/请求体限制、会话、UUID 校验、拒绝审计、CSRF、可信租户解析、强制改密、APIAuthorization、ReBAC、ScopeAuthorizer 和 TenantFilter。AI 数据面、协议面和自助端点走各自明确登记的链路。[代码事实] `internal/bootstrap/chi.go`。
 
-### 2.4 租户与授权
+PostgreSQL 事务设置租户 GUC，RLS 缺省 fail-closed；数据库角色不得为 superuser 或 `bypassrls`，启动检查失败应拒绝运行。MySQL 无同等 RLS，必须验证每个仓储的显式 `organization_id` 谓词，不能用 PostgreSQL 测试替代。组织树、父链、scope ticket、平台管理员和模拟登录均不得绕过资源归属与对象级授权。
 
-- 所有组织资源默认带 `organization_id`，跨组织查询必须显式授权、显式参数和独立审计
-- 授权顺序固定：认证 → 租户解析 → 资源归属 → 业务状态 → 策略评估 → 审计 → 执行
-- Casbin 负责策略执行，不替代应用层租户隔离；授权异常必须 fail-close
+所有 SQL 参数化，动态排序字段、SCIM 属性和过滤器使用白名单；跨租户窄读、批量查询、导出、缓存键和搜索索引同样必须带租户条件。安全拒绝、跨租户尝试、策略执行错误、密钥操作和高风险写操作按审计契约留痕，审计失败是否阻断业务由对应写路径的事务/安全要求决定，不得静默丢审计。
 
-### 2.5 数据和供应链
+### 2.4 供应链与安全响应
 
-- Provider/Webhook/LDAP 等需可逆读取的 Secret 使用 **AES-256-GCM envelope encryption**（数据密钥 per-Secret、主密钥由 KMS/Vault 托管）；OAuth Client Secret 必须写入 `app_client_secrets.secret_hash`，`app_oauth_config.client_secret_hash` 仅作 legacy 兼容读取；Client Secret 使用 Argon2id 单向哈希，不纳入信封加密
-- 所有 SQL 参数化，动态列名/排序字段/SCIM 属性使用白名单
-- 依赖必须锁版本，执行 SAST/SCA 扫描；每次 release 使用 Syft 生成 SPDX JSON SBOM，随 release 归档并校验产物完整性（工具与门禁口径见《开发规范手册》9.9 与 AC-SEC-006）
-- 依赖扫描阈值：**高危漏洞（CVSS ≥ 7.0）必须在 72 小时内修复或提供受控例外**；严重（CVSS ≥ 9.0）必须 24 小时内响应
+依赖锁定，CI 执行 SAST/SCA、漏洞和镜像检查；发布 SBOM、制品签名/证明和 digest 的具体要求以发布工程当前配置为准。[代码事实] `.github/workflows/ci.yml`、`.github/workflows/release.yml`、`scripts/`。存在扫描任务不等于当前无高危漏洞，须查看对应提交的真实结果。
 
-### 2.6 安全域总览
+旧稿“CVSS ≥7.0 在 72 小时内修复、≥9.0 在 24 小时内响应”保留为**待安全负责人批准的响应目标**，不是已达成记录；批准时须明确例外、补偿控制、客户通知和修复时限。任何高危例外必须有责任人和到期日，不得通过忽略扫描或提高基线长期隐藏。
 
-| 安全域 | 需求 |
-|--------|------|
-| 认证安全 | 纵深防御（6 层：网络→传输→认证→授权→令牌→数据） |
-| 传输安全 | **TLS 1.3 全链路 + HSTS + CSRF 双提交 Cookie** |
-| 密码安全 | **Argon2id（双路径参数见 §2.3）+ ≥14 位 + 密码历史 5 条 + 90 天过期 + HIBP** |
-| 令牌安全 | PKCE S256 + DPoP + Token Rotation + 重用检测 + **RS256 ≥2048 位密钥** |
-| 授权安全 | Casbin v3 + 多 Enforcer + 域隔离 + 热刷新 |
-| 数据安全 | UUIDv7 + 参数化查询 + Schema 隔离 + 敏感字段 AES-256-GCM 字段级加密 |
-| 网络安全 | IP 黑白名单 + 分布式速率限制（Redis/Lua）+ CSRF + WAF |
-| 审计安全 | 全链路审计 + OTel 追踪 + Prometheus 监控 + WORM 归档 |
-| 防暴力破解 | 账号锁定（**5 次失败 / 15 分钟窗口 / 锁定 30 分钟**）+ 通用错误（防枚举） |
+## 3. 可用性、可靠性与恢复
 
----
+### 3.1 已登记 SLO 与实测边界
 
-## 3. 可用性与可靠性
+[契约事实] `contracts/registries/slo.yaml` 使用 28 天滚动窗口，登记管理面可用性 99.5%、认证面 99.9%、认证业务口径 99.9%、协议面 99.9%；这些是 SLO 目标和错误预算定义，不是当前可用率或客户 SLA。其成功/排除口径不同：进入业务路由的请求按 `<500` 统计，特定 4xx、429、WAF/限流未进入业务路由的请求按注册表处理；认证业务口径剔除用户凭错类失败。
 
+[待确认] SRE 须提供目标环境的 Prometheus 数据、错误预算和燃烧率记录。没有连续观测窗口时只能写“暂无实测基线”，不得宣称达到几个九或据此承诺赔偿。
 
-### 3.1 SLA 与 RTO/RPO
+### 3.2 运行可靠性要求
 
-服务可用性 SLO 与错误预算以 `contracts/registries/slo.yaml` 为唯一事实源（复现：`python3 scripts/check-registry-sync.py --strict`）。RTO/RPO 三档与演练频率以 [`contracts/registries/dr.yaml`](../../contracts/registries/dr.yaml) 为唯一事实源（同一复现命令）；恢复机制见 [backup-dr.md §7](../operations/backup-dr.md#7-rtorpo-三档与恢复演练)。§6.2 与 §6.3 只保留需求条目、场景、依赖机制与归档要求。
+| 能力 | 需求与失败处理 | 验证锚点 |
+|---|---|---|
+| 健康检查 | `/healthz` 用于存活与加密能力状态；`/readyz` 执行当前驱动 DB 检查并受 metrics token 保护；不能把进程存活等同于外部依赖全部可用 | 正常、DB 故障、加密能力缺失、token 错误、探针不暴露秘密 |
+| 优雅停机 | 收到 SIGINT/SIGTERM 后停止接收新请求，在明确超时内排空在途请求，关闭 worker/连接；超时后强制退出并保证可恢复 | 当前静态证据未确认显式 HTTP `Shutdown`，须先核实实现，再做滚动发布和长请求测试 |
+| 数据库连接 | 连接池、超时、重连、事务回滚和连接归还必须正确；不得把池耗尽或上下文取消误记为业务成功 | 连接中断、慢查询、死锁、事务回滚、池耗尽与恢复 |
+| 外部依赖 | IdP、支付、短信、AI、KMS、DNS、LDAP 等设置连接/读取/总超时、有限重试、取消和必要的死信；重试须带幂等或去重 | 超时、5xx、限流、断连、重复响应、乱序和未知提交结果 |
+| 后台任务 | 获取租约、心跳/超时、owner+fencing、分批、重试、dead letter 和告警；多实例不得重复产生不可控副作用 | 双实例、worker 崩溃、租约过期、DB 断连、重复投递和积压恢复 |
+| 幂等与并发 | 管理写请求按 ADR-018 使用规范化 UUIDv7/ULID key，按可信 org、subject、path、method 和请求指纹隔离；同键不同体 409，执行中 409+Retry-After；revision 冲突不得覆盖他人更新 | 同键重放、并发同键、不同 body、key 过期、409/412 和前端恢复 |
+| 启动与迁移 | 服务默认不自动迁移/播种；显式开关、迁移账本、checksum、完整性校验和生产哨兵检查按启动契约执行 | 空库拒绝、已初始化库跳过、显式迁移/播种、账本断裂和 checksum 漂移 |
+| 可观测性 | 请求/追踪 ID、结构化日志、指标和告警覆盖认证、授权、DB、Outbox、支付、计量和密钥；日志脱敏且不记录明文 token/密码/秘密 | 故障注入下可定位租户/请求而不泄露敏感内容；指标标签基数受控 |
 
-### 3.2 可用性特性清单
+### 3.3 灾备目标
 
-| 需求 | 描述 |
-|------|------|
-| 优雅关闭 | SIGINT/SIGTERM 信号处理，完成进行中请求（超时上限 30s）后关闭 |
-| 存活检查 | `GET /healthz`，用于容器探针；响应体同时披露加密能力位 `status`/`profile`/`missing`/`degraded`；`CRYPTO_PROFILE=gm` 且必需能力缺失时进程在监听前 fail-fast（端点不可达），仅 `gm_tls` 缺失时 200 `status=degraded`；`unavailable`→503 仅覆盖已发布报告的防御/注入用例 |
-| 就绪与版本信息 | `GET /readyz` 为 readiness（执行当前驱动 DB Ping，需 `X-Metrics-Token`）；`GET /api/v1/system/version` 返回版本与构建信息（`internal/transport/http/api/v1/system/handler.go`） |
-| 故障恢复 | 中间件 Recoverer 捕获 panic，返回 500 + 审计记录 + Prometheus 指标 |
-| 数据库连接 | pgx 连接池（min=4, max=20），自动重连，连接检查 P99 < 100ms |
-| Schema 迁移 | 声明式 Schema 唯一源，生成器产出版本化迁移与回滚（ADR-022）；生产禁用自动迁移 |
-| RADIUS 可选 | 环境变量控制启停，不影响主服务 |
-| 外部集成兜底 | 所有外部集成（IdP/支付/短信/Webhook）强制超时（HTTP connect=5s, read=10s）、指数退避（2^n × 100ms，n≤5）、死信队列、人工重放入口 |
-| 幂等保证 | 高风险写操作支持幂等键（24 小时 TTL）和 `ETag`/`If-Match`，避免重试造成重复创建或并发覆盖 |
+[契约事实] `contracts/registries/dr.yaml` 登记：L1 单 Pod/实例故障 RTO `<1m`、RPO `0`、每月演练；L2 数据库主库故障 RTO `<5m`、RPO `<5m`、每季度演练；L3 数据库损坏 RTO `<4h`、RPO `<15m`、每季度 PITR 抽样及年度跨场景演练。以上均为目标值，不代表当前环境已具备 Patroni、同步副本或通过演练。
 
-**演练硬性要求**：记录检测时间、恢复时间、实测 RTO/RPO 与目标值差距、数据一致性核验（校验和比对）、告警证据与整改负责人。实测未达标即登记差距项并追踪至关闭。审计事件必须可靠写入；异步投递采用 Outbox（ADR-008），消费端必须幂等。
+[代码事实] `scripts/operations/backup.sh` 和 `restore.sh` 提供物理基备、WAL 相关备份及校验/解密/路径检查；脚本不会自动完成所有后续 WAL 拉取、PITR、表空间重映射或定期演练。真实 RTO/RPO 必须从故障或恢复开始到业务验证完成计时，并核对数据一致性、审计链、迁移账本和密钥可用性。
 
----
+每次演练记录环境、备份点、WAL 连续性、检测/决策/恢复时间、实测 RTO/RPO、校验和、告警、数据差异、整改责任人和批准人。未达标项进入 OPEN 或缺陷，不得改写目标或只报告“脚本执行成功”。
 
-## 4. 可扩展性与可维护性
+## 4. 可维护性、兼容性、可移植性与前端/可观测质量
 
+1. **分层与边界**：`domain` 不依赖 app/infra/transport，`app` 不依赖 infra/transport，SQL 仅位于允许的 infra/platform 维护边界；IAM 核心 UoW 不反向依赖 AI/Commerce。以 `scripts/check-layers.sh`、`scripts/check-module-boundaries.sh --strict` 为准。
+2. **契约生成**：Schema、DDL、迁移、前端类型、OpenAPI、注册表投影和生命周期覆盖必须可重复生成并通过零差异检查；禁止手改生成物。
+3. **多方言**：PostgreSQL 是唯一产品、安全和升级基线；MySQL 为独立 SQL 与显式租户隔离的镜像方言，能力边界以 ADR-023、OPEN-API-105/106 和真实回放为准。GaussDB/openGauss/KingbaseES 是 PG 复用部分适配候选，不能互证完整支持。
+4. **模块化**：Provider、认证方式和存储等通过端口/策略扩展；新增域不得让核心业务按具体厂商分支。物理拆库拆服务必须另行满足数据外键、异步一致性、网络契约、迁移所有权和跨域观测条件，不能由 Go 包依赖检查直接推断可拆分。
+5. **前端性能与可访问性**：路由懒加载、首屏字节预算、代码分割、缓存失效和长列表性能按当前门禁及实测报告执行；预算数值由 `scripts/check-bundle-budget.py` 和对应基线维护，不在本文复制。表单、弹窗、错误提示、键盘操作、焦点、对比度和响应式视口须纳入关键旅程验收。
+6. **国际化**：zh-CN、zh-TW、en 的语义与其他语言回退状态分别核验；键齐全不代表人工翻译完整。时间、数字、货币、时区和错误文案不得因语言切换改变业务含义。
+7. **可测试性**：核心安全、支付、计量、迁移和并发路径必须有可重复的自动化测试及隔离数据；测试不得连接共享开发库执行清表或迁移。覆盖率须说明统计范围，CI 阈值不是当前实测百分比，静态“页面覆盖”也不是代码覆盖率。
 
-| 需求 | 描述 |
-|------|------|
-| 架构可扩展 | Clean Architecture 分层，领域层不依赖基础设施；新增域无侵入（依赖注入 + 接口反转） |
-| Provider 可扩展 | 统一 Provider 通过 `providers.ProviderStrategy` 扩展族内语义；存储后端实现 `storage.Provider`，组织级存储通过 `resources.StorageProvider` / `resources.StorageProviderResolver` 端口解析，核心业务不按具体类型分支 |
-| 权限可扩展 | 多 Enforcer 架构，支持自定义 Casbin 模型（`r = sub, dom, obj, act`），热刷新 < 500ms |
-| 数据库可扩展 | PostgreSQL 为产品数据库基线（ADR-023）；MySQL 仅作为 infra 镜像方言，能力差异与运行期边界以 ADR-023 和 `contracts/registries/open-items.yaml` 为准；大表先建立 TTL、归档与容量指标，逐表满足 [ADR-011](../adr/ADR-011-time-partitioning.md)「验证证据」全部出口条件后，按 `EXPLAIN (ANALYZE, BUFFERS)` 与迁移锁评估证据启用时间分区；分区周期按写入速率与归档频率裁决，不预设月分区 |
-| 监控可扩展 | OpenTelemetry + Prometheus，支持自定义指标注册；自定义指标须自带标签集约束（≤ 10 维） |
-| 前端可扩展 | API v1 限界上下文模块，懒加载路由；首屏请求字节与 ratchet 预算以 `scripts/check-bundle-budget.py` 门禁输出为准（统计口径与复现命令见 `docs/design/frontend/testing.md`「首屏字节预算」） |
-| 代码规范 | Go lint + errcheck + gosec 全门禁；函数圈复杂度 ≤ 15；包依赖 ≤ 4 层 |
-| 可观测性 | 每请求 trace_id 全链路贯通；错误码与协议面注册事实统一以 `contracts/registries/*.yaml` 为唯一机器可读源（错误码声明为 `contracts/registries/errors.yaml`；复现：`python3 scripts/check-registry-sync.py --strict`）；Go 常量、手册与生成文档均为投影，禁止硬编码或另立事实源 |
-| DB-REQ-005 | 多数据库支持：主键统一 UUIDv7，由应用层生成，数据库不设库函数默认值；仓储 SQL 按方言隔离 |
+## 5. 隐私与数据权利需求
 
----
-
-## 5. 合规与隐私
-
-
-### 5.1 合规控制矩阵（量化阈值版）
-
-| 控制域 | 需求 | 量化阈值 | 验收证据 |
-|--------|------|---------|---------|
-| **身份鉴别** | MFA、Argon2id、会话安全属性 | 密码 ≥ 14 位 + Argon2id；MFA 启用率 ≥ 90%（平台目标） | 登录/MFA 测试和配置扫描报告 |
-| **访问控制** | RBAC、租户隔离、最小权限、fail-close | 跨租户访问审计覆盖率 100%；Casbin deny 路径 fail-close 测试 | 越权测试和策略审计报告 |
-| **安全审计** | 高风险操作可追溯 | 记录 actor/目标/时间/IP/request_id/耗时；审计记录保留 ≥ 1 年（商业合规 ≥ 3 年），WORM 归档（不可篡改） | records 查询和审计演练（每季度） |
-| **数据保护** | TLS、字段加密、日志脱敏、Secret 托管 | **TLS 1.3 全链路**；敏感字段 AES-256-GCM 加密；日志中 PII 脱敏（正则覆盖 email/phone/ip）；Secret 不入日志/ConfigMap/CI | 密钥清单和日志扫描（每日自动化） |
-| **隐私权利** | 访问/更正/导出/冻结/擦除 | **DSAR SLA 30 天**；同意记录版本化；数据可携导出（JSON Lines + 校验和）；删除请求 30 天内完成匿名化（privacy_erasure） | 数据生命周期测试报告 |
-| **可用性** | 备份、RTO/RPO、恢复和故障演练 | 三档目标与硬闸以 `contracts/registries/dr.yaml` 为准；演练剧本可复现 | 恢复报告（按档位归档） |
-| **供应链** | 锁版本、SAST/SCA、SBOM 和依赖审查 | **高危漏洞 CVSS ≥ 7.0 在 72h 内修复**；严重 CVSS ≥ 9.0 24h 响应；每 release 产出并校验 SPDX JSON SBOM | CI/release 证据归档 |
-| **合规认证** | 等保 2.0 三级、SOC 2 Type II、GDPR | **等保 2.0 三级**认证；**SOC 2 Type II** 连续 12 个月审计报告；GDPR 第 25/30/32 条合规 | 认证证书 + 年度合规审计报告 |
-
-### 5.2 DSAR 工作台 [PRIV-001 ~ PRIV-010]
-
-> 核心要点：
-- 统一的隐私权利请求工作台（访问/更正/冻结/擦除/可携/撤回同意）
-- **SLA 时钟 ≤ 30 天**、状态机与全程审计
-- 同意记录独立建模并版本化
-- 数据可携导出包（JSON Lines/CSV + 清单 + 校验和）
-
-| 需求编号 | 需求描述 | 优先级 |
-|----------|---------|--------|
+| 需求编号 | 可验证需求 | 优先级 |
+|---|---|---|
 | PRIV-001 | 系统必须提供统一 DSAR 工作台（访问/更正/冻结/擦除/可携/撤回同意），SLA ≤ 30 天，状态机与全程审计 | P0 |
 | PRIV-009 | 加密算法合规：国密 SM2/SM3/SM4 为可选能力位，能力缺失时拒绝启用而非静默降级（ADR-031） | P0 |
 | PRIV-010 | 个人数据驻留：存储与处理限声明区域，跨区域不复制个人数据，跨区域访问受控并审计 | P0 |
 
-### 5.3 数据驻留
+DSAR 的 30 天是需求与 `lifecycle.yaml` 的当前处置目标，不自动等于所有法域的法定期限，也不证明组织已建立合法处理流程。[外部输入] 法务/隐私负责人须按客户所在法域确认告知、同意、访问、更正、删除、冻结、可携、撤回、未成年人和跨境规则。
 
-租户个人数据的存储与处理在其声明区域内完成（组织通过 `organizations.region_code` 声明区域，联动 `deployment_regions`），跨区域访问受控并审计（PRIV-010），区域间**不复制个人数据**（去标识聚合统计除外）。详细区域桶模型与复制语义见 [multi-region.md §1-§2](../architecture/multi-region.md)。
+访问/导出须校验请求人身份、授权范围和请求状态，导出包包含清单、校验和与必要的数据字典，并对下载链接、过期和重复下载进行控制。更正不得破坏审计证据；擦除按 [data.md](data.md) 的匿名化、凭证/会话失效和审计骨架保留规则执行。拒绝、部分完成、逾期和例外均须记录原因及审批，不得把“提交申请”当作“权利已履行”。
 
----
+## 6. 灾难恢复与区域需求
 
-## 6. 容量与灾备
-
-
-### 6.1 支撑容量阈值
-
-| 维度 | 阈值 | 说明 |
-|------|------|------|
-| **租户总数** | **≤ 100,000（10 万）** | 全平台租户上限，shared 档 + bridged + dedicated 合计 |
-| **单租户用户数** | **≤ 1,000,000（100 万）** | dedicated 档独立实例目标；shared 档单租户建议 ≤ 10 万触发 dedicated 迁移评估 |
-| **并发认证请求** | **≥ 1,000 并发** | 认证面同时在途请求数（稳态）；峰值 burst 由自动扩容保证 ≥ 3× 稳态 |
-| **单租户峰值 QPS** | **≤ α × C_n** | α 的取值由 multi-region.md §4 冻结；C_n = 单实例容量 × n × 超卖比 |
-| **审计日增量** | **A_tenant ≤ 分区/归档预算** | records 表在满足 ADR-011 出口条件后按证据启用时间分区；日增量超限触发 dedicated 迁移评估（multi-region.md §4） |
-| **单租户存储预算** | **≤ S_u × U × os_store** | S_u = 每用户存储占用，os_store = 索引+碎片放大（默认 1.3） |
-
-### 6.2 RTO/RPO 三档
-
-| 档 | 场景 | 依赖机制 |
-|----|------|---------|
-| L1 | Pod / 单实例应用故障 | K8s 自愈（探针） |
-| L2 | 数据库主库故障 | Patroni 自动 failover + 同步副本 |
-| L3 | 数据库损坏 | PITR（物理基备 + WAL）或逻辑恢复 |
-
-> 注：三档 RTO/RPO 数值与演练频率以 [`contracts/registries/dr.yaml`](../../contracts/registries/dr.yaml) 的 `tiers[].rto` / `tiers[].rpo` / `tiers[].drill_frequency` 为唯一事实源（复现：`python3 scripts/check-registry-sync.py --strict`），本条不复写数值。跨区域灾备目标单独声明，且不得优于对应档位硬闸（DR-002 验收 3）。
-
-| 需求编号 | 需求描述 | 优先级 |
-|----------|---------|--------|
+| 需求编号 | 可验证需求 | 优先级 |
+|---|---|---|
 | DR-001 | 控制面与数据面分离：控制面仅持租户注册表/套餐/区域路由等 L2 元数据，数据面区域自治（ADR-031） | P0 |
 | DR-002 | 跨区域复制按数据分级白名单执行；RTO/RPO 必须满足 `contracts/registries/dr.yaml` 对应档位硬闸 | P0 |
 | DR-003 | BYOK/HYOK 密钥主权：密钥材料留在租户 KMS/HSM，不得跨区域传输，加解密路由到密钥所在区域 | P1 |
 | DR-004 | 国密能力位（SM2/SM3/SM4）可选，不替换国际算法默认值（ADR-031） | P1 |
 | DR-005 | 灾备演练按三档频率执行并归档；实测 RTO/RPO 未达标必须登记差距并追踪至关闭 | P1 |
 
-### 6.3 演练要求
+区域与多活的具体产品档位、复制拓扑和客户承诺尚未由本批证据证明。[待确认] 架构负责人、SRE 与法务须共同确认 `region_code` 的实际约束、控制面元数据范围、跨区域访问审批、审计归档、密钥路由和故障切换条件；关闭条件是目标区域的数据流图、部署清单、跨境意见和故障/恢复实测一致。
 
-> 演练频率以 `contracts/registries/dr.yaml` 的 `tiers[].drill_frequency` 为准；各档归档要求如下。
+## 7. 合规声明边界
 
-| 档 | 归档要求 |
-|----|---------|
-| L1 | 演练报告归档 ≥ 1 年 |
-| L2 | 演练报告归档 ≥ 1 年 |
-| L3 | 演练报告 WORM 归档 ≥ 3 年 |
+不得仅凭存在密码策略、MFA、审计、加密、DSAR 或区域字段，宣称通过等保 2.0 三级、SOC 2 Type II、GDPR 认证或其他审计。技术控制、法律义务和正式认证是三个不同结论。
 
-演练硬性要求：记录检测时间、恢复时间、实测 RTO/RPO 与目标值差距、数据一致性核验（校验和比对）、告警证据与整改负责人。实测未达标即登记差距项并追踪至关闭。
-
-### 6.4 租户隔离分级套餐容量映射
-
-| 套餐 | 推荐租户规模 | 隔离边界 | 最大并发认证 | 备份频率 |
-|------|------------|---------|------------|---------|
-| shared | ≤ 10 万用户 | 行级 + RLS | ≤ 200 | 每日增量 + 每周全量 |
-| bridged | ≤ 50 万用户 | Schema | ≤ 500 | 每日增量 + 每周全量 |
-| dedicated | ≤ 100 万用户 | 独立实例 | ≤ 1000 | 实时 WAL + 每 4 小时全量快照 |
-
----
-
-## 7. 验收条件引用
-
-需求优先级、编号分配与保留号段治理见 [需求总纲 §4「需求编号治理」](README.md#4-需求编号治理)；具体验收条目唯一登记于 [acceptance-criteria.md](../acceptance-criteria.md)。
+[外部输入] 合规负责人须提供适用标准/法域、资产与服务边界、控制矩阵、审计期间、整改证据和正式报告；证书或许可还须核对主体、范围、有效期和认证机构。市场材料、合同和安全问卷只能引用经批准且仍在有效期内的证据。

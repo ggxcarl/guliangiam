@@ -1,36 +1,46 @@
-# ADR-024: ReBAC 关系元组授权（OpenFGA 兼容 API + PostgreSQL 自研存储适配）
+---
+doc_id: GL-IAM-ADR-024
+title: ReBAC 关系元组授权
+version: 1.0.0
+status: draft
+owner: 架构负责人
+approver: null
+baseline: b90e114
+upstream: []
+downstream: []
+related: [internal/app/rebac/evaluator.go, internal/app/rebac/evaluator_test.go, internal/domain/rebac, internal/transport/http/api/v1/rebac/routes.go, internal/infra/postgres/rebac, internal/infra/mysql/rebac]
+classification: internal
+---
 
-- 状态：[Current]/[Target] — 存储适配器、关系求值器与 OpenFGA 兼容 API 已落地并挂路由；P99 压测与 Zookie 一致性为 Target（出口条件满足后转 [Current]）
-- 日期：2026-09-14
-- 关系：叠加 ADR-003（Casbin 端点级策略）与 ADR-016（RLS 租户兜底），不替换任一方；决策顺序唯一正文见 `architecture/layers.md` §5
+# ADR-024：ReBAC 关系元组授权
+
+| 版本 | 日期 | 角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 架构负责人 | 记录精确匹配、全量取元组和性能/一致性缺口 | 待评审 |
+
+**决策状态：Current**——namespace/tuple CRUD、check/expand/batch-check 与叠加授权链存在；**Target**——完整关系语义、Zookie 一致性、规模和性能；不得称为完整 OpenFGA/Zanzibar 实现。
 
 ## 背景
-
-SRS REBAC-001~008、REBAC-010 要求对象级细粒度共享能力：关系元组 `(user, relation, object)`（REBAC-001/002）、对象树继承（REBAC-003）、组嵌套（REBAC-004）、Zookie 写后读一致性（REBAC-005）、Why 溯源（REBAC-006）。Casbin 仍承载粗粒度「主体→角色→资源类型→动作」策略（`internal/infra/casbin/manager.go`），ReBAC 已作为对象级授权的叠加层落地：关系元组存储/求值器/OpenFGA 兼容 API 均已实现（见验证证据），不再只是「无承载落点」的规划。目标态数据落点为 `relation_tuples` / `relation_namespaces`（[3.2](../architecture/data-model.md#32-repository-约定)，目标表 `relation_tuples` / `relation_namespaces` 已随生成式 V1 基线声明；运行时求值与粒度展开见本 ADR 验证证据）；决策顺序与三分工唯一正文在 [layers.md §5](../architecture/layers.md#5-授权决策顺序)；[security-model §5](../architecture/security-model.md#5-权限决策基础引用) 只做引用索引。
+Casbin 适合端点级角色和动作，却不适合表达“用户属于某组、组继承文件夹角色、资源共享给某主体”等对象级关系。需要关系元组、namespace 规则、递归展开和写后读一致性，同时避免再引入独立身份或租户真值源。
 
 ## 决策
+- API 采用 OpenFGA 兼容方向：check、expand、batch-check、元组写入和 namespace/version 管理；真实路由与权限以注册表为准。
+- 元组和 namespace 存于 PG/MySQL 仓储，复用组织列、事务和备份；不部署独立 OpenFGA 服务。
+- Casbin allow 后执行对象级 ReBAC；deny 覆盖 allow，引擎或 namespace 故障 fail-closed/503。ReBAC 不负责租户边界、字段权限或替代 RLS。
+- 组嵌套复用现有 groups 与 `subject_relation`，不重建第二套组身份。
+- 当前求值器的通配符、继承深度、环检测和 Zookie 行为必须以实际测试为准；未实现语义应明确拒绝或标注，而不是返回 allow。
 
-1. **API 形态采用 OpenFGA 兼容语义**：`check` / `write`（元组批量写删）/ `expand`（展开链路）/ `batch check` / `list-objects`（双向枚举，REBAC-002 验收 3）接口与 Zookie 一致性令牌语义对齐 OpenFGA 公开 API；authorization model（命名空间与关系展开规则）以 JSON 定义并版本化于 `relation_namespaces`（`relation_defs` + `version`，REBAC-010）。
-2. **不引入独立 OpenFGA 服务进程，存储适配自研并复用 PostgreSQL**：元组与命名空间存 `relation_tuples` / `relation_namespaces`（7.8.2），复用既有连接池、租户列 `organization_id` 行过滤（ADR-016 RLS 落地后同受数据库强制）、备份体系；Watch 实时订阅（REBAC-007）经进程内事件流实现，不新增消息中间件。
-3. **与 Casbin 共存且决策顺序固定**（引用 [layers.md §5](../architecture/layers.md#5-授权决策顺序)，不另立顺序）：Casbin RBAC 先行（PEP 装配点不变，6.4.1）→ 路由声明对象级资源类型时叠加 ReBAC `check` → ReBAC deny 覆盖 Casbin allow → ReBAC 引擎不可用按 8.8 fail-close 返回 503，不回退 Casbin allow。
-4. **组嵌套复用既有 `groups` 表作为主体来源**（REBAC-004 明示不重建组模型），元组侧仅存 `subject_relation` 引用。
-5. **红线沿用 6.4.2**：ReBAC 不接管租户隔离（`TenantFilterMiddleware` + RLS）与字段级权限（8.10）；`object` 命名含租户归属但租户边界强制不依赖 ReBAC 求值正确性。
+## 理由与替代方案
+OpenFGA 兼容 API 提供成熟术语和未来外迁可能，PG 存储避免新有状态组件。纯自研 DSL 缺少测试向量；Cedar 的策略模型不替代关系元组存储；直接引入 OpenFGA 服务会增加跨存储一致性和运维成本。先在单体内实现可验证子集是当前选择。
 
-## 理由与后果
-
-Zanzibar 语义（递归展开、环检测、一致性令牌、命名空间版本化）是本项目自主实现成本最高的部分；OpenFGA API 已是关系授权的事实接口，兼容它可获得成熟语义参考、SDK/测试向量与未来平滑外迁路径。存储复用 PostgreSQL 避免在单体内新增有状态组件与双存储一致性问题。代价：需实现展开求值器（继承深度受控 + 环检测，REBAC-003 验收 3/4）、Zookie 快照语义、模型不兼容变更的迁移门禁（REBAC-010 验收 3）；`relation_tuples` 高写入量须评估时间分区（挂 ADR-011）。
-
-## 替代方案
-
-- **纯自研 DSL + 求值引擎**：语义复杂度等同重新发明 Zanzibar——展开规则、环检测、写后读一致性、Why 溯源全部重造且无可复用的测试向量；放弃。
-- **Cedar 策略语言（AWS）**：Cedar 是「策略求值」模型，与「关系元组 + 展开继承」模型错位：无原生元组存储/递归展开/Zookie 语义，引入后仍需自建元组层，等于两套抽象并存；放弃。
-- **直接部署独立 OpenFGA 服务进程**：新增有状态组件与跨存储一致性（租户数据出 PG，与 ADR-016/驻留约束交叠），单体第一阶段不引入；保留 API 兼容后路，规模证据充分时再评估（复审条件触发点之一）。
+## 后果
+每次 check 可能读取并构造全部元组索引，数据量增大后延迟和内存压力明显；namespace 不兼容变更需要版本治理。Zookie 若只有格式而无真实快照语义，不能承诺写后读一致。通配符精确匹配等缺口可能让预期共享失败，但不得因此默认放行。
 
 ## 验证证据
-
-- Current：`grep -rn 'relation_tuples\|RelationTuple' internal/ db/ --include='*.go' --include='*.sql'` 有命中（行数以命令输出为准）——实现包含 `internal/infra/postgres/rebac/` 与 `internal/infra/mysql/rebac/` 存储适配器、关系求值器（`internal/app/rebac/`、`internal/domain/rebac/`）、OpenFGA 兼容路由（`internal/transport/http/api/v1/rebac/`，组合根 `internal/bootstrap/chi.go` 注册）；`internal/infra/casbin/manager.go` 仍在链上、决策顺序按本 ADR 决策 3。
-- Target 出口条件：①关系解析 check P99 < 50ms（L2 压测口径，挂 PERF 基线）；②万级元组批量写入/批量检查压测达标且事务性幂等（REBAC-006 验收 3）；③Zookie 写后读一致性用例通过（REBAC-005）；④与 Casbin 决策顺序（6.4.2 五条）回归测试；⑤命名空间不兼容变更被迁移门禁拦截。待取证项：`relation_tuples` 分区评估结论（ADR-011）、check API 直连/继承/组展开用例集、跨实例一致性演练。
+- 代码事实：`internal/app/rebac/evaluator.go`；`evaluator_test.go` 明确断言 `wildcard matching not implemented yet — exact match only`；每次求值 `FetchAllTuples`。
+- 复验：`go test ./internal/app/rebac ./internal/transport/http/api/v1/rebac ./internal/infra/postgres/rebac ./internal/infra/mysql/rebac -count=1`。
+- 授权链回归：`go test ./internal/transport/http/api/v1/auth ./internal/bootstrap -run 'ReBAC|Authorization|Tenant'`。
+- 性能出口需万级元组、并发 batch/check、P99 和写后读一致性数据；本轮未压测，不采用旧报告中的目标值作为达成事实。
 
 ## 复审条件
-
-出口条件全部满足后转 `[Current]`；若引入独立 OpenFGA 服务或更换存储（非 PostgreSQL），须以新 ADR 取代本 ADR 并在索引标注取代关系。
+实现通配符/完整 namespace 展开、Zookie 快照、独立 OpenFGA、更换存储或达到元组规模瓶颈时复审。修改“deny 覆盖 allow”或故障姿态必须安全评审并补跨租户负向用例。

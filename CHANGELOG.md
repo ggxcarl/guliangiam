@@ -1,6 +1,6 @@
 # Changelog
 
-本文件是仓库**唯一**变更记录。规范/设计/需求/运维/验收类文档只写正文与当前状态，禁止写入版本表、修订史或变更日志（见 [docs/README.md](docs/README.md) §1 红线 2）。
+本文件记录产品与文档集级变更。每份 SDLC 受控文档在自身版本表中记录修订历史；文档集基线、跨文档治理变化和重要发布仍在本文件登记。旧版文档全文保存在 `docs-archive/pre-sdlc-20261213/`，不参与当前事实源与追溯扫描。
 
 - **文档版本**：`docs/GuliangIAM-开发规范.md` 头部版本号，必须等于下方「文档版本沿革」最新行（`scripts/check-doc-facts.sh` 校验）。
 - **产品版本**：`[Unreleased]` 与已发布版本记录在文末。
@@ -464,6 +464,8 @@
 | **V4.402** | **2026-11-28** | 验证码投递与校验链闭环（FE-B-22）：规范「速率限制」条目补服务端发码地板口径（同一接收方同一渠道最小间隔 60 秒，由 `minSendIntervalSeconds` 强制，超限 429 + `Retry-After`），并新增「人机校验」条目（所有验证码投递入口的题以点击后弹框出现，未确认答案不得提交到服务商）；`docs/design/auth/login.md` §发码前的人机校验 改写为弹框口径、补齐客户端覆盖入口清单、与登录提交题的边界、最小发送间隔与 token 生命周期，并新增「管理端复验」行登记 `POST /api/v1/users/{id}/contact-verification/send` 复用同一发码门；`docs/design/auth/mfa.md` 同步绑定页与二次验证卡的弹框/倒计时口径 |
 | **V4.403** | **2026-11-28** | 登录预览真实化（FE-B-23，关闭 OPEN-FE-12）：`LoginPreviewPanel` 移除四类桩件（能力全 false / 硬编码 google·wechat·apple / 空验证码 widget / 固定 zh-CN+en 语言列表）与自定义登录 HTML 的 preview-only Alert，改为复用真实登录页的同一批派生（`useBrowserCapabilities` + `getSigninMethodTabs`、`getVisibleSigninProviders` + `buildProviderSigninOptions`、`useCaptchaFlow` + 与真实页同一个 lazy `CaptchaWidget`、组织 `settings.languages`、应用自身 `signupUrl`/`forgetUrl`/`enableSignup`）；`getVisibleSigninProviders` 上收为 `web/src/shared/lib/auth-signin-providers.ts` 的单一实现，`useLoginPageViewModel.ts` 的私有副本删除 |
 | **V4.404** | **2026-11-30** | 设计文档事实一致性修正：错误码唯一源统一为 `contracts/registries/errors.yaml`（附录 C 仅为生成投影），entries transcript 上限修正为 200，事件总线目标态统一为 NATS JetStream，认证 P99 与非功能需求统一为 100ms，角色创建示例明确组织归属由可信会话/scope 裁决 |
+| **V5.0** | **2026-12-13** | 重建七阶段 SDLC 文档集：商业、需求、架构、数据库三层模型与生成字典、开发配置、测试质量、部署回滚与应急、发布验收；旧 docs 全量归档，新增文档身份、版本表、证据标签和 RTM 覆盖校验。 |
+| **V5.1** | **2026-12-13** | 对齐双语 README、AGENTS 与七阶段文档入口；将根目录审查提示词转为受控的 `docs/engineering/review-playbook.md`（ENG-008），明确其用于全仓审查、D1-D7 与开放项复核，并清理旧文档路径和忽略规则。 |
 
 ## [Unreleased] — 2026-11-03
 
@@ -493,7 +495,7 @@
 
 - 2026-12-13 **fix(users/auth)：角色绑定投影接入事务 Outbox 与行锁**：建号、替换/删除用户角色、软删除用户及带邀请角色的注册在同一业务事务写入 `user_role_projection` 事件，worker 以系统租户上下文重读最新角色，用户行锁串行化绑定读取与 Casbin 写入；提交后快速投影失败只记录告警并由 outbox 重试，不再把已提交成功的绑定/删除误报为失败，删除事件携带软删后不可读用户所需的组织 slug 与用户名。邀请角色写入失败或事件入队失败现在回滚注册和邀请接受，避免一次性邀请码被消费但角色丢失；`wireOutboxDeps` 复用同一 Casbin Manager。新增事件载荷、非法事件永久失败、投影顺序、提交后失败、删除载荷及邀请注册回归；OPEN-API-110 因真实双方言故障注入、乱序/崩溃与 HTTP 鉴权时限证据未完成保持 open。另登记 OPEN-API-111：角色禁用/删除/继承变更未触发受影响用户重投影，且 `RemoveRole` 的 ID 谓词与用户 grouping 的角色名形态不一致，须按角色生命周期另行修复，不能由本批事件覆盖。
 
-- 2026-12-13 **fix(roles/iga)：禁止删除仍有 active JIT 授权的角色**：`access_lifecycle.role_id` 对角色是 ON DELETE CASCADE，直接删除会让后续回收找不到 lifecycle，而 JIT `p` 策略与特权会话仍可能有效。角色删除与 JIT 授予共用组织角色锁，删除前在同一事务统计 active JIT 授权，存在时返回 409 且不删除角色/不投递清理事件；真实 MySQL HTTP 验证删除被拒后角色与 lifecycle 保留，撤销授权后可正常回收。终态历史 lifecycle 的保留/归档语义仍需单独裁决，`OPEN-API-111` 保持 open。
+- 2026-12-13 **fix(roles/iga)：禁止删除仍有 active JIT 授权的角色**：`access_lifecycle.role_id` 对角色是 ON DELETE CASCADE，直接删除会让后续回收找不到 lifecycle，而 JIT `p` 策略与特权会话仍可能有效。角色删除现在同一事务统计 active JIT 授权，存在时返回 409 且不删除角色/不投递清理事件；真实 MySQL HTTP 验证删除被拒后角色与 lifecycle 保留，撤销授权后可正常回收。终态历史 lifecycle 的保留/归档语义仍需单独裁决，`OPEN-API-111` 保持 open。
 
 - 2026-12-13 **fix(roles/security)：角色终态删除的 Casbin 分组持久清理**：删除角色时同事务写入 `role_lifecycle_projection`，worker 在组织角色锁内检查名字是否已被重建；未复用时清理 `(username, role.name, org)` 用户继承边与遗留 roleID 父子边，已复用时完全跳过 name 清理以防误删新角色。角色创建/删除共享组织事务锁；创建同名角色时在同一 DB 事务清除历史 name g 边，避免新角色继承旧用户；提交后即时清理失败由 outbox 重试且不再把已提交删除误报为失败。PG/MySQL 真实隔离库验证重复清理幂等、旧角色鉴权拒绝、其他角色保留、p 策略不因同名而误删，PG 另验证名称复用查询；应用回归覆盖事件、重试和复用跳过。`OPEN-API-111` 保持 open：禁用/启用、改名、RoleIDs 继承更新、同名重建后的历史 ID 残留、p 策略归属、真实 HTTP/并发等待与周期对账尚未闭环。
 

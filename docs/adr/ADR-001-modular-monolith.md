@@ -1,32 +1,45 @@
-# ADR-001: 模块化单体优先
+---
+doc_id: GL-IAM-ADR-001
+title: 模块化单体优先
+version: 1.0.0
+status: draft
+owner: 架构负责人
+approver: null
+baseline: b90e114
+upstream: []
+downstream: []
+related: [AGENTS.md, main.go, internal/bootstrap/run.go, internal/domain/uow/uow.go, scripts/check-layers.sh, scripts/check-module-boundaries.sh, .trae/documents/sdlc-evidence/backend.md]
+classification: internal
+---
 
-- 状态：[Current]
-- 日期：2026-09-14
+# ADR-001：模块化单体优先
+
+| 版本 | 日期 | 角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 架构负责人 | 按当前组合根、分层门禁和 B 档拆分证据重建 | 待评审 |
+
+**决策状态：Current**——单进程交付与模块化边界有效；**Target**——任何物理拆分必须另立 ADR。
 
 ## 背景
-
-GuliangIAM 是全新建设项目，团队规模与部署形态在项目初期都不支持多进程拆分：认证、用户、组织、授权、会话、审计之间存在大量强一致写入（例如签发令牌必须与授权码置废、会话写入、审计落库在同一事务内完成）。此时若先拆微服务，分布式事务、跨服务审计关联、调用链运维与部署编排的成本会立即发生，而“独立扩容、独立发布”的收益尚无对应需求支撑。与此同时，单体不等于无结构：必须在同一进程内先把模块边界做硬，未来触发拆分信号时边界可直接平移为进程边界。
+IAM 的用户、组织、会话、授权、审计与 Outbox 存在本地事务和一致的租户上下文需求。项目没有已证实的独立团队、容量瓶颈或故障域收益，直接微服务化会先引入分布式事务、网络安全和跨服务运维成本。
 
 ## 决策
+- 后端以一个 Go 二进制交付，`main.go` 进入 `internal/bootstrap`；组合根集中完成配置、数据库、UoW、仓储、服务、路由和 worker 装配。
+- `domain → app → infra → transport` 单向依赖，`platform` 提供横切能力；业务 SQL 限于 `internal/infra/**`，维护豁免以分层脚本为准。
+- 模块可在同一数据库内拥有表和事务门面，但不得以“同进程”为由绕过端口、租户过滤或上下文边界。
+- 进程内 worker 与独立维护命令可以共存；它们不是已拆出的业务微服务。
 
-认证、用户、组织、授权、会话和审计先部署为模块化单体，通过 Domain Port 和构造函数注入隔离边界，不立即拆分微服务；`internal/bootstrap` 作为唯一组合根负责装配。
+## 理由与替代方案
+模块化单体保留 ACID 事务、本地调试和单一制品，同时用端口与导入图防止退化。替代方案“先拆认证服务”缺少现实收益；“仅靠目录约定”无法阻断反向依赖；“直接上微服务”把一致性和运维成本提前。未来若拆分，应先证明数据所有权、网络契约、独立迁移和回滚能力。
 
-## 理由与后果
+## 后果
+热点模块只能随主进程整体扩容，单进程故障影响面较大；边界需要持续由门禁维护。AI/Commerce 的独立事务门面不等于独立服务，跨上下文副作用仍需 Outbox/事件。HTTP 在途请求的优雅排空未由当前返回路径证明，不能宣称具备零中断发布。
 
-- 正面：IAM 核心写入可使用本地强一致事务；本地开发、CI 与生产部署形态一致；调试链路短；表结构可按 ADR-022 的单一幂等 DDL 统一演进。
-- 负面：容量上只能整体水平扩容（无法只放大热点模块）；模块边界只能靠分层门禁与评审长期维护，一旦门禁松弛会退化为“大泥球”；单进程的致命故障影响全部模块，故仍需配合限流（ADR-019）、SLO（ADR-020）等可靠性措施。
-
-## 替代方案
-
-- **先拆认证微服务（auth-service 独立部署）**：放弃理由——当前不存在独立团队、独立故障域与容量瓶颈，拆分立即引入网络边界、分布式事务与跨服务审计关联问题，成本确定而收益为假设；该方案在复审信号齐备时可重新评估。
-- **仅靠包/目录约定的“礼貌式单体”**：放弃理由——目录约定没有强制力，历史经验表明分层违规只能在评审中偶然发现；因此采用 Domain Port + 构造函数注入 + `scripts/check-layers.sh` 门禁的硬约束组合（见 ADR-005）。
-
-## 验证证据（Current）
-
-- `ls internal/`：代码按 `domain/`、`app/`、`infra/`、`transport/`、`bootstrap/`、`platform/` 分层；组合根位于 `internal/bootstrap`（`runtime.go` 的 `uuidGenerator := platformuuid.V7Generator{}` 完成 UUID 生成器等基础设施注入；行号随代码演进，以符号定位）。
-- `go build ./...` → 退出码 0，全部生产代码在单进程内编译链接通过。
-- `bash scripts/check-layers.sh .` → **ALL CHECKS PASSED（9 条规则全部 0 违规，核验 2026-11-21）**：Rule 1（`app/ → infra/`）、Rule 2（`transport/ → domain/`）、Rule 3（`domain/ → infra|app`）、Rule 4 `fmt.Errorf` 包装风格、Rule 5 stdlib log、Rule 6 `TODO(phase3)`、Rule 7/8 越层依赖（informational 计数，当前均为 0）、Rule 9 `superAdminCtx` 回潮全部 0；历史告警已逐项清零（见 ADR-005）。
+## 验证证据
+- 代码事实：`main.go`、`internal/bootstrap/run.go`、`internal/bootstrap/runtime.go`；`internal/domain/uow/uow.go` 禁止核心 UoW 反向依赖 AI/Commerce。
+- 静态复验：`bash scripts/check-layers.sh` 与 `bash scripts/check-module-boundaries.sh --strict`；本轮未执行，不能沿用历史 PASS 作为当前结果。
+- 构建复验：`go build ./... && go test ./internal/bootstrap/...`。
+- 拆分准备度见 `.trae/documents/iam-extraction-B-readiness.md`；其中跨域外键、异步化、网络端口和迁移所有权缺口仍未构成 B 档 no-go 的反证。
 
 ## 复审条件
-
-出现明确容量瓶颈（单进程垂直扩容到上限仍不满足）、独立故障域需求、独立发布节奏，并且跨模块一致性方案（Outbox / 事件，见 ADR-008、ADR-017）已就绪时，复审是否将某模块拆分为独立服务。Rule 2 历史告警已清零并补登全绿证据（见验证证据），该触发条件已履行。
+出现可量化的独立扩容、故障隔离或发布需求，且跨域数据、SPI、迁移、观测、mTLS/introspection 与回滚演练就绪时复审。物理拆分、改变核心事务边界或引入第二身份源必须形成新 ADR。

@@ -1,37 +1,45 @@
-# ADR-004: Authorization Code + PKCE S256
+---
+doc_id: GL-IAM-ADR-004
+title: Authorization Code + PKCE S256
+version: 1.0.0
+status: draft
+owner: 架构负责人
+approver: null
+baseline: b90e114
+upstream: []
+downstream: []
+related: [internal/app/auth/authorize.go, internal/app/auth/token_exchange.go, internal/app/auth/device_flow.go, internal/app/auth/dpop.go, internal/transport/http/api/v1/wellknown/routes.go, internal/app/auth/protocol_conformance_test.go]
+classification: internal
+---
 
-- 状态：[Current] — PKCE S256 策略已落地，`internal/app/auth` 整包测试绿灯（见验证证据）
-- 日期：2026-09-14
+# ADR-004：Authorization Code + PKCE S256
+
+| 版本 | 日期 | 角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 架构负责人 | 按协议实现与未完成的官方套件边界重建 | 待评审 |
+
+**决策状态：Current**——授权码、PKCE、redirect URI 与一次性消费在代码中存在；**Target**——OIDC/OAuth 官方套件和全部客户端互操作尚未核实。
 
 ## 背景
-
-浏览器与移动端属于公开客户端（Public Client），无法安全保管客户端密钥；授权码一旦在重定向环节被截获，若无附加证明，攻击者即可用码换令牌。Implicit Grant 把令牌直接放进 URL 片段，经浏览器历史、Referer 与日志泄露的风险高，且已被 OAuth 2.1 废弃。项目在协议面建设初期即须选定唯一授权模式并把校验做成强制分支，而不是作为可选项。
+授权码可能经浏览器历史、Referer 或恶意应用泄露。仅靠 client secret 无法保护公共客户端，隐式流程还会把令牌暴露在 URL 和前端历史中。redirect URI 通配和授权码重放会进一步扩大风险。
 
 ## 决策
+- 浏览器和移动端使用 Authorization Code + PKCE，S256 为强制/首选挑战方式；禁止 implicit 响应类型。
+- redirect URI 按应用登记值精确匹配，不使用前缀或任意通配；校验 client、response_type、scope、state、nonce 与应用组织。
+- 授权码绑定 client、redirect URI、PKCE challenge、用户、组织、scope、nonce 和过期时间；兑换时原子消费，重放按授权码/刷新策略处置。
+- 标准 OAuth 错误经协议错误响应写出，不套用管理面错误契约；设备码、client credentials、JWT bearer 等授权类型分别校验，不借授权码流程放行。
 
-浏览器和移动端 OAuth/OIDC 默认且仅允许使用 Authorization Code + PKCE S256，禁止 implicit grant；redirect URI 必须与授权阶段登记值精确匹配（不做前缀/通配匹配）；对声明要求 PKCE 的应用（`PkceRequired`），无 challenge 或无 verifier 一律拒绝。
+## 理由与替代方案
+PKCE 将授权码兑换绑定到持有随机 verifier 的客户端，精确 redirect URI 阻止码被送往攻击者。隐式 flow 和纯 state 不能替代该绑定；允许 plain 或通配会削弱安全基线。机密客户端仍需客户端认证，PKCE 不是其唯一身份凭据。
 
-## 理由与后果
+## 后果
+公共客户端必须安全保存 verifier 并正确处理 callback；旧客户端接入需要明确兼容策略。一次性消费和撤销要求数据库条件更新与事务，不能只靠缓存。协议实现存在不等于通过所有 OIDC 认证套件。
 
-- 正面：截获授权码但拿不到 `code_verifier` 的攻击者无法完成换码；S256 使 challenge 在信道中只以摘要形式出现；redirect 精确匹配封死借壳回调；重复 code、过期 code、错误客户端均返回统一错误，不泄露码状态细节。
-- 负面：客户端集成需要实现 verifier 生成与 SHA-256 计算，接入成本略高于 implicit；历史 implicit 客户端不兼容（有意为之，不提供回退）；服务端必须保证 PKCE 校验真正位于换码强制路径上并被测试覆盖。
-
-## 替代方案
-
-- **保留 Implicit Grant 作为兼容选项**：放弃理由——令牌经 URL 片段泄露、无刷新令牌、无法被发送方约束（见 ADR-014），OAuth 2.1 已删除该模式。
-- **允许 PKCE `plain` 方法**：放弃理由——plain 不提供任何截获防护；代码对非 S256 方法直接拒绝（`internal/app/auth/validation.go` 的 `validatePKCEBinding`、`token_exchange.go` 的 `validateAuthorizationCodeExchange`），不留配置口子。
-- **仅对机密客户端强制 PKCE、公开客户端可选**：放弃理由——公开客户端恰是码截获风险最高的群体；实现上授权与换码双侧均设强制分支（`authorize.go` 调 `validatePKCEBinding`；`validateAuthorizationCodeExchange` 对缺 challenge/非 S256/缺 verifier 一律拒绝）。
-
-## 验证证据（Current）
-
-以下命令均可在仓库根复现（锚点以符号名为准，行号随代码演进；核验 2026-11-21）：
-
-- `grep -n 'S256' internal/app/auth/validation.go` → `validatePKCEBinding`：`codeChallengeMethod` 非空且不为 `S256` 即返回 `codeChallengeMethod must be S256 when provided`；方法与 challenge 必须成对出现。
-- `grep -n 'IsPKCEMethodValid' internal/domain/authorizationcodes/code.go` → 领域模型仅承认 `S256`。
-- `grep -n 'validateAuthorizationCodeExchange\|buildPKCEChallenge' internal/app/auth/token_exchange.go` 核对换码强制路径：过期/redirect URI 不一致统一返回 `authorization code is invalid or expired`（精确匹配、不泄露码状态）；缺 challenge、方法非 S256、缺 `codeVerifier`、`buildPKCEChallenge`（SHA-256 + base64url 无填充）比对失败均拒绝。现行实现对**所有客户端**（公开与机密）强制 PKCE（OAuth 2.1 I-D §4.1.1），是本决策「PkceRequired 应用强制」的超集收紧。
-- `go test ./internal/domain/authorizationcodes/ -count=1` → ok，授权码/PKCE 领域校验通过。
-- `go test ./internal/app/auth/ -count=1` → `ok github.com/guliangiam/guliangiam/internal/app/auth 30.518s`（2026-11-21），整包绿灯，PKCE 用例（错误 verifier、缺 challenge、缺 method、非法 method）随整包通过。
+## 验证证据
+- 代码事实：`internal/app/auth/authorize.go`、令牌兑换与刷新实现；`protocol_conformance_test.go`、`oidc_claims_conformance_test.go`、`token_endpoint_contract_test.go`。
+- 复验：`go test ./internal/app/auth -run 'PKCE|Authorize|Token|OIDC|Conformance|Redirect' -count=1`。
+- 路由与 Discovery 对照：`go test ./internal/bootstrap -run 'Route|Discovery|OpenAPI'`，并执行 `bash scripts/check-openapi-contract.sh`。
+- 外部出口：保存官方 OIDC/OAuth 套件版本、客户端配置和结果；本 ADR 不宣称这些结果已取得。
 
 ## 复审条件
-
-OAuth/OIDC 规范更新对 PKCE 的强制范围或算法提出新要求；引入需要单独授权安全配置（RAR、JARM 等）的新 grant 类型时连带复核。
+引入新的响应模式、原生应用跳转、跨设备 flow 或官方套件发现的不兼容时复审。放宽 redirect 匹配、允许 implicit/plain 或改变错误语义属于高风险变更，须单独安全评审。

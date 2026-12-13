@@ -1,40 +1,46 @@
-# ADR-013: 会话状态机与固定防护
+---
+doc_id: GL-IAM-ADR-013
+title: 会话状态机与固定防护
+version: 1.0.0
+status: draft
+owner: 架构负责人
+approver: null
+baseline: b90e114
+upstream: []
+downstream: []
+related: [contracts/schema/40_session.yaml, internal/domain/sessions, internal/app/auth/get_session_context.go, internal/app/auth/refresh_token_grant.go, internal/transport/http/api/v1/auth/middleware.go, contracts/registries/open-items.yaml]
+classification: internal
+---
 
-- 状态：[Current]（会话状态列与 CHECK、闲置超时（last_seen_at + 组织级 idle_timeout）、会话固定防护、撤销 Outbox、OIDC Back-Channel/Front-Channel Logout、可配置客户端 IP/UA 绑定（变化即 401 重新认证）与跨实例撤销生效均已落地；控制台登出页接入 front-channel 页面为后续 UX 优化，不改变服务端能力状态）
-- 日期：2026-09-14
+# ADR-013：会话状态机与固定防护
+
+| 版本 | 日期 | 角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 架构负责人 | 增加用户实时活性、缓存权威和特殊登录 E2E 边界 | 待评审 |
+
+**决策状态：Current**——会话状态、过期/撤销、登录轮换和 back/front-channel logout 存在；**Open**——`OPEN-API-102` 的特殊登录入口与多实例传播矩阵未完成。
 
 ## 背景
-
-会话需要显式的状态迁移与生命周期语义：闲置/绝对双超时、登录后重新生成会话 ID 的固定防护、设备指纹/IP 变化的劫持检测、多设备撤销通道，以及 OIDC Front-Channel/Back-Channel Logout（RFC 7007 风格的 `sid` 关联）。这些都要求会话先成为一个有明确状态迁移的实体。
+会话固定、 Cookie 窃取、禁用用户仍持旧会话、刷新令牌重放和应用侧登出不一致，都会使“已登录”状态失去可信度。仅检查 Cookie 签名不能证明会话仍 active，也不能及时反映用户禁用或组织策略变化。
 
 ## 决策
+- 会话具备显式状态与时间字段，非法状态迁移拒绝；登录成功创建新会话与新外部凭据并撤销旧会话，防止固定。
+- 每次请求校验会话存在、未过期、未撤销、组织/用户匹配和用户实时可登录状态；缓存仅作派生加速，PG 权威活性可否决缓存命中。
+- idle/absolute timeout、remember-me、trusted device 和 IP/UA 绑定按组织策略执行；绑定变化按策略重新认证。
+- 撤销、用户禁用/删除、组织移动和 refresh reuse 应在同一业务事务或明确的联动机制中传播相关会话与令牌，并写审计/Outbox。
+- OIDC `sid` 用于 back/front-channel logout，不作为 bearer；Cookie 凭据与内部 ID 的分离遵守 ADR-040。
 
-会话从“Cookie + SessionID”升级为显式状态机（`active` / `idle` / `expired` / `revoked`，非法迁移拒绝），并引入三类防护：登录成功后重新生成会话 ID（会话固定防护）、基于设备指纹与 IP 变化的劫持检测、OIDC Front/Back-Channel Logout（携带 `sid`）；撤销必须能实时传播到所有应用实例。
+## 理由与替代方案
+服务端可撤销状态机比无状态 JWT 会话更适合 IAM 的即时吊销要求；仅依赖短 access token 会留下较长的会话窗口。纯 Cookie 内编码用户和组织无法及时封禁；只在登录时检查用户状态会让禁用前签发的会话继续有效。
 
-## 理由与后果
-
-- 正面：过期、闲置、撤销语义可审计、可测试；闲置超时与绝对超时分别覆盖“离开未登出”与“最长存活期”两类风险；Back-Channel Logout 让下游 RP 可凭 `sid` 即时清理会话；多设备管理与“下线其他设备”有了数据基础。
-- 负面：会话表需要状态列、绝对超时（`expires_at`）与索引；闲置超时由 `last_seen_at` + 组织级 `idle_timeout` 在读取时计算，不落冗余 `idle_expires_at` 列（避免策略调整后留下陈旧 deadline，代价是每次读取多一次策略解析）；撤销的多实例实时传播需要共享失效通道（依赖 ADR-010 Redis 或 PG LISTEN/NOTIFY）；指纹/IP 策略过严会误伤移动网络用户，需要可配置阈值与重新认证而非直接注销。
-
-## 替代方案
-
-- **维持 Cookie + 单条记录、仅靠 TTL 过期（不采用）**：无法防会话固定、无法区分闲置与绝对超时、撤销只能等 TTL 自然到期，也没有 `sid` 支持 Back-Channel Logout。
-- **无状态 JWT 会话（不存服务端记录）**：放弃理由——IAM 最核心的“即时注销/强制下线/管理员撤销”在无状态下无法实现，仍需撤销名单，等于把状态以黑名单形式请回来，还丧失了状态机的可审计性。
-- **有状态但只做超时、不做指纹/登出通道**：放弃理由——只解决超时问题，会话固定与联邦注销风险仍在；三者同属会话安全升级包，分批实施但设计一次定型。
+## 后果
+每请求回源或缓存失效带来性能与一致性成本；撤销传播在 Redis/多副本/MySQL 下需分别验证。特殊协议登录入口若漏接统一活性校验，会形成旁路。后台清理不能代替实时状态判断。
 
 ## 验证证据
-
-**实现证据（`[Current]` 子事实）**：
-
-- `db/postgresql/V1__guliangiam_schema_init.sql` 的 `guliangiam.sessions` 表：`session_state TEXT NOT NULL DEFAULT 'active'`、`expires_at`、`revoked_at`、`last_seen_at`（用于会话恢复/闲置超时/设备管理）与 `CONSTRAINT uq_sessions_sid UNIQUE (sid)`、`ck_sessions_state CHECK (session_state IN ('active','idle','expired','revoked'))`。
-- 闲置超时不在库中落 `idle_expires_at` 列：`internal/app/sessionpolicy.ResolvePolicy` 一次解析组织策略，`IsIdleExpired(now, last_seen_at, idle_timeout)` 在读取时判定；登录路径统一执行 S9（撤销请求携带的旧会话，`internal/app/auth/login_flow.go` 等）防会话固定。
-- 客户端绑定：`OrganizationSecurityPolicy.SessionPolicy` 的 `bindIp`/`bindUserAgent`（默认 false）开启后，`ResolveSessionContextForClient` 比较会话与请求的 IP/User-Agent；不一致返回 401 要求重新认证（不静默注销），策略解析与比较函数有单元测试。
-- 跨实例撤销：DB 是会话事实源；认证解析在会话缓存命中时直接判定有效会话，未命中或缓存不可用时回源事务内 `sessions` 仓储。组合根默认装配内存缓存，也可通过 `SESSION_CACHE_DRIVER=redis` 使用共享缓存；多实例部署必须使用共享缓存，撤销写入后其他实例下一次请求即生效。单条撤销删除共享缓存键，批量撤销/清理执行 `InvalidateAll`；`cached_repository_revocation_test.go` 用两个实例共享同一缓存验证「A 撤销后 B 不再从缓存返回已撤销会话」。
-- Front-Channel Logout 已落地：`app_oauth_config.frontchannel_logout_uri` 与 `frontchannel_logout_session_required` 由声明式 Schema V1 基线声明；服务端 `BuildFrontChannelLogout` 按用户活跃会话收集 RP URI，`GET /api/v1/auth/frontchannel-logout` 先构建目标、再撤销 OP 会话/清 Cookie 并渲染隐藏 iframe 页（`iss` 必带；`sid` 按应用 `session_required` 携带）；discovery 宣告 `frontchannel_logout_supported`/`frontchannel_logout_session_supported`。控制台登出沿用既有 ssoLogout 隐藏 iframe 流程；OIDC Front-Channel 页面供 OIDC RP 登出链路使用。
-- 撤销事件经 `internal/app/sessions/revoke_*.go` 写入 Outbox；OIDC Back-Channel Logout 已实现（`internal/app/auth/backchannel_logout.go` + `POST /api/v1/auth/backchannel-logout`）；DB 回源与共享缓存失效共同保证撤销跨实例生效，相关路径由 `cached_repository_revocation_test.go` 覆盖。
+- 代码事实：`internal/domain/sessions`、`get_session_context.go`、`refresh_token_grant.go`、用户禁用与会话撤销联动。
+- 目标复验：`go test ./internal/app/auth ./internal/transport/http/api/v1/auth ./internal/infra/postgres/sessions -run 'Session|Disabled|Revoke|Refresh|Logout' -count=1`。
+- 真实 PG/MySQL 用例分别验证禁用后旧 Cookie、用户信息、refresh 和跨组织拒绝；不能用 sqlmock 代替真实 HTTP。
+- `OPEN-API-102` 保持 open：social/Kerberos/Face ID/QR/WebAuthn/SAML/MFA 等入口及真实多实例传播仍需补证。
 
 ## 复审条件
-
-会话存储迁移到专用高吞吐存储（超出 PG 会话表承载）时重审；双超时模型无法满足业务分级（如按信任等级给不同绝对寿命）时复审；OIDC 会话管理/注销规范更新；ADR-010 的共享失效通道选型确定后联动复核。
-
-**会话标识语义的后续裁决**：Cookie 值曾直接使用内部主键 `sessions.id`（UUIDv7 明文）。外部 Cookie 凭据、内部主键与 OIDC `sid` 的三分模型、硬切换与缓存索引已由 [ADR-040](ADR-040-session-cookie-credential-hash.md) 落地：`gl_sess_` 随机凭据的 SHA-256 存于 `session_credentials`，内部 ID 继续用于状态机/审计/CAS。本 ADR 的「登录后重新生成会话 ID」在新模型下指新会话行、新内部 ID 与新 Cookie 凭据同时轮换。MySQL 镜像适配仍跟踪 `OPEN-API-102`。
+改变 Cookie 会话为纯 token、放宽用户活性检查、调整 idle/绑定默认值或引入跨区域会话复制时复审。安全默认值和公开认证错误码变更需单独批准。

@@ -122,7 +122,6 @@ reports/
 .tmp/
 .screenshots/
 
-# 内部 AI 审查提示词（过程产物，不入库）；AGENTS.md 与 CHANGELOG.md 是治理事实源，必须入库
+# 本地 AI 过程提示词和个人草稿不入库。
+# AGENTS.md、CHANGELOG.md 与 docs/engineering/review-playbook.md 是受控治理文档，必须入库。
 AGENT_REVIEW_PROMPT.md
-AGENTS.md
-CHANGELOG.md

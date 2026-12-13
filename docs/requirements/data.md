@@ -1,151 +1,168 @@
-# 数据需求
-
-> 目标态规范「数据需求」；写作约束见 [docs/README.md](../README.md)。
-
+---
+doc_id: GL-IAM-REQ-004
+title: 数据链路、生命周期与治理需求
+version: 1.0.0
+status: draft
+owner: 产品负责人、架构负责人、DBA
+approver: null
+baseline: b90e114
+upstream:
+- GL-IAM-REQ-001
+downstream:
+- GL-IAM-ARC-002
+related:
+- docs/requirements/README.md
+- contracts/schema
+- contracts/registries/lifecycle.yaml
+- contracts/registries/short-lived-state.yaml
+- docs/generated/database
+classification: internal
 ---
 
-## 1. 核心数据模型
+# 数据链路、生命周期与治理需求
 
-所有表位于 `guliangiam` schema；主键统一为 `id UUID`，取值为应用层生成的 UUIDv7（DB-REQ-005），数据库不设库函数默认值；子表 1:1 时以主表主键兼作自身主键。
+| 版本 | 日期 | 编制/修改角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 产品负责人、架构负责人、DBA | 保留 DATA 与 DB-REQ-005，重建数据不变量、生命周期和隐私区域边界 | 待评审 |
 
-表、列、约束、索引与域分组不在此复写：唯一事实源是声明式 `contracts/schema/*.yaml`（ADR-022），表族按文件名分组表达。枚举与校验命令：
+## 1. 数据所有权、事实源与通用不变量
 
-```bash
-ls contracts/schema/*.yaml                  # 文件分组即域
-python3 scripts/gen_schema.py --check       # 声明与生成物零差异
-python3 scripts/check-schema-parity.py      # 声明与 DDL 结构等价
-```
+### 1.1 结构事实源
 
-跨表设计约束按主题引用：高增长表时间分区见 ADR-011；事务性发件箱、领域事件与统一幂等见 ADR-008/017 与 ADR-018；密钥版本元数据见 ADR-015；审计记录哈希链见 RISK-013。平台内核设施（事务性发件箱、统一幂等键、密钥版本元数据）不属于任何业务聚合，任何新功能不得绕过它们另建同类表。IGA 工单表由访问请求/审批工单需求域承接，随其落地进入声明式 Schema。
+表、列、约束、索引、外键、RLS 谓词、域分组与迁移的唯一结构事实源是 `contracts/schema/*.yaml`，完整生成字典见 `docs/generated/database/`（由生成流程维护；若某域尚未生成，以 Schema 声明为准，不手写第二份全量字段表）。[契约事实] ADR-022 与 `scripts/gen_schema.py`、`scripts/schema_common.py`。
 
-### 1.1 数据链路需求
+隐式列由加载器统一补齐：`created_at`，以及按 `soft_delete`/`revision` 声明产生的 `deleted_at`、`updated_at`、`revision`；阅读 YAML 时不能把显式列误当全部列。当前声明的对象数量和 RLS 覆盖属于静态加载结果，不是数据库目录或真实迁移证据；本批未重新执行数据库验证。[代码事实] `.trae/documents/sdlc-evidence/database.md` §1。
 
-| 需求编号 | 需求描述 | 优先级 |
-|----------|---------|--------|
-| DATA-WR-001 | 写路径必须在同一事务内完成业务写入、审计记录与 Outbox 事件（data-model.md §4.1） | P0 |
-| DATA-RD-001 | 读路径必须显式租户过滤，分页排序以 `id` 作为 tiebreaker（data-model.md §4.2） | P0 |
-| DATA-AS-001 | 异步链路必须经 Outbox 投递，消费端按幂等键去重（data-model.md §4.3） | P0 |
-| DATA-AU-001 | 审计链路必须追加写入并维持哈希链，禁止应用层 UPDATE（data-model.md §4.4） | P0 |
-| DATA-MT-001 | 计量链路必须以业务事实为源、去标识汇聚，失败执行不产生计量事件（data-model.md §4.5） | P0 |
+结构变更顺序固定为：修改声明层 → 生成版本化迁移、回滚、快照和方言投影 → 更新必要注册表与字典 → 在隔离库验证。禁止手改 `db/postgresql/*.sql`、`internal/bootstrap/schema_sql/*.sql`、前端生成类型或既有迁移；已应用迁移及 data-enrich V2 的不可变约束按仓库契约执行。
 
----
+### 1.2 主键、金额与并发
 
-## 2. 数据库规范一致性
+| 要求 | 可验证规则 |
+|---|---|
+| 主键 | 业务主键使用应用层生成的 UUIDv7；数据库不设 UUID 生成函数默认值。1:1 子表可以主表主键兼作自身主键。对应 DB-REQ-005 的前半部分 |
+| 租户键 | 租户资源显式具有可判定的 `organization_id`，或通过登记的间接关系受控解析；不得只依赖前端传参、缓存键或数据库连接的偶然状态 |
+| 时间与状态 | 使用明确的时间类型、时区语义、状态枚举和 `expires_at`/`revoked_at`/`used_at` 等事实列；“当前有效”必须同时判断状态、过期和撤销，不能只看一行是否存在 |
+| 金额 | 金额使用 `DECIMAL(19,4)`，币种为 `VARCHAR(3)`；计算、舍入、税费/优惠和币种精度由商业规则统一处理，禁止浮点累计金额 |
+| 乐观并发 | 声明 `revision` 的资源更新须带原 revision 并检查影响行数；冲突返回明确错误，不允许静默覆盖。尚未覆盖的通用 CRUD 以 OPEN-API-103 当前状态为准，不得宣称全实体已完成 |
+| 分页与排序 | 列表必须有稳定排序，以 `id` 作为 tiebreaker；offset 深分页、游标和总数口径分别记录，避免页间重复/遗漏或把当前页合计当成全量统计 |
+| 引用完整性 | UUID `*_id` 必须由物理 FK、登记的逻辑引用或有开放项编号的待补引用覆盖；跨上下文/跨库引用不得伪装成不存在的物理外键 |
+| 软删除 | 软删除不等于匿名化或物理擦除；唯一约束、登录标识、外部身份和恢复流程必须明确如何处理 `deleted_at`，防止删除后无法重建或意外复活 |
 
-| 要求 | 校验方式 |
-|------|---------|
-| 无破坏性语句 | `scripts/check-db-conventions.sh` |
-| 无遗留命名 | `scripts/check-db-conventions.sh` |
-| 所有 `CREATE` 幂等 | `scripts/check-db-conventions.sh` |
-| 含 `updated_at` 的表必须有 `revision BIGINT NOT NULL DEFAULT 1` | `scripts/check-db-conventions.sh` |
-| 唯一约束/索引/检查命名规范 | `scripts/check-db-conventions.sh` |
-| 无重复索引名 | `scripts/check-db-conventions.sh` |
-| 双副本 SHA-256 一致 | `scripts/check-db-conventions.sh` |
-| 无 FK 前向引用 | `scripts/check-db-conventions.sh` |
-| 金额 DECIMAL(19,4)、币种 VARCHAR(3) | `scripts/check-db-conventions.sh` |
-| 全量重放可收敛且幂等 | `scripts/dev/validate_schema_replay.sh` |
-| 所有 `ON CONFLICT` 仲裁目标存在 | `scripts/dev/validate_schema_replay.sh` |
+## 2. 数据链路需求
 
----
+| 需求编号 | 可验证需求 | 优先级 |
+|---|---|---|
+| DATA-WR-001 | 写路径必须在同一事务内完成业务写入、审计记录与 Outbox 事件；任何例外均须另行正式裁决，不得由实现或本文自行豁免 | P0 |
+| DATA-RD-001 | 读路径必须显式租户过滤，分页排序以 `id` 作为 tiebreaker；PostgreSQL 同时受 RLS 约束，MySQL 必须由 SQL 谓词独立保证 | P0 |
+| DATA-AS-001 | 异步链路必须经 Outbox 投递，消费端按幂等键去重；at-least-once 下允许重复投递，但不得产生重复业务副作用或无法恢复的乱序状态 | P0 |
+| DATA-AU-001 | 审计链路必须追加写入并维持哈希链，禁止应用层 UPDATE/DELETE 篡改；修复历史哈希须走单独受控、默认 dry-run 的重链流程 | P0 |
+| DATA-MT-001 | 计量链路必须以业务事实为源、去标识汇聚，失败执行不产生计量事件；重复、取消、退款、迟到事件和流式中断按显式业务口径处理 | P0 |
 
-## 3. 数据生命周期与归档策略
+### 2.1 事务、审计与 Outbox
 
-> 本文与《开发规范手册》19.4 均为 `contracts/registries/lifecycle.yaml` 的投影：手册是工程实现口径，本文是需求口径；两侧行集合与数值必须与该注册表一致，冲突以注册表为准。**数据留存 SLA 的机器可读注册表为 `contracts/registries/lifecycle.yaml`，本文引用其数值，不复制其定义**。
+`WithinTransaction` 在 PostgreSQL 中开始事务、设置租户 GUC、以同一事务 DBTX 构造仓储，成功提交、失败回滚；共享的 `auditoutbox.EmbedAuditOutboxPlain` 可在同一事务写审计和 Outbox，序列化失败会使事务回滚。[代码事实] `internal/infra/postgres/uow/uow.go`、`internal/platform/auditoutbox/embed.go`。
 
-### 3.1 留存 SLA 摘要（唯一事实源：lifecycle.yaml）
+该共享函数只证明已接入路径的机制，不证明所有写路径均已嵌入。验收必须按域列出写操作，并分别注入：业务约束失败、审计序列化/写入失败、Outbox 写入失败、事务提交未知和上下文取消。任一失败不得出现“业务成功但审计/事件缺失”的假成功；提交结果未知时由查询、幂等和恢复流程裁决，不能盲目重复执行非幂等外部副作用。
 
-| 数据类型 | 唯一口径（引用 lifecycle.yaml） | 归档策略 |
-|----------|-------------------------------|---------|
-| 审计记录 (records) | **retention_days: 365**；商业合规 ≥ 3 年 | 超期归档至对象存储 + WORM 冷归档链段；严禁应用层 UPDATE；哈希链不断裂（RISK-013） |
-| 登录条目 (entries) | **retention_days: 180** | daily 03:00 分批物理删除，保留聚合统计 |
-| Webhook Events | **retention_days: 90** | 按 `created_at` 分区/清理 |
-| Outbox 已成功事件 | **succeeded_retention_days: 7** | 定时清理 |
-| Outbox 死信 | **dead_letter_retention_days: 30**（最短） | 保留至人工处置完成；未处置前不得删除 |
-| 幂等键 | **retention_hours: 24**（按 `expires_at`） | 定时清理 |
-| 过期 Access Token | **access_token_ttl_minutes: 60** | 按 `expires_at` 定时清理 |
-| 过期 Refresh Token | **refresh_token_max_ttl_days: 30**；过期即物理删除 | 保留 `revoked_at` 用于安全分析的时间窗（无硬删 TTL，跟审计记录同归档） |
-| 过期 Session | **session_max_ttl_days: 30**；**session_short_ttl_hours: 24** | 按 `expires_at` 定时清理 |
-| Remember-me 家族与令牌 (remember_me_families / remember_me_tokens) | **ttl: 30d**（`RememberMeTTL`）；到期即失效 | 到期行由 session-cleanup 每小时分批物理删除（批次 1000、单轮最多 10 批，见 lifecycle.yaml cleanup_cron）；读路径过滤 `expires_at`/`revoked_at`/`consumed_at` 语义不变；随租户/用户/家族级联删除 |
-| 信任设备 (trusted_devices) | **ttl: 30d**（`trustedDeviceTrustDuration`）；到期即不再受信 | 到期行由 session-cleanup 每小时分批物理删除（口径同上）；登录侧按 `revoked_at`/`expires_at` 过滤，列表标记 `expired`；随租户/用户级联删除 |
-| 过期 Authorization Code | 以 `short-lived-state.yaml` 的 `authorization_code` 为唯一口径 | 定时清理 |
-| 密码历史 | 按 `PasswordHistoryCount`（默认 5 条） | 超出数量自动清理 |
-| 风险信号原文 | **raw_retention_days: 90** | 到期分批物理删除（清理约束见 lifecycle.yaml cleanup_constraints） |
-| JWT 签名密钥 | **deletion_delay_days: 60**（retired → 物理删除宽限期）；**rotation_overlap_days: 60**（轮换重叠窗口）；**max_active_keys: 3** | 状态机：pending → active → retiring → retired；revoked 为强制退役分支（ADR-015） |
-| 密钥轮换审计 (secret_rotation_audit) | 以 `lifecycle.yaml` 的 `security_evidence_logs.retention_days` 为唯一口径 | 作为密钥主权合规证据链的一部分保留 |
-| 隐私权利请求证据 (dsar_events / consent_records) | 以 `lifecycle.yaml` 的 `dsar_events` / `consent_records` 条目为唯一口径 | 先归档证据包再分批物理删除 |
-| 应用日志 | 以 `lifecycle.yaml` 的 `operational_logs`（`execution_logs`）为唯一口径 | stdout / 文件轮转 |
-| 访问日志 | 非数据库数据，留存以运维日志策略为准（见 `docs/operations/` 运维文档与 `lifecycle.yaml` operational_logs 口径） | Prometheus + 外部存储 |
+### 2.2 读取、缓存与搜索
 
-**清理任务约束**（与 lifecycle.yaml cleanup_constraints 一致）：
-- 必须分批、可断点续跑、幂等，并输出删除行数到指标
-- **禁止无 `LIMIT` 的批量 `DELETE`**
-- 每表清理任务的 cron 计划在 lifecycle.yaml 注册，调度器读取 YAML 执行
+- 所有详情、列表、导出、统计、窄读、批量查询和关联子资源都要验证租户与对象归属；不能只保护列表端点而遗漏 by-id、by-client-id、下载、导出或 GraphQL/搜索入口。
+- 缓存键至少包含可信租户、主体/权限版本和资源用途；切换组织、撤销权限、更新角色或删除资源后不得继续返回旧授权数据。缓存故障不得导致跨租户回源或 fail-open。
+- 搜索索引、对象存储路径、报表和导出包属于派生数据，必须继承源数据的租户、敏感级别、删除/匿名化和访问控制；源数据擦除后按登记策略处理副本。
+- PostgreSQL RLS 的间接租户表使用经审查的 EXISTS 谓词；MySQL 无同等 RLS，必须覆盖第二租户、伪造 ID、批量 IN、子查询、聚合和分页等越权回归。
 
-### 3.2 隐私擦除
+### 2.3 异步消费与计量
 
-用户注销或依法行使删除权时，`users`/`user_profiles` 走软删除 + 字段匿名化（邮箱替换为 `<hash>@deleted.invalid`、姓名清空、手机号替换为哈希），审计记录保留但仅存主体标识的哈希（用户 UUID 做 SHA-256 + pepper 后存储），**禁止物理删除导致审计链断裂**。处置时限：**请求受理后 30 天内完成**（completion_days: 30，lifecycle.yaml）。
+Outbox 领取使用租约及 `FOR UPDATE SKIP LOCKED`（PostgreSQL），多实例和 worker 崩溃需验证 lease 过期、owner/revision fencing、重试、超时和 dead letter。独立 `cmd/outbox-worker` 的 handler 集合不等同主进程全部 handler，部署时必须按实际进程拓扑核对事件覆盖。[代码事实] `cmd/outbox-worker/main.go`、`internal/bootstrap/wire_outbox.go`。
 
----
+消费端以事件 ID、业务幂等键或明确的自然唯一约束去重，并处理乱序、重复、部分失败和重试。Webhook、支付、通知、SCIM 与 AI 用量等外部副作用在“本地提交成功、外部响应未知”时必须有查询/对账/人工处置，不得仅靠重试保证恰好一次。
 
-## 4. 数据分类分级表
+计量事件以已确认的认证、令牌、订单支付、订阅账期或 AI 调用事实为来源，携带租户、时间窗、指标、数量、资源和去重键。失败执行不计量；退款/冲正、跨账期、迟到事件和重跑必须保留原始事件与调整记录。跨区域汇聚只接收不可逆的去标识聚合，不发送邮箱、手机号、姓名、原始 IP、令牌或可反推个人的明细。
 
-> 分级口径遵循《网络安全等级保护 2.0 数据分类分级指南》（GB/T 43697-2024）。定义四个敏感级别：
-> - **公开（L1）**：对外可公开，泄露无影响
-> - **内部（L2）**：仅限内部使用，泄露造成轻微影响
-> - **敏感（L3）**：需严格控制访问，泄露造成较大影响；其中属于 GDPR 个人数据的内容适用 Art 4.1，但技术分级不等于法律类别
-> - **机密（L4）**：技术敏感度最高，泄露造成严重影响；涵盖密钥、凭证、审计链及其他高影响数据。L4 不整体等同 GDPR 特殊个人数据（Art 9），法律类别须按数据内容与处理目的另行判定
+## 3. 数据库方言与迁移需求
 
-| 分级 \ 表名 | 表清单 | 访问控制 | 存储加密 | 保留约束 |
-|------------|--------|---------|---------|---------|
-| **公开（L1）** | — | — | — | — |
-| **内部（L2）** | `organization_settings`, `organization_theme_settings`, `applications`（不含 client_secret）, `provider_configs`, `products`, `plans`, `pricings`, `roles`, `permissions`, `groups`, `resources`, `webhooks`（不含签名密钥）, `ip_rules`, `models`, `adapters`, `enforcers`, `enforcement_rules`, `keys`（元数据不含材料） | 租户内 RLS + Casbin；跨租户显式授权 | TLS 传输；列级无强制（PKI 元数据除外） | 常规生命周期 + 审计链（records） |
-| **敏感（L3）** | `users`（含 email/username/phone）, `user_profiles`（实名/头像）, `user_identities`, `user_role_bindings`, `user_group_memberships`, `sessions`, `access_tokens`, `refresh_tokens`, `authorization_codes`, `consents`, `user_mfa_methods`, `subscriptions`, `orders`（不含金额明细）, `tickets`, `ticket_messages`, `invitations` | 租户内 RLS + Casbin + ReBAC 对象级共享；跨租户访问强制审计 | TLS 1.3 + **AES-256-GCM 字段级加密**（email、phone、real_name）；密钥 KMS 托管 | 留存遵循 lifecycle.yaml；GDPR DSAR SLA 30 天 |
-| **机密（L4）** | `user_credentials`（密码哈希、Access Secret 哈希）, `user_password_history`, `provider_secrets`（Secret 密文 + 指纹）, `payments`, `transactions`（金额+支付渠道）, `secret_rotation_audit`, `records`（审计记录 + 哈希链）, `lockout_attempts`, `web3_nonces`, `face_id_sessions`, `login_challenges`, `device_auth_codes`, `keys`（含密钥材料引用）, `certs` | **Fail-Close**：默认拒绝，显式授权；访问强制全量审计 + 告警；密钥/凭证/审计链操作额外 requiring 双重审批（IGA 审批式提权） | TLS 1.3；需可逆的密钥材料与 Provider Secret 使用 AES-256-GCM 信封加密；用户密码与 Client Secret 使用 Argon2id **单向哈希**（用户口令：alexedwards DefaultParams，m=64MiB/t=1/p=NumCPU，`internal/infra/cred/argon2id.go`；Client Secret：m=64MiB/t=3/p=2，`internal/platform/crypto/client_secret.go`）；Access Secret 仅哈希不落明文；审计链 WORM 归档 | 审计链 **WORM 归档 ≥ 1 年（商业合规 ≥ 3 年）**；密钥轮换 60 天宽限期；支付/交易流水不可变、追加写入 |
+| 需求编号 | 可验证需求 | 优先级 |
+|---|---|---|
+| DB-REQ-005 | 多数据库支持：主键统一 UUIDv7，由应用层生成，数据库不设库函数默认值；仓储 SQL 按方言隔离 | 未标注（原表） |
 
-> **单元格说明**：
-> - 同一表内不同列可跨分级。`users` 表主体为 L3；密码与 Access Secret 凭据不在该表，而在 1:1 的 `user_credentials` 表，按 L4 处理。字段清单以声明式 Schema 为准。
-> - L1–L4 是技术保密/敏感级别；GDPR Art 4.1 个人数据与 Art 9 特殊类别是法律分类，二者不得互相替代。L4 中的密钥、凭证或审计链不因处于 L4 就自动成为 Art 9 数据；Art 9 数据也不得因技术定级而减免相应法律保护
-> - L4 表的任意访问请求必须经过 Casbin + **ReBAC 双重评估**，且审计记录强制实时写入 `records`（不允许异步）
-> - L4 表禁止 `DELETE`（物理），仅允许软删除 + 字段匿名化（隐私擦除场景除外，按 lifecycle.yaml privacy_erasure 执行）
-> - 新增表/列的分级必须在声明式 Schema 中显式标注，未经分级默认 L3 处理
+DB-REQ-005 的原表没有 P0/P1/P2，本版不回溯推定；如后续需要排期优先级，由产品负责人单独裁决并保留变更记录。补充要求如下：
 
----
+1. **PostgreSQL 基线**：验证声明到 V1 及增量迁移、配对回滚、checksum、账本连续性、角色无 superuser/bypassrls、RLS 双租户与 WITH CHECK、事务回滚和真实仓储行为。当前有静态代码和历史测试入口，本批未连接数据库复跑。
+2. **MySQL 镜像**：使用 `database/sql` 与独立仓储，显式 organization 过滤；嵌套事务、锁、ON CONFLICT 替代、JSON、生成列和索引差异按方言处理。服务可启动、DDL 可生成或少量 HTTP 用例通过，都不能证明全模块等价；OPEN-API-105/106 按各自 close_condition 跟踪。
+3. **GaussDB/openGauss/KingbaseES**：当前为 PG 复用部分适配，真实应用兼容性未核实。能力声明中的 RLS=false、数组或 SQL 方言差异若未接入生产 Dialect/UoW，不得视为已安全降级；目标版本、兼容模式、迁移账本和角色行为必须分别验证。
+4. **迁移与种子**：结构迁移、数据迁移和种子使用明确的版本与校验和；禁止改已应用文件。服务裸启动默认不重放迁移/种子，但执行结构/账本/核心完整性校验；显式 `-migrate`/`-seed` 或环境变量的优先级按启动契约。迁移前备份，迁移中锁定/超时与失败恢复须在隔离库演练。
+5. **回滚**：生成的配对回滚不是可直接执行的生产回滚证明。破坏性限制、数据兼容、应用版本兼容、大表锁和回滚后的账本状态必须逐项评审；生产禁止绕过确认和 checksum 防篡改策略。
 
-## 5. 数据跨境策略
+## 4. 生命周期、保留与清理
 
-> **本节为唯一需求口径，工程实现引用架构设计 [multi-region.md](../architecture/multi-region.md)**。租户个人数据的存储与处理在其声明区域内完成，跨区域访问受控并审计。
+### 4.1 唯一数值源
 
-### 5.1 原则基线
+保留天数、TTL、清理批次、调度和归档要求以 `contracts/registries/lifecycle.yaml`、`contracts/registries/short-lived-state.yaml` 及代码常量为唯一事实源；本节只列关键类别和验收规则，不复制一张会漂移的全量数值表。[契约事实] `scripts/check-lifecycle-coverage.py` 检查软删除、过期列和追加型表的覆盖，但注册表有条目不代表调度器已执行，也不代表对象存储/WORM 已配置。
 
-1. **个人数据不出区域**（PRIV-010）：`organizations.region_code` 目标列确定租户个人数据的存储区域；个人数据（users/user_profiles/user_identities/sessions/tokens 等 L3/L4 数据）**不跨区域复制**，跨区域访问触发显式授权 + 独立审计 + 拒绝（默认策略）
-2. **控制面与数据面分离**（DR-001）：控制面持有租户注册表、套餐、区域路由等元数据（L2，不含个人数据），准实时复制至各区域；数据面持全部个人数据与认证执行状态（L3/L4），**区域自治、不复制**
-3. **聚合统计可跨区域**：去标识（去个人可识别信息）的聚合指标（MAU、认证总量等）可异步汇聚到控制面用于计量/计费/仪表盘；去标识不可逆，不得反推至具体个人
+| 数据类别 | 当前注册口径摘要 | 必须验证的行为 |
+|---|---|---|
+| 审计记录与链锚 | `records` 最短保留 365 天，商业合规目标 ≥3 年；链锚随链段闭环保留，归档到对象存储/WORM | 超期处理不能断链；归档可检索/验证，链段未闭环不得删除；实际年限由法务和合同确认 |
+| 登录条目与风险原文 | `entries` 180 天；风险信号按 lifecycle 对应条目 | 分批清理并保留批准的聚合；安全调查/保全期间暂停删除 |
+| Webhook 与 Outbox | webhook events 90 天；Outbox 成功 7 天，dead letter 最短 30 天且未人工处置不得删除 | 未完成、重试中或 dead 的事件不得因普通清理丢失；删除有指标和审计 |
+| 幂等键 | 24 小时，按 `expires_at` 清理 | 过期前同键重放结果一致；过期后允许新请求，但不得误删进行中键 |
+| 令牌、会话与一次性状态 | access 60 分钟、refresh 最大 30 天、session 30 天/短会话 24 小时；授权码、挑战等按 short-lived registry | 过期、使用、撤销和重用均即时失效，不依赖每日清理；撤销记录按安全分析窗口保留 |
+| Remember-me/信任设备 | 当前注册 TTL 均为 30 天，过期读路径失效并分批删除 | consumed/revoked/expires 条件正确，家族重用检测和设备撤销不受清理破坏 |
+| 密码历史与安全证据 | 默认密码历史 5 条；安全证据类注册表保留 180 天 | 新 Argon2id+pepper 历史与遗留兼容验证正确；重放窗口不得短于 proof 最大时效 |
+| 密钥材料 | 轮换重叠 60 天、retired 删除延迟 60 天，具体状态机按 ADR-015 | 旧令牌/密文在允许窗口可验证/解密，提前删除有阻断；吊销密钥按安全策略优先 |
+| 隐私 DSAR/同意证据 | 按 lifecycle 的 DSAR、consent 和 `privacy_erasure` 条目；擦除目标 30 天 | 先保存必要法律证据包，再匿名化/删除；请求状态、失败和逾期可追踪 |
+| 计量与交易证据 | metering/LLM 用量当前注册保留 1095 天；支付/交易另受财务与渠道规则约束 | 对账、退款、冲正和审计所需期间不得提前清理；财务法定年限由财务/法务确认 |
+| 运行日志与执行记录 | `execution_logs` 当前注册 90 天；应用日志另按运维日志策略 | 脱敏、轮转、容量和查询可用；不能把 stdout 留存当审计 WORM |
 
-### 5.2 跨区域复制策略（唯一事实源：multi-region.md §2）
+### 4.2 清理任务硬性规则
 
-| 数据类别 | 分级 | 区域内一致性 | 跨区域复制 | 合规依据 |
-|---------|------|------------|-----------|---------|
-| 控制面元数据（租户注册表/套餐/策略） | L2 | 强一致（单控制面实例 + 副本） | 准实时复制（发布/订阅，最终收敛） | DR-002 |
-| 身份主数据（users/user_profiles/user_credentials） | L3/L4 | 强一致 | **不复制**（区域自治，仅控制面持非敏感注册摘要：user_count_hash） | PRIV-010 |
-| 会话/令牌（sessions/access_tokens/refresh_tokens） | L3 | 强一致 | **不复制**（跨区域访问触发重新认证 + 风险评估） | DR-002 |
-| 审计记录（records） | L4 | 追加写入 + 哈希链构建 | **异步复制**（合规汇聚场景；WORM 归档目标可异地只读副本；链头锚定见 multi-region.md §7） | ADR-031 + RISK-013 |
-| 计量事件/账期 | L2（去标识） | 区域内聚合 | 异步汇聚到控制面（喂数边界 METER-005；去标识不可逆） | — |
+- 按主键/时间索引分批、有限 `LIMIT`、可断点续跑、幂等执行；禁止无 `LIMIT` 的批量 DELETE，避免长事务、锁表和复制延迟。
+- 清理前检查法律保全、未决 DSAR、未处置 dead letter、未闭环审计链和财务对账冻结；删除数量、耗时、错误和剩余量输出日志/指标。
+- 调度器实际读取哪个注册表、在哪些进程运行、多实例如何获得锁，必须按当前实现核对；不能因 YAML 写了 cron 就声称任务已部署。
+- 分区、归档和 WORM 是不同能力。当前声明没有 `partition_by`，不得宣称已经分区；大表只有满足 ADR-011 的数据量、索引、锁、保留和验证出口后才能启用。
 
-### 5.3 跨区域访问控制
+## 5. 数据分类、脱敏与隐私擦除
 
-| 场景 | 处理方式 | 审计 |
-|------|---------|------|
-| 跨区域数据面 API 调用（个人数据） | 默认拒绝（Casbin + 区域边界 Enforcer）；仅 dedicated 套餐 + 租户显式授权 + 跨区域访问白名单豁免后可放行 | 每次放行强制 records 写入 `cross_region.access.granted`（actor、source_region、target_region、target_resource） |
-| 控制面读取个人数据摘要 | 允许（摘要不含 PII）；强制去标识 + 只读 | records 写入 `control_plane.read.summary` |
-| 审计链异地 WORM 归档 | 仅写入，禁止读取/修改；归档目标为独立只读副本 | records 写入 `audit.chain.archived.remote` |
-| 跨区域紧急故障恢复 | 仅在 L3 档（数据库损坏场景，RTO/RPO 阈值以 `contracts/registries/dr.yaml` 为唯一源）允许 PITR 跨区域恢复；**恢复后个人数据仍归属原区域**，仅作临时容灾副本 | 全流程审计 + 恢复完成后立即清理临时副本 + 复盘 |
+### 5.1 技术分级
 
-### 5.4 合规特殊处理
+分为公开 L1、内部 L2、敏感 L3、机密 L4：L3 包括可识别个人的身份资料、会话/令牌、订单与隐私请求等；L4 包括密码和恢复码哈希、可逆 Provider/渠道秘密、支付交易敏感信息、密钥材料、审计链和高风险认证证据。同一表不同列可以跨级，完整字段以 Schema 和实际数据分类评审为准，不能靠旧文档的整表清单替代。[目标设计] 新增表/列必须在 Schema 或数据治理登记中确定级别、租户范围、保留和访问要求；未定级前按较高敏感级别处理。
 
-- **GDPR Schrems II 应对**：跨欧盟/非欧盟区域访问必须通过欧盟标准合同条款（SCCs）或等效合规机制；无 SCCs 的跨大西洋传输自动拒绝
-- **中国境内租户**：个人数据（L3/L4）**禁止出境**；控制面元数据准实时复制仅限中国大陆区域；跨区域灾备副本仅限中国大陆范围
-- **BYOK/HYOK 密钥主权**（DR-003）：密钥材料全程留在租户侧 KMS/HSM（HYOK）或租户 KMS（BYOK）；密钥**不得跨区域传输**；加解密调用必须路由到密钥所在区域
+L3/L4 的读取须显式授权、最小化返回并记录访问；凭据和秘密默认不读、不导出、不写日志。字段加密、TLS、KMS、密钥轮换和审计是互补控制，不能相互替代。技术分级不等于 GDPR 个人数据/特殊类别或中国法律下的重要数据、敏感个人信息等法律分类；法律类别由法务按处理目的单独判定。
 
-### 5.5 租户区域归属变更
+### 5.2 隐私擦除流程
 
-租户归属区域一旦设定即**不可随意变更**（multi-region.md §1.1）。必须变更时执行受控流水线：**导出 → 校验（全量校验和）→ 目标区域导入 → 双写比对 → 切换控制面路由 → 清理源区域数据**；全流程审计，完成后输出一致性报告归档 ≥ 1 年。
+1. 核验 DSAR/删除请求、主体、租户、法律保全和例外，冻结不必要的新处理。
+2. 使会话、访问/刷新令牌、remember-me、信任设备、挑战、Access Secret、WebAuthn/外部身份绑定等认证材料失效或按批准策略处理。
+3. 对用户主记录及画像执行软删除和字段匿名化，包括邮箱、手机号、姓名、头像、地址、外部 subject 和自由文本中的直接标识；唯一登录标识替换为不可逆或受控的删除后值，避免影响其他账号。
+4. 保留依法必须保留的订单、支付、计量或审计骨架时，仅保留必要事实、匿名化主体引用和哈希；审计链不得因物理删除或重写而断链。
+5. 处理搜索索引、缓存、对象存储、导出包、通知收件人和派生报表；备份中的数据按备份保留周期到期轮换，恢复后重新执行必要的擦除或防止已删除主体复活。
+6. 生成完成报告，逐项标记成功、跳过、例外和失败；部分失败不得关闭 DSAR。当前 30 天是目标时限，实际完成时间和逾期原因须可审计。
+
+## 6. 区域、跨境与租户迁移
+
+### 6.1 区域数据规则
+
+[目标设计] 对应 PRIV-010、DR-001/002 和 ORG-016：租户个人数据应在声明区域内存储与处理，不跨区域复制；跨区域访问默认拒绝，只有租户明确授权、白名单/专用套餐、审批和独立审计均满足时才按例外放行。去标识且不可逆的聚合指标可按批准规则跨区域汇聚。
+
+控制面只保存租户注册、套餐、区域路由等必要元数据，不应借“控制面复制”复制用户目录、会话、令牌或原始审计中的个人内容。审计、计量和备份的跨区域归档必须单独评估其内容、加密、密钥归属、访问和跨境合法性；不能因“审计合规”默认允许全球复制。
+
+[待确认] `organizations.region_code`、`deployment_regions` 和区域策略是否已形成完整运行期强制，须由架构和安全负责人核对；在真实多区域拓扑、网络策略、数据复制和访问测试完成前，不得宣称已实现区域驻留或跨境阻断。
+
+### 6.2 租户区域迁移
+
+区域变更不是普通更新。确需迁移时执行：冻结写入或明确双写窗口 → 全量导出和校验和 → 目标区域导入及行数/关键字段/审计链核验 → 增量追平与短暂停写 → 切换路由并验证登录、令牌、缓存、密钥和外部回调 → 按批准保留期清理源副本和临时文件。
+
+每一步记录操作者、审批、源/目标区域、数据类别、校验结果、回滚点和异常。迁移失败时不得同时保留两个可写主区域；回滚须明确路由切回、增量冲突处理和已发出令牌/事件的处置。租户删除、组织移动和父链调整同样需要数据归属与唯一约束检查，不能只修改 `parent_id` 或一个展示字段。
+
+## 7. 数据验收清单
+
+| 类别 | 必测场景 |
+|---|---|
+| 租户隔离 | 两租户同表 CRUD、by-id/导出/统计/搜索/缓存、批量与子查询、伪造组织、平台 scope 与拒绝审计 |
+| 事务一致性 | 业务/审计/Outbox 任一步失败、重复请求、并发 revision、死锁、连接断开和未知提交结果 |
+| 异步恢复 | 重复/乱序事件、worker 崩溃、租约回收、断连、dead letter、人工重放和部分外部成功 |
+| 生命周期 | 过期与撤销即时失效、清理幂等/分批、法律保全、dead 事件保护、审计链连续和归档恢复 |
+| 隐私 | 访问/导出/更正/冻结/撤回/擦除、敏感字段脱敏、派生数据与备份、DSAR 部分失败和逾期 |
+| 方言与迁移 | PG 隔离库迁移/回滚/RLS/角色；MySQL 显式隔离和调度边界；候选国产库逐版本实机验证 |
+| 区域 | 未授权跨区域读取/复制、聚合去标识、密钥路由、故障切换、租户迁移校验和源数据清理 |
+
+验收报告必须注明数据库精确版本、隔离库标识、迁移起点、数据集、执行命令和结果位置。本批仅重建文档，未执行上述数据库测试，因此所有运行期结论均保持“待验证”。

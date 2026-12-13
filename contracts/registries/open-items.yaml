@@ -194,7 +194,7 @@ items:
     status: closed
     surface: API
     gap: "surfaces.yaml 声明三面常量与协议面家族清单（surfaces / protocol_families / 家族编号顺序）的唯一事实源为 route/surface.go，但 surface.go 未导出对应的常量与家族声明（check-registry-sync.py --strict 报「三面常量：注册表 [authentication, management, protocol] / 代码 []」等三项），注册表与代码之间缺少可对比的机器事实。"
-    current_disposition: "docs/architecture/api-surfaces.md §2 已改为「面归属由路由声明显式携带、SurfaceFor 仅作启动自检」的目标态口径；surface.go 的常量导出属代码侧改造，不在本轮范围内，故缺口显式登记。"
+    current_disposition: "docs/architecture/data-flow-and-integration.md §2 已改为「面归属由路由声明显式携带、SurfaceFor 仅作启动自检」的目标态口径；surface.go 的常量导出属代码侧改造，不在本轮范围内，故缺口显式登记。"
     close_condition: "surface.go 导出三面常量与协议面家族清单（或把该清单的机器事实源上移到注册表并由启动自检断言），使 check-registry-sync.py --strict 的三面/家族断言零缺口。"
     code_reference: contracts/registries/surfaces.yaml
     closed: true
@@ -211,7 +211,7 @@ items:
   - id: OPEN-API-25
     status: closed
     surface: API
-    gap: "代码与声明式 Schema 的注释仍指向已被并入/删除的设计文档路径：`internal/app/payments/query_worker.go`（payment-enhanced.md §1 第 5 条）、`internal/app/payments/reconcile_worker.go`（payment-enhanced.md §8.1）、`internal/platform/scopeauthorizer/authorizer.go`（docs/design/auth/cross-tenant-permission-design.md §2+§4）、`contracts/schema/75_ai_gateway.yaml` 与其 history 副本（docs/design/ai-gateway/DEVELOPER_NOTES.md §6）。这些文档已按「一主题一文档」并入 design/commerce/payment.md、design/iam/permissions.md、design/ai-gateway/README.md，注释指向因此悬空。"
+    gap: "代码与声明式 Schema 的注释仍指向已被并入/删除的设计文档路径：`internal/app/payments/query_worker.go`（payment-enhanced.md §1 第 5 条）、`internal/app/payments/reconcile_worker.go`（payment-enhanced.md §8.1）、`internal/platform/scopeauthorizer/authorizer.go`（docs/design/auth/authentication.md §2+§4）、`contracts/schema/75_ai_gateway.yaml` 与其 history 副本（docs/design/ai-gateway/ai-gateway.md §6）。这些文档已按「一主题一文档」并入 design/commerce/payment.md、design/iam/permissions.md、design/ai-gateway/README.md，注释指向因此悬空。"
     current_disposition: "文档侧已完成并入与删除；注释路径修正涉及 internal/ 与 contracts/schema/——本轮按「改注释属低风险修复」原则一并处理，打破了此前「不改 internal」的临时约束。4 处注释已改写为并入后的目标路径（query_worker.go → payment.md §7、reconcile_worker.go → payment.md §6、authorizer.go → permissions.md §3+§4、75_ai_gateway.yaml → ai-gateway/README.md §5）。"
     close_condition: "全仓对已删除文档路径（payment-enhanced.md / cross-tenant-permission-design.md / DEVELOPER_NOTES.md）的引用应为零；注释指向并入后的目标章节——已满足"
     code_reference: internal/app/payments/query_worker.go
@@ -361,7 +361,7 @@ items:
     gap: "无运行期缺口；区域绑定当前无过期模型（tenant_instances 主绑定即时有效），无「过期」分支可测。"
     current_disposition: "①组织 `RegionCode` 域/PG/MySQL/应用/transport 写入与回显；②`TenantResolutionMiddlewareWithRegionGuard` 注入 `RegionResolver`（PG regions 仓储），`REGION_RESIDENCY_MODE` off/observe/enforce（默认 observe，env 注册表已登记）；③真实库 `TestCrossRegionGuardPostgres`：同 region 放行、跨 region CrossRegionError、无绑定 NotFound；HTTP 单元用例覆盖 enforce 403/observe 放行/无绑定 403；④多区域文档 §1.4 与 env 注册表同步。"
     close_condition: "已满足：①resolver+guard 组合根装配；②ENFORCE/OBSERVE 开关与拒绝/日志语义；③真实库/HTTP 用例覆盖同区、跨区、无绑定；④文档收尾。"
-    code_reference: internal/transport/http/middleware/tenant_resolution.go + internal/bootstrap/runtime.go + internal/bootstrap/chi.go + internal/infra/postgres/regions/guard_integration_test.go + contracts/registries/env.yaml + docs/architecture/multi-region.md
+    code_reference: internal/transport/http/middleware/tenant_resolution.go + internal/bootstrap/runtime.go + internal/bootstrap/chi.go + internal/infra/postgres/regions/guard_integration_test.go + contracts/registries/env.yaml + docs/architecture/resilience-and-multi-region.md
     closed: true
 
   - id: OPEN-API-39
@@ -463,7 +463,7 @@ items:
     severity: medium
     impact: "已闭环：device_credential_id 的声明层注释改为 SHA-256 摘要（64 位小写 hex）并重生成四方言 DDL；存量明文行在启动期一次性显式撤销（回退 MFA 并重新注册），不再依赖自然不命中；客户端 ≥128 bit CSPRNG 生成规范写入认证设计契约。"
     gap: "无运行期缺口。OpenAPI 登录请求未暴露该字段（无描述可同步），已在条目中说明。"
-    current_disposition: "① `contracts/schema/40_session.yaml` 注释更新，四方言 DDL 重生成后零差异；② PG/MySQL 仓储新增 `RevokeLegacyPlaintext`（PG `!~ '^[0-9a-f]{64}$'` / MySQL `NOT REGEXP`），`app/auth` 在 `tenantctx.System` 事务内调用，`wire_session_cleanup` 启动时一次性执行并记录撤销行数，服务端既有 `ValidateCredentialDigest` 硬校验保持；③ `docs/design/auth/login.md` 增加「凭据存储」「客户端生成（≥128 bit CSPRNG）」契约条目；仓储单测覆盖摘要谓词与行数。"
+    current_disposition: "① `contracts/schema/40_session.yaml` 注释更新，四方言 DDL 重生成后零差异；② PG/MySQL 仓储新增 `RevokeLegacyPlaintext`（PG `!~ '^[0-9a-f]{64}$'` / MySQL `NOT REGEXP`），`app/auth` 在 `tenantctx.System` 事务内调用，`wire_session_cleanup` 启动时一次性执行并记录撤销行数，服务端既有 `ValidateCredentialDigest` 硬校验保持；③ `docs/design/auth/authentication.md` 增加「凭据存储」「客户端生成（≥128 bit CSPRNG）」契约条目；仓储单测覆盖摘要谓词与行数。"
     close_condition: "已满足：①声明层注释与四方言 DDL 一致；②存量明文行显式撤销（幂等、可观测）；③客户端生成规范进入认证设计契约，服务端下限与摘要有既有测试；OpenAPI 无该字段描述需同步。"
     code_reference: contracts/schema/40_session.yaml + internal/domain/trusteddevices/repository.go + internal/infra/postgres/trusteddevices/repository.go + internal/infra/mysql/trusteddevices/repository.go + internal/app/auth/cleanup_expired.go + internal/bootstrap/wire_session_cleanup.go
     closed: true
@@ -629,7 +629,7 @@ items:
     severity: high
     impact: "已闭环：token endpoint 实现 RFC 6749 §6 refresh_token grant——客户端先认证（secret / private_key_jwt / mTLS，公开客户端 none），校验应用的 refresh_token grant 与令牌归属，再原子轮换 access/refresh（旧 refresh 撤销、family 重用检测沿用 app/tokens）。"
     gap: "无运行期缺口。"
-    current_disposition: "新增 `ExchangeRefreshTokenCommand` + `Service.ExchangeRefreshToken`（`internal/app/auth/refresh_token_grant.go`），认证复用 `authenticateProtocolClient`；轮换经 `RefreshTokenExchanger` 端口委托 app/tokens（`RefreshAccessTokenCommand.ApplicationID` 强制令牌归属该 client）；传输层 `/tokens/exchange` 按 grant_type=refresh_token 分派并解码 assertion/mTLS；失败映射 invalid_grant(400)，客户端认证失败 401 invalid_client。grant-types 注册表将 refresh_token 恢复为 console/dcr/discovery 三面开放并重生成；docs/design/protocol/oauth2.md discovery 列表同步。证据：app/tokens ApplicationID 归属用例、app/auth 客户端认证/授权用例、传输层解码用例、真实库 `TestExchangeRefreshTokenPostgres`（隔离库 giam_l4_r14）PASS（轮换成功且旧 refresh 撤销）。"
+    current_disposition: "新增 `ExchangeRefreshTokenCommand` + `Service.ExchangeRefreshToken`（`internal/app/auth/refresh_token_grant.go`），认证复用 `authenticateProtocolClient`；轮换经 `RefreshTokenExchanger` 端口委托 app/tokens（`RefreshAccessTokenCommand.ApplicationID` 强制令牌归属该 client）；传输层 `/tokens/exchange` 按 grant_type=refresh_token 分派并解码 assertion/mTLS；失败映射 invalid_grant(400)，客户端认证失败 401 invalid_client。grant-types 注册表将 refresh_token 恢复为 console/dcr/discovery 三面开放并重生成；docs/design/protocol/protocols.md discovery 列表同步。证据：app/tokens ApplicationID 归属用例、app/auth 客户端认证/授权用例、传输层解码用例、真实库 `TestExchangeRefreshTokenPostgres`（隔离库 giam_l4_r14）PASS（轮换成功且旧 refresh 撤销）。"
     close_condition: "已满足：①token endpoint 声明并实现 refresh_token（含认证材料）；②复用六种客户端认证（mTLS 链/指纹 fail-closed）且校验令牌归属；③认证失败 401 invalid_client；④OpenAPI/discovery/前端选项同步，真实库轮换证据归档。"
     code_reference: internal/app/auth/refresh_token_grant.go + internal/app/tokens/refresh_token.go + internal/transport/http/api/v1/auth/chi_protocol.go + internal/bootstrap/auth_refresh_exchanger.go + contracts/registries/grant-types.yaml
     closed: true
@@ -640,7 +640,7 @@ items:
     severity: medium
     impact: "已闭环：RFC 7009 撤销与 RFC 7662 内省复用 token endpoint 的客户端认证裁决——支持 client_secret_basic/post、private_key_jwt、tls_client_auth/self_signed_tls_client_auth（mTLS）；认证失败统一 401 invalid_client 且与未知客户端同文案。"
     gap: "无运行期缺口。"
-    current_disposition: "抽取 `clientAuthMaterial` + `authenticateProtocolClient`（与 authorization_code/client_credentials 同一 shape/secret/assertion/mTLS 判定）；`RevokeToken` 与 `IntrospectTokenRFC` 在 system 事务内解析应用并复用之；传输层 revoke/introspect form 解码补 client_assertion/type、PeerCertificates 与绝对 URL，并派生 ClientAuthMethod。测试：assertion 接受/拒绝、mTLS 有/无证书、未知客户端 401；bootstrap 端到端同步。文档 `docs/design/protocol/oauth2.md` 的客户端认证适用面更新。"
+    current_disposition: "抽取 `clientAuthMaterial` + `authenticateProtocolClient`（与 authorization_code/client_credentials 同一 shape/secret/assertion/mTLS 判定）；`RevokeToken` 与 `IntrospectTokenRFC` 在 system 事务内解析应用并复用之；传输层 revoke/introspect form 解码补 client_assertion/type、PeerCertificates 与绝对 URL，并派生 ClientAuthMethod。测试：assertion 接受/拒绝、mTLS 有/无证书、未知客户端 401；bootstrap 端到端同步。文档 `docs/design/protocol/protocols.md` 的客户端认证适用面更新。"
     close_condition: "已满足：①命令携带认证材料并复用统一裁决；②失败统一 401 且不可区分；③assertion/mTLS 用例覆盖；④设计文档同步（OpenAPI 端点未变）。"
     code_reference: internal/app/auth/token_exchange.go + internal/app/auth/token_revocation.go + internal/app/auth/token_introspection_rfc.go + internal/transport/http/api/v1/auth/request_oauth2.go
     closed: true
@@ -652,7 +652,7 @@ items:
     impact: "已闭环：撤销端点客户端认证失败（缺凭据/未知 client/错密钥）统一返回 401 invalid_client，且三种失败消息逐字一致；令牌是否存在/有效仍返回 200。"
     gap: "无运行期缺口。"
     current_disposition: "已闭环：`internal/app/auth/token_revocation.go` 客户端解析/密钥校验失败改为 `NewInvalidClientError`（ProtocolCode=invalid_client，HTTP 401），不再静默 200；单测 `TestRevokeToken_EmptyClientID`、`TestRevokeToken_ClientNotFound` 断言协议码与状态，成功路径（公开客户端仅 client_id）保持 200。"
-    close_condition: "已满足：撤销端点两类客户端认证失败统一 401 invalid_client 且不引入枚举 oracle（消息一致），与 `docs/design/protocol/oauth2.md` §14.1 的安全原则一致。"
+    close_condition: "已满足：撤销端点两类客户端认证失败统一 401 invalid_client 且不引入枚举 oracle（消息一致），与 `docs/design/protocol/protocols.md` §14.1 的安全原则一致。"
     code_reference: internal/app/auth/token_revocation.go
     closed: true
 
@@ -729,9 +729,9 @@ items:
     severity: high
     impact: "已闭环：ReBAC 求值前校验命名空间/relation/subject 类型（400 invalid_argument），真实 PostgreSQL 上验证 check 正确性、Zookie 写后读一致性、对象共享撤销与审计留痕。"
     gap: "无运行期缺口。"
-    current_disposition: "docs/design/rebac/README.md 已落地；AC-REBAC-001/002 可推演；端点口径收敛至 /api/v1/rebac/namespaces/{namespaceId}/tuples；真实库用例 `TestRebacCheckZookieRevocationPostgres`：stale Zookie 看不到新元组、latest/write Zookie 放行、删除后拒绝、records 含 rebac.tuple.created/deleted、未登记 namespace/relation/subjectType 均 400；修复 PG CreateTuple 参数错位（9 vs 8）。"
+    current_disposition: "docs/design/governance/identity-governance.md 已落地；AC-REBAC-001/002 可推演；端点口径收敛至 /api/v1/rebac/namespaces/{namespaceId}/tuples；真实库用例 `TestRebacCheckZookieRevocationPostgres`：stale Zookie 看不到新元组、latest/write Zookie 放行、删除后拒绝、records 含 rebac.tuple.created/deleted、未登记 namespace/relation/subjectType 均 400；修复 PG CreateTuple 参数错位（9 vs 8）。"
     close_condition: "已满足：设计落地 + AC 四段 + 求值校验 + 真实库运行期证据。"
-    code_reference: docs/design/rebac/README.md + internal/app/rebac/rebac_runtime_pg_test.go + internal/transport/http/api/v1/rebac/handler.go + internal/infra/postgres/rebac/repository.go
+    code_reference: docs/design/governance/identity-governance.md + internal/app/rebac/rebac_runtime_pg_test.go + internal/transport/http/api/v1/rebac/handler.go + internal/infra/postgres/rebac/repository.go
     closed: true
 
   - id: OPEN-DESIGN-02
@@ -740,9 +740,9 @@ items:
     severity: high
     impact: "已闭环：IGA 回收 Worker 在真实 PostgreSQL 上扫描到期 access_lifecycle、回收 JIT 产物、置 expired 并写 iga.jit.expired 审计；幂等/失败重试由 worker 用例覆盖（重复扫描无重复副作用、失败记录+下轮重试）。SoD 规则与临时绑定的状态由声明式 Schema 承载（access_lifecycle status check + sod_rules 唯一约束）。"
     gap: "无运行期缺口。"
-    current_disposition: "docs/design/iga/README.md 已落地；AC-IGA-001/002 可推演；真实库用例 `TestExpireWorkerRuntimePostgres`（隔离库，真实 UOW）PASS：创建到期 lifecycle → Worker.Run → status=expired → records 含 iga.jit.expired；worker_test 覆盖重复扫描/失败重试/租约内事务。"
+    current_disposition: "docs/design/governance/identity-governance.md 已落地；AC-IGA-001/002 可推演；真实库用例 `TestExpireWorkerRuntimePostgres`（隔离库，真实 UOW）PASS：创建到期 lifecycle → Worker.Run → status=expired → records 含 iga.jit.expired；worker_test 覆盖重复扫描/失败重试/租约内事务。"
     close_condition: "已满足：设计落地 + AC 四段 + 回收 Worker 幂等/失败重试与真实库运行期证据。"
-    code_reference: docs/design/iga/README.md + internal/app/iga/worker_runtime_pg_test.go + internal/app/iga/worker_test.go + internal/app/iga/worker.go
+    code_reference: docs/design/governance/identity-governance.md + internal/app/iga/worker_runtime_pg_test.go + internal/app/iga/worker_test.go + internal/app/iga/worker.go
     closed: true
 
   - id: OPEN-DESIGN-03
@@ -751,9 +751,9 @@ items:
     severity: high
     impact: "已闭环：风险决策/复核/申诉在真实 PostgreSQL 上落盘，records 审计链随决策+复核+申诉连续写入，VerifyAuditIntegrity 返回 valid=true 且 totalCount>=3。"
     gap: "无运行期缺口。"
-    current_disposition: "docs/design/risk/README.md 已落地；AC-RISK-001..003 可推演；新增真实库用例 `TestRiskDecisionAppealAuditPostgres`（隔离库）：真实 agw 调用 EvaluateAndRecordLoginRisk 写入决策 → ReviewDecision 强化为 deny → SubmitAppeal → ResolveAppeal accepted（不绕过执法）→ 审计链完整性校验通过。"
+    current_disposition: "docs/design/governance/identity-governance.md 已落地；AC-RISK-001..003 可推演；新增真实库用例 `TestRiskDecisionAppealAuditPostgres`（隔离库）：真实 agw 调用 EvaluateAndRecordLoginRisk 写入决策 → ReviewDecision 强化为 deny → SubmitAppeal → ResolveAppeal accepted（不绕过执法）→ 审计链完整性校验通过。"
     close_condition: "已满足：设计落地 + AC 可推演 + 决策/申诉运行期证据 + 审计链校验归档。"
-    code_reference: docs/design/risk/README.md + internal/app/risk/risk_runtime_pg_test.go + internal/app/risk/service.go
+    code_reference: docs/design/governance/identity-governance.md + internal/app/risk/risk_runtime_pg_test.go + internal/app/risk/service.go
     closed: true
 
   - id: OPEN-DESIGN-04
@@ -772,9 +772,9 @@ items:
     severity: medium
     impact: "已闭环：WLI 端点口径收敛到实际 OpenAPI（身份池 + Service Account 子资源），需求旅程与设计说明不再描述不存在的 /api/v1/workload-identities。"
     gap: "无。"
-    current_disposition: "docs/design/workload/README.md 已落地；需求旅程改为 POST /api/v1/identity-pools 与 POST /api/v1/identity-pools/{poolId}/service-accounts；OpenAPI 710 ops 一致；路由/权限用例 identitypools/chi_test.go PASS；AC-WLI 四段在设计文档可推演。"
+    current_disposition: "docs/design/governance/identity-governance.md 已落地；需求旅程改为 POST /api/v1/identity-pools 与 POST /api/v1/identity-pools/{poolId}/service-accounts；OpenAPI 710 ops 一致；路由/权限用例 identitypools/chi_test.go PASS；AC-WLI 四段在设计文档可推演。"
     close_condition: "已满足：设计落地 + AC 四段 + E2E 端点与 OpenAPI 一致。"
-    code_reference: docs/design/workload/README.md + docs/requirements/functional.md + internal/transport/http/api/v1/identitypools/chi_test.go
+    code_reference: docs/design/governance/identity-governance.md + docs/requirements/functional.md + internal/transport/http/api/v1/identitypools/chi_test.go
     closed: true
 
   - id: OPEN-DESIGN-06
@@ -783,9 +783,9 @@ items:
     severity: medium
     impact: "已闭环：EXT 端点口径收敛到实际 OpenAPI /api/v1/actions；需求旅程与设计说明不再描述不存在的 /api/v1/identity-actions。"
     gap: "无。"
-    current_disposition: "docs/design/actions/README.md 已落地；需求旅程改为 POST /api/v1/actions（name/triggerType/code）并注明沙箱/白名单为设计目标；OpenAPI 710 ops 一致；路由/权限用例 actions/chi_test.go PASS；AC-EXT-001/002 在设计文档可推演。"
+    current_disposition: "docs/design/governance/identity-governance.md 已落地；需求旅程改为 POST /api/v1/actions（name/triggerType/code）并注明沙箱/白名单为设计目标；OpenAPI 710 ops 一致；路由/权限用例 actions/chi_test.go PASS；AC-EXT-001/002 在设计文档可推演。"
     close_condition: "已满足：设计落地 + AC 四段 + E2E 端点与 OpenAPI 一致。"
-    code_reference: docs/design/actions/README.md + docs/requirements/functional.md + internal/transport/http/api/v1/actions/chi_test.go
+    code_reference: docs/design/governance/identity-governance.md + docs/requirements/functional.md + internal/transport/http/api/v1/actions/chi_test.go
     closed: true
 
   - id: OPEN-DESIGN-07
@@ -863,7 +863,7 @@ items:
     gap: "tenant_registrations 表未在 contracts/schema/*.yaml 声明（grep 零命中）；控制面「读-改-写 + WHERE revision = $expected」乐观锁与迁移完成前路由原区域的仲裁逻辑为目标态设计。"
     current_disposition: "正式登记为目标态开放项（2026-11-21，G4-l 注册表批）：单区域部署不受影响；落地时以 contracts/schema 声明为唯一结构事实源，走 ADR-022 Schema 流。"
     close_condition: "tenant_registrations 声明落入 contracts/schema 并重生成 DDL/迁移；控制面乐观锁与迁移状态仲裁有运行期实现与测试证据。"
-    code_reference: docs/architecture/multi-region.md + contracts/schema/
+    code_reference: docs/architecture/resilience-and-multi-region.md + contracts/schema/
     closed: false
 
   - id: OPEN-API-79
@@ -874,7 +874,7 @@ items:
     gap: "design/protocol/oauth2.md §14.6.2 定义 __Host-ars（Secure、Path=/、不设 Domain、HttpOnly、SameSite=Lax）为规划态增强；运行期基线（PKCE 强制 + state + redirect_uri 精确匹配）不含该 Cookie。"
     current_disposition: "正式登记为规划态开放项（2026-11-21，G4-l 注册表批）：Cookie 绑定属增量加固而非基线缺口；运行期基线不变。"
     close_condition: "authorize 端点按 §14.6.2 下发并消费 __Host-ars（含缺失/不匹配拒绝路径）并有契约测试；设计章节由规划态转基线。"
-    code_reference: docs/design/protocol/oauth2.md + internal/app/auth/authorize.go
+    code_reference: docs/design/protocol/protocols.md + internal/app/auth/authorize.go
     closed: false
 
   - id: OPEN-API-80
@@ -885,7 +885,7 @@ items:
     gap: "design/auth/webauthn.md（会话节）与 design/iam/organizations.md（session.absolute_timeout 行）描述规划态参数；分级默认值及其与 expires_at/idle_timeout 的关系无裁决落点。"
     current_disposition: "正式登记为产品决策开放项（2026-11-21，G4-l 注册表批）：落地前不伪造配置锚点；现有 idle_timeout（组织级）与 expires_at 语义不变。"
     close_condition: "产品裁定完成：absolute_timeout 落入组织策略/lifecycle 注册表与会话读取路径（含测试证据），或正式裁定不落地并同步修订设计章节。"
-    code_reference: docs/design/auth/webauthn.md + docs/design/iam/organizations.md + internal/domain/sessions/
+    code_reference: docs/design/auth/authentication.md + docs/design/iam/core.md + internal/domain/sessions/
     closed: false
 
   - id: OPEN-API-81
@@ -896,7 +896,7 @@ items:
     gap: "design/protocol/oauth2.md 规划态章节（PAR §14.18、JAR §14.19、JARM §14.20、CIBA §14.21、RAR §14.22、FAPI §14.29，章节内均带「规划态章节」标注与复现命令）无运行期实现：无 PAR 端点/request_uri 处理、无 CIBA backchannel/auth_req_id 状态机、discovery 不宣告 fapi_profile_supported。"
     current_disposition: "正式登记为规划态开放项（2026-11-21，G4-l 注册表批）：运行期 OAuth2/OIDC 基线不受影响；各能力落地须另立批次并附协议一致性测试。"
     close_condition: "各能力分批落地并附一致性测试后由规划态转基线，或正式裁定不落地并同步修订章节。"
-    code_reference: docs/design/protocol/oauth2.md
+    code_reference: docs/design/protocol/protocols.md
     closed: false
 
   - id: OPEN-API-82
@@ -907,7 +907,7 @@ items:
     gap: "design/auth/saml.md（CAS 代理票据节）声明 5 层上限为目标态约束；internal/app/auth/cas.go 无 depth 解析与限制逻辑（grep 零命中）。"
     current_disposition: "2026-12-05 复核确认不能只补 depth 计数：casValidateTicket 只接受 ST- 并按 ticket ID 消费，proxyValidate 复用同一链；PGT 兑换 PT 时没有父 PGT/深度，cas_tickets 无 parent/depth/proxy-chain 列，CASValidateResult 与 proxies 回显也没有链事实。因此当前既没有可执行的代理链，也无可靠的第 6 层拒绝点。需先选择完整实现 PGT 派生链+PT proxyValidate+proxies 回显，或正式裁定不支持 CAS 代理链并收敛表面路由/设计。"
     close_condition: "二选一：①建立 PGT 父链/深度事实，PT 携带链信息，proxyValidate 接受 PT 并回显 proxies，限制最多 5 层且第 6 层/断链/伪造拒绝有审计与 PG/MySQL 测试；②正式裁定不支持 CAS 代理链，修订设计目标与路由/响应口径并返回明确不支持错误。仅在现有 cas.go 增加计数不满足关闭条件。"
-    code_reference: docs/design/auth/saml.md + internal/app/auth/cas.go
+    code_reference: docs/design/auth/authentication.md + internal/app/auth/cas.go
     closed: false
 
   - id: OPEN-API-83
@@ -918,7 +918,7 @@ items:
     gap: "design/infrastructure/agent.md 目标态端点（POST /api/v1/agents/{id}/ping|events、GET /api/v1/agents/{id}/commands|stream|health 等）无运行期实现；本条目为该能力族的正式开放项登记。"
     current_disposition: "正式登记为规划态开放项（2026-11-21，G4-l 注册表批）：落地须另立批次（schema/路由/权限/注册表/OpenAPI 契约登记同批）。"
     close_condition: "Agent 端点分批落地并附契约测试与契约登记，或正式裁定不落地并同步修订设计。"
-    code_reference: docs/design/infrastructure/agent.md
+    code_reference: docs/design/infrastructure/platform.md
     closed: false
 
   - id: OPEN-API-84
@@ -951,7 +951,7 @@ items:
     gap: "internal/platform/dpop/nonce.go 为 process-local store；生产装配经 NewDPoPValidatorWithReplayStore 注入 replay store，nonce 仍走默认进程内 store；无 Redis/共享落点。"
     current_disposition: "已按「nonce Redis 化」裁决落地关闭（2026-11-21，G4-z，用户裁定批准）：platform/dpop 抽出 NonceStore 接口（Generate/Verify 带 ctx），LocalNonceStore 保留为进程内实现；新增 RedisNonceStore（SET NX EX 5m 签发、GETDEL 原子一次性消费，键前缀 guliangiam:dpop:nonce:v1:），Redis 请求级错误 fail-close（Unavailable）。装配复用 session-cache Redis 连接（newDPoPNonceStore，镜像 newSAMLReplayStore 先例）；未配置 Redis 回退进程内并启动 Warn 宣告单实例假设。short-lived-state.yaml 新增 dpop_nonce 条目；deployment.md §3.6 与 oauth2.md §14.27.2 边界注记同步订正。"
     close_condition: "nonce 存储共享化（Redis/PG）附 fail-close 语义与多副本测试证据；或部署侧保证粘性路由并正式接受边界。——已满足：RedisNonceStore 跨副本共享 + fail-close，miniredis 回归覆盖跨副本互认/一次性消费/TTL 过期/Redis 宕机 Verify 与 Generate 双侧 fail-close（internal/platform/dpop/redis_nonce_test.go）。"
-    code_reference: internal/platform/dpop/nonce.go + internal/platform/dpop/redis_nonce.go + internal/bootstrap/wire_auth_security.go + docs/operations/deployment.md + docs/design/protocol/oauth2.md
+    code_reference: internal/platform/dpop/nonce.go + internal/platform/dpop/redis_nonce.go + internal/bootstrap/wire_auth_security.go + docs/operations/deployment.md + docs/design/protocol/protocols.md
     closed: true
 
   - id: OPEN-API-87
@@ -962,7 +962,7 @@ items:
     gap: "internal/transport/http/api/v1/scim/handler.go parseScimListParams 仅解析 startIndex/count；internal/app/scim 查询编排无 ORDER BY 白名单消费；ListUsers/ListGroups 的 count 归一语义与 scim.md 目标态（tooMany 400、深翻页游标）不一致。"
     current_disposition: "已按「全部批准落地」裁决实现关闭（2026-11-21，G4-aa，用户裁定批准）：传输层 ListUsers/ListGroups 透传 sortBy/sortOrder；app 层 resolveScimSort（internal/app/scim/sort.go）落地白名单（User 白名单字段 ∪ meta.created/meta.lastModified，默认 id 升序；属性路径大小写不敏感 per RFC 7643）与 sortOrder ascending/descending 解析，白名单外 400 invalidValue；users 双方言 userSortSpec 增补 id，groups 域 ListQuery 增补 SortField/SortOrder、PG/MySQL groupSortSpec 白名单注入 ORDER BY（无参数保留 created_at DESC 历史默认 + id tiebreaker）；count>100 返回 scimType=tooMany 400（apperrors Meta 携带，route.WriteSCIMErrorWithType 透传），count<1 保持归一为上限；discovery sort.supported 恢复 true。深翻页游标不属于本项关闭条件，拆分登记为 OPEN-API-89。"
     close_condition: "sortBy 白名单（User 白名单字段 ∪ meta.created/meta.lastModified，默认 id）+ sortOrder ascending/descending 解析与查询编排落地附测试，discovery sort.supported 恢复 true；count 超上限返回 scimType=tooMany 400（或正式裁定保留归一语义并修订 scim.md 目标态）。——已满足：internal/app/scim/sort_test.go（路径解析/大小写/默认 id/tooMany/UOW 前置拒绝/排序透传）、internal/infra/postgres/groups/repository_list_test.go 与 internal/infra/mysql/groups/repository_sort_test.go（白名单 ORDER BY 注入与拒绝）、internal/transport/http/api/v1/scim/handler_coverage_test.go（sortBy 到达编排、tooMany/invalidValue 错误体）、discovery_test.go sort=true 断言。"
-    code_reference: internal/app/scim/sort.go + internal/app/scim/service_user.go + internal/app/scim/service_group.go + internal/transport/http/api/v1/scim/handler.go + internal/transport/http/route/oauth_error.go + internal/app/scim/discovery.go + docs/design/protocol/scim.md
+    code_reference: internal/app/scim/sort.go + internal/app/scim/service_user.go + internal/app/scim/service_group.go + internal/transport/http/api/v1/scim/handler.go + internal/transport/http/route/oauth_error.go + internal/app/scim/discovery.go + docs/design/protocol/protocols.md
     closed: true
 
   - id: OPEN-API-88
@@ -984,7 +984,7 @@ items:
     gap: "internal/app/scim/service_user.go / service_group.go 以 Offset=startIndex-1 直传仓储 LIMIT/OFFSET；无游标（keyset）翻页参数与编排。"
     current_disposition: "自 OPEN-API-87 关闭批（2026-11-21，G4-aa）拆分登记：排序与 count tooMany 已落地，深翻页游标属独立性能优化项，不在 87 关闭条件内；落地需先裁决游标形态（keyset 编码、与 startIndex 语义的兼容口径）。"
     close_condition: "深翻页游标方案落地（keyset/游标参数 + 编排 + 仓储谓词）附大偏移回归证据，并同步修订 scim.md §分页；或正式裁定接受 OFFSET 边界并修订 scim.md 目标态。"
-    code_reference: internal/app/scim/service_user.go + internal/app/scim/service_group.go + docs/design/protocol/scim.md
+    code_reference: internal/app/scim/service_user.go + internal/app/scim/service_group.go + docs/design/protocol/protocols.md
     closed: false
 
   - id: OPEN-API-90
@@ -995,7 +995,7 @@ items:
     gap: "remember_me 域无设备指纹字段与校验；sessions.authentication_level 枚举为 password/mfa/fido2（contracts/schema/40_session.yaml），无 recovered 等级；AC-AUTH-010 目标态（同指纹恢复、recovered 降级、跨指纹拒绝并审计）未落地。"
     current_disposition: "R2 审查台账 A02 核实、2026-11-22 用户裁定 Q4①：先修订 AC-AUTH-010 措辞对齐现状（已随本登记同批完成），指纹绑定与 recovered 等级作为目标态登记开放项。指纹采集形态（客户端指纹来源、隐私边界）与 recovered 等级引入（schema 枚举扩展+敏感操作门控消费）需另行设计裁决后落地。"
     close_condition: "设备指纹绑定与跨指纹拒绝、authentication_level=recovered 降级（schema 枚举扩展、会话创建接线、敏感操作门控消费）落地并附回归证据，同步修订 AC-AUTH-010 与 webauthn.md remember-me 节；或正式裁定接受现状并修订设计文档目标态描述。"
-    code_reference: internal/app/auth/remember_me.go + contracts/schema/40_session.yaml + docs/acceptance-criteria.md + docs/design/auth/webauthn.md
+    code_reference: internal/app/auth/remember_me.go + contracts/schema/40_session.yaml + docs/acceptance-criteria.md + docs/design/auth/authentication.md
     closed: false
 
   - id: OPEN-API-91
@@ -1017,7 +1017,7 @@ items:
     gap: "internal/app/users/validation.go 对 userType 只做必填/非空白校验（空白 422 已随 G6-k C12 落地），无闭集；contracts/schema/20_identity.yaml user_type VARCHAR(255) 无 CHECK；state-machines.yaml 只有 users_status 无 user_type 状态机；设计/schema 注释/种子/控制台四方词表与租户可配 user_types 的语义无统一裁决。"
     current_disposition: "R2 审查台账 C12 核实、G6-k（2026-11-22）登记暂缓：控制台词表已按 G6-f E03 用户裁决对齐 normal/manager/service；后端闭集与 E03 词表同族，涉及四方词表与租户可配 user_types 语义的契约裁决，须另行批次，不纳入 G7-e 前端批。"
     close_condition: "user_type 权威值集裁决并落地（schema CHECK 或 app 层闭集 + 设计/schema 注释/种子/控制台四方词表对齐 + 租户 user_types 语义裁决）附回归证据；或正式裁定接受开放词表并修订 users.md 目标态描述。"
-    code_reference: internal/app/users/validation.go + contracts/schema/20_identity.yaml + docs/design/iam/users.md + web/src/pages/users/tabs/types.ts
+    code_reference: internal/app/users/validation.go + contracts/schema/20_identity.yaml + docs/design/iam/core.md + web/src/pages/users/tabs/types.ts
     closed: false
 
   - id: OPEN-API-93
@@ -1027,8 +1027,8 @@ items:
     impact: "Captcha 必需性的裁决面曾不一致：设计 login.md 规定由 application.signin_items 的 Captcha 项控制，前端登录按应用 Captcha provider rule 渲染、注册只按组织 captcha-status.required；后端登录/注册却无条件调用组织级 EnforceCaptcha，导致前端无挑战而服务端拒绝。"
     gap: "已关闭：统一为应用策略与组织能力两层模型。应用 signin_items/signup_items 的 Captcha 项决定策略（visible=false 或 rule=None 为隐藏），组织启用 Provider 决定能力；实际挑战必须同时满足两者。后端密码登录、LDAP 登录与注册均先解析应用，再决定是否执行组织级门禁；前端登录与注册共用同一可见性语义。"
     current_disposition: "2026-11-28 完成 RED→GREEN 与聚焦回归：应用隐藏 Captcha 时不查询组织 Provider；组织无 Provider 时不阻断；登录/LDAP/注册后端及两端前端一致。专用 captcha_providers ID 不再进入应用 ProviderItems 新增候选或统一绑定；历史 providerItems 原样保留，不删除、不静默迁移。完整真实 Provider/浏览器组合仍受外部凭据与环境约束。"
-    close_condition: "应用策略与组织能力的双层语义已统一并写入 docs/design/auth/login.md；登录、LDAP、注册及前端门禁回归通过；专用 CAPTCHA 行与统一绑定边界已由应用详情回归覆盖。"
-    code_reference: internal/domain/applications/application.go + internal/app/auth/login_flow.go + internal/app/auth/ldap_login.go + internal/app/auth/password_reset_signup.go + web/src/shared/hooks/useCaptchaFlow.ts + web/src/pages/auth/useSignupPageController.ts + web/src/pages/applications/tabs/ProvidersTab.tsx + docs/design/auth/login.md
+    close_condition: "应用策略与组织能力的双层语义已统一并写入 docs/design/auth/authentication.md；登录、LDAP、注册及前端门禁回归通过；专用 CAPTCHA 行与统一绑定边界已由应用详情回归覆盖。"
+    code_reference: internal/domain/applications/application.go + internal/app/auth/login_flow.go + internal/app/auth/ldap_login.go + internal/app/auth/password_reset_signup.go + web/src/shared/hooks/useCaptchaFlow.ts + web/src/pages/auth/useSignupPageController.ts + web/src/pages/applications/tabs/ProvidersTab.tsx + docs/design/auth/authentication.md
     closed: true
 
   - id: OPEN-API-94
@@ -1039,7 +1039,7 @@ items:
     gap: "internal/infra/postgres/cross_tenant_operations/（repository.go/sql.go，含 ListByScope 查询）与 contracts/schema/60_audit.yaml 表定义、state-machines.yaml 状态闭集 pending/approved/rejected/used/expired 均已就绪；internal/app 无对应服务、internal/transport/http/api/v1 无路由、web/src 无 API/页面；permissions.md §7 票据审批链（approved_by/approved_at/expires_at/used_at）与场景 4 NeedApproval 流程未落地。新增路由与权限点属契约登记红线，须逐次请示。"
     current_disposition: "G7-g（2026-11-23）登记：Gate-8 拒绝语义经主会话独立核实为设计内行为（allow_if_scoped.go:189），不单方面放宽；审批票的申请/审批/消费端到端 surface（app 服务 + 路由 + 权限点 + 控制台）属新权限面，待用户裁定后另行批次。控制台组织切换为展示上下文（会话组织不变），不改变本缺口。"
     close_condition: "裁定并落地操作票端到端 surface（创建/审批/拒绝/消费/过期用例 + 路由与权限点注册表同步 + 控制台申请与审批界面 + NeedApproval 拒绝响应携带可操作指引）附『跨租户高风险写：申请→批准→执行→used』回归证据；或正式裁定接受运维侧票据注入（db/运维通道）并修订 permissions.md 场景 4 的产品内可达性口径。"
-    code_reference: internal/platform/scopeauthorizer/allow_if_scoped.go + internal/infra/postgres/cross_tenant_operations/repository.go + contracts/schema/60_audit.yaml + docs/design/iam/permissions.md
+    code_reference: internal/platform/scopeauthorizer/allow_if_scoped.go + internal/infra/postgres/cross_tenant_operations/repository.go + contracts/schema/60_audit.yaml + docs/design/iam/core.md
     closed: false
 
   - id: OPEN-FE-10
@@ -1097,7 +1097,7 @@ items:
     surface: API
     severity: high
     impact: "生产环境以环境变量软件 KEK 保护字段加密密文时缺少显式逃生门禁与可观测姿态：KMS_PROVIDER 取空值或 env 族别名（含 none/disabled）即静默使用 ENCRYPTION_KEY_CURRENT 软件密钥，既无生产拒绝启动裁决，也无启动告警与就绪面投影，软件 KEK 违反等保三级密钥托管要求这一风险对运维不可见。"
-    gap: "ALLOW_SOFTWARE_KEK_IN_PROD 全仓零命中（grep -rn 'ALLOW_SOFTWARE_KEK_IN_PROD' internal contracts web 无结果）：internal/platform/config/kms.go 的 InitKMSProvider 对 none/disabled 仅 Warn 后选择 env provider，无 production 裁决；internal/bootstrap/run.go 在 ValidateOrPanic 前调用 InitKMSProvider 但无软件 KEK 门禁；/readyz（internal/bootstrap/chi.go）与 /api/v1/system/info（internal/transport/http/api/v1/system/）不暴露 KEK 托管姿态。设计口径见 docs/design/infrastructure/encryption.md（复用 ALLOW_EPHEMERAL_SIGNING_KEYS 的 ResolveEphemeralSigningPolicy 模式，internal/bootstrap/wire_jwks_keys.go）。"
+    gap: "ALLOW_SOFTWARE_KEK_IN_PROD 全仓零命中（grep -rn 'ALLOW_SOFTWARE_KEK_IN_PROD' internal contracts web 无结果）：internal/platform/config/kms.go 的 InitKMSProvider 对 none/disabled 仅 Warn 后选择 env provider，无 production 裁决；internal/bootstrap/run.go 在 ValidateOrPanic 前调用 InitKMSProvider 但无软件 KEK 门禁；/readyz（internal/bootstrap/chi.go）与 /api/v1/system/info（internal/transport/http/api/v1/system/）不暴露 KEK 托管姿态。设计口径见 docs/design/infrastructure/platform.md（复用 ALLOW_EPHEMERAL_SIGNING_KEYS 的 ResolveEphemeralSigningPolicy 模式，internal/bootstrap/wire_jwks_keys.go）。"
     current_disposition: "已落地关闭（2026-11-28）：①config.ResolveSoftwareKEKPolicy 纯函数裁决（internal/platform/config/software_kek.go），production + 软件 KEK（全部 env 族别名含 none/disabled）+ 开关 false/缺失非零退出且含固定文案，非法布尔字面量 fail-close，vault 与非 production 不受影响；②bootstrap applySoftwareKEKPolicy 在 InitKMSProvider 之后、ValidateOrPanic 之前裁决（internal/bootstrap/run.go），Escaped 时打印固定 WARN 横幅并发布 config.SoftwareKEKPosture（只含 provider 类型名，不含密钥材料）；③/readyz readyzOKBody（internal/bootstrap/chi.go）与 /api/v1/system/info SystemInfo（internal/transport/http/api/v1/system/handler.go）投影 softwareKekInProduction/keyProvider（omitempty，默认契约不变）；④启动审计 security.software_kek.allowed 经 auditWriter.Append 复用 ADR-036 组合根启动审计（internal/bootstrap/software_kek_audit.go + wire_domains.go）；⑤env.yaml 登记 ALLOW_SOFTWARE_KEK_IN_PROD + events.yaml 登记事件名 + gen_env_vars.py/gen_registry_md.py 生成物 + check-registry-sync.py --strict PASS。回归：internal/platform/config/software_kek_test.go、software_kek_posture_test.go、internal/bootstrap/software_kek_startup_test.go、readyz_posture_test.go、software_kek_audit_test.go、internal/transport/http/api/v1/system/software_kek_projection_test.go。不放宽 S-03 缺失密钥 fail-close、RLS、CSRF、日志脱敏或审计。"
     close_condition: "同批落地并附隔离进程证据：①config 纯函数裁决助手（isProduction/provider/allowLiteral → Allowed/Escaped），production + 软件 KEK + 开关 false/缺失非零退出且含固定文案，覆盖全部 env 族别名；②非法布尔字面量 fail-close；③开关 true 启动 ERROR/WARN 横幅 + /readyz 与 /api/v1/system/info 姿态投影（不含密钥材料）+ 启动审计；④vault provider 与非 production 不受开关影响；⑤env.yaml 登记 + gen_env_vars.py + check-registry-sync.py --strict 零缺口 + CHANGELOG。——已满足：裁决助手/启动闸门/横幅/投影/启动审计落地，注册表同批登记，目标包回归与 check-registry-sync.py --strict 通过（取证见 CHANGELOG.md）。"
     code_reference: internal/platform/config/software_kek.go + internal/bootstrap/run.go + internal/bootstrap/chi.go + internal/bootstrap/software_kek_audit.go + internal/bootstrap/wire_domains.go + internal/transport/http/api/v1/system/handler.go
@@ -1107,9 +1107,9 @@ items:
     surface: API
     severity: medium
     impact: "组织管理侧的「MFA 方法」清单（settings.mfaItems 的 SMS/Email/TOTP/RADIUS/Push/WebAuthn × Required/Optional/Disabled）在服务端没有任何强制点：管理员把某方法置为 Disabled，用户仍可在注册仪式与 PUT /users/{id}/mfa-methods 中注册并启用该因子；置为 Required 也不会强制用户注册。控制台显示的范围限制只是前端门控，绕过控制台（直接调 API）即失效。"
-    gap: "Disabled 已在服务端注册/启用节点生效：users 的 initiate/verify/enable、PUT mfa-methods、管理端与自助 WebAuthn begin/finish 均经 internal/app/mfa/policy.go 解析有效 mfaItems；继承复用 ResolvePolicy，PG 通过根连接 system 作用域仅读取精确 ID 的 id/parent_id/mfa_items 与规则，避免普通成员 RLS 看不到祖先，MySQL 有同构窄读取；父链缺失读取器/循环/超深会失败关闭。存量已启用因子保持可登录、可关闭/删除，PUT 原样保留 enabled=true 不被误伤。剩余缺口：①Required per-type 登录与注册强制仍未实现，security.mfaPolicy.required 与 mfaItems.Required 的优先级仍需产品/安全裁决并写入 docs/design/auth/mfa.md；②跨租户/父组织切换 Enabled↔Disabled 的真实 PostgreSQL 非超级用户集成与跨租户拒绝矩阵尚未执行（MySQL 已补真实 inherit/override/lock 数据用例，PG 仅有连接作用域 sqlmock）；③OPEN 完整关闭条件中的 Required 可观测错误码与登录响应契约未完成；④公共 /auth/verification-code/send 同时服务注册、登录、找回密码、联系信息绑定与 MFA 发码，请求没有可信用途/挑战绑定，不能按 MFA Disabled 一刀切拒绝（否则会阻断其他合法流程）；当前最终注册/验证/启用节点会拒绝，但禁用因子仍可能通过该公共端点产生短信/邮件发送，需另行设计服务端签发的短期 setup-purpose 凭证或等价绑定并同步公开契约。"
+    gap: "Disabled 已在服务端注册/启用节点生效：users 的 initiate/verify/enable、PUT mfa-methods、管理端与自助 WebAuthn begin/finish 均经 internal/app/mfa/policy.go 解析有效 mfaItems；继承复用 ResolvePolicy，PG 通过根连接 system 作用域仅读取精确 ID 的 id/parent_id/mfa_items 与规则，避免普通成员 RLS 看不到祖先，MySQL 有同构窄读取；父链缺失读取器/循环/超深会失败关闭。存量已启用因子保持可登录、可关闭/删除，PUT 原样保留 enabled=true 不被误伤。剩余缺口：①Required per-type 登录与注册强制仍未实现，security.mfaPolicy.required 与 mfaItems.Required 的优先级仍需产品/安全裁决并写入 docs/design/auth/authentication.md；②跨租户/父组织切换 Enabled↔Disabled 的真实 PostgreSQL 非超级用户集成与跨租户拒绝矩阵尚未执行（MySQL 已补真实 inherit/override/lock 数据用例，PG 仅有连接作用域 sqlmock）；③OPEN 完整关闭条件中的 Required 可观测错误码与登录响应契约未完成；④公共 /auth/verification-code/send 同时服务注册、登录、找回密码、联系信息绑定与 MFA 发码，请求没有可信用途/挑战绑定，不能按 MFA Disabled 一刀切拒绝（否则会阻断其他合法流程）；当前最终注册/验证/启用节点会拒绝，但禁用因子仍可能通过该公共端点产生短信/邮件发送，需另行设计服务端签发的短期 setup-purpose 凭证或等价绑定并同步公开契约。"
     current_disposition: "2026-12-11 本批只实施用户已批准的 Disabled 最小兼容口径，不扩大到 Required。新增直接 API 回归：禁用 TOTP/app 时 initiate 返回 403 reason=mfa_method_disabled，且不生成 secret/挑战；PUT 禁止新启用/重新启用但允许存量保持、关闭和删除。WebAuthn finish 在凭据写入前复核当前策略。组织树 inherit/override/lock 由领域测试覆盖；真实 MySQL 8.4 隔离库已验证三级链继承、子级 override 与祖先 lock（TestDisabledMethodsMySQLResolvesOrganizationTree），真实 PostgreSQL 数据集成仍列为剩余验证。"
-    close_condition: "落地服务端裁决并附回归证据：①POST /users/{id}/mfa-setup/{initiate,verify,enable} 与 PUT /users/{id}/mfa-methods 按「组织树解析后的有效 mfaItems」拒绝 Disabled 类型、并对 Required 缺失给出可观测错误码；②登录 RequiredMfa 纳入 per-type rule（与 mfaPolicy.required 的优先级写入 docs/design/auth/mfa.md）；③openapi 错误码与 contracts/registries 同批登记；④跨租户/父组织切换 Enabled↔Disabled 的集成用例覆盖既有已绑定因子的处置口径。当前仅 Disabled 子集完成，不能关闭本项。"
+    close_condition: "落地服务端裁决并附回归证据：①POST /users/{id}/mfa-setup/{initiate,verify,enable} 与 PUT /users/{id}/mfa-methods 按「组织树解析后的有效 mfaItems」拒绝 Disabled 类型、并对 Required 缺失给出可观测错误码；②登录 RequiredMfa 纳入 per-type rule（与 mfaPolicy.required 的优先级写入 docs/design/auth/authentication.md）；③openapi 错误码与 contracts/registries 同批登记；④跨租户/父组织切换 Enabled↔Disabled 的集成用例覆盖既有已绑定因子的处置口径。当前仅 Disabled 子集完成，不能关闭本项。"
     code_reference: internal/app/mfa/policy.go + internal/app/users/mfa_setup.go + internal/app/users/replace_mfa_methods.go + internal/app/users/webauthn_admin.go + internal/app/auth/webauthn_register.go + internal/infra/mysql/organizations/policy_inheritance.go + web/src/pages/users/tabs/user-mfa-methods.ts
 
   - id: OPEN-API-107
@@ -1130,7 +1130,7 @@ items:
     impact: "Push 因子只有自助面能注册，管理侧的用户注册仪式走不通：管理员在用户详情页/`/mfa/setup` 选择 Push 后 verify 恒 422，「类型闭集含 push」对产品面呈现为可选却不可用。"
     gap: "自助面链路完整：internal/app/auth/mfa_push.go 提供 InitiatePushMfa/VerifyPushMfa/EnablePushMfa/DisablePushMfa，经 internal/transport/http/api/v1/auth/chi_mfa.go 暴露 /api/v1/auth/mfa/push/{initiate,verify,enable,disable}（前端常量 web/src/shared/api/paths.ts:517-520）。管理侧链路断开：internal/app/users/mfa_util.go:146-151 的 pushSetupVerifyFn 默认实现返回 apperrors.NewUnprocessableEntity(\"push mfa setup verification is not implemented\")，全仓除测试替换（internal/app/users/mfa_setup_verify_test.go:31-49）外无写入者，未复用 app/auth 的挑战存储；类型闭集（internal/app/users/field_names.go）仍含 push，故深链 ?mfaType=push 提交后必然 422。接受任意 passcode 等于允许客户端谎报从未证明的持有关系，当前 fail-close 是刻意设计。"
     current_disposition: "本轮（2026-11-28）不实现管理侧 push 挑战接线：用户详情页「添加验证方式」的可注册集合（CONSOLE_ENROLLABLE_MFA_TYPES）不含 push，注册仪式的类型选项（web/src/pages/mfa/useMfaSetupPageController.ts 的 MFA_TYPE_VALUES）同步去掉 push，避免可点却必失败；后端 fail-close 与自助面 push 流程保持不变。"
-    close_condition: "①管理侧 push 注册复用 app/auth 的挑战存储（或抽公共端口）下发并核对挑战，覆盖未确认、过期、重放三类拒绝路径；②pushSetupVerifyFn 接线后补 /mfa/setup 的 push 用例；③前端恢复 push 可注册并同批补 i18n 与注册仪式回归；④docs/design/auth/mfa.md 的管理面/自助面类型口径统一。"
+    close_condition: "①管理侧 push 注册复用 app/auth 的挑战存储（或抽公共端口）下发并核对挑战，覆盖未确认、过期、重放三类拒绝路径；②pushSetupVerifyFn 接线后补 /mfa/setup 的 push 用例；③前端恢复 push 可注册并同批补 i18n 与注册仪式回归；④docs/design/auth/authentication.md 的管理面/自助面类型口径统一。"
     code_reference: internal/app/users/mfa_util.go + internal/app/auth/mfa_push.go + internal/transport/http/api/v1/auth/chi_mfa.go + web/src/pages/mfa/useMfaSetupPageController.ts + web/src/pages/users/tabs/user-mfa-methods.ts
 
   - id: OPEN-API-100
@@ -1185,7 +1185,7 @@ items:
     gap: "本项无剩余代码缺口。真实跨地域网络时序不属于 750ms 服务端最短时延可完全消除的范围，作为部署监测边界保留，不宣称网络级常量延迟；真实 Redis 跨实例限流与外部邮件/短信厂商时序未在本批实测。"
     current_disposition: "2026-12-08 经两轮独立 Review 后关闭。已实现未知/无联系方式/错码统一 200、独立伪 recipient 同等查询与 Argon2id 工作、750ms 最短服务端时延；真实 recipient 失败预算/429 与 IP 限流保留，两条 reset 别名共享同一限流中间件实例。复审发现的组织查询故障吞噬与首次验证码直查故障被摘要回退掩盖均已修复，并补非对称故障回归；复审确认其余预算、计时、取消、identifier 绑定与路由对照无新增 P0/P1/P2。全仓 Go（跳过 TestDBTX_*Integration）、auth/HTTP 目标测试及前端单 worker 271 文件/2837 用例通过。"
     close_condition: "已满足：防枚举契约与 AC 同步；独立复审确认存在/不存在/无联系方式响应、真实 recipient 路径、共享限流、429 和内部故障边界成立；目标测试与全仓 Go 回归通过。真实网络残余时序仅作为部署监测边界，不作为关闭后新的代码缺口。"
-    code_reference: internal/app/auth/password_reset_signup.go + internal/app/auth/verification_adapter.go + internal/transport/http/api/v1/auth/chi_password.go + docs/design/auth/login.md
+    code_reference: internal/app/auth/password_reset_signup.go + internal/app/auth/verification_adapter.go + internal/transport/http/api/v1/auth/chi_password.go + docs/design/auth/authentication.md
     closed: true
 
   - id: OPEN-API-105
@@ -1240,7 +1240,7 @@ items:
     gap: "create/replace/delete 用户角色绑定、软删除用户及带角色邀请注册已在业务事务内写入 user_role_projection outbox，worker 重读最新角色，并以 users 行锁串行化投影读取与 Casbin 写入；提交后快速投影失败只告警，不再把已提交业务误报为失败。真实 PG/MySQL 已覆盖一次 Casbin 故障后的 pending/attempts/last_error、到期重投成功及同事件重放幂等。2026-12-13 起 ListRoleNames 排除 iga_jit，普通角色替换只删除/插入非 JIT 行并保留其来源，显式删除 JIT 角色返回 409；JIT 授予与实际回收在同一事务写入重投影事件，并以用户行锁与普通替换/删除串行化；实时投影或 worker 成功后清空 auth 权限集进程缓存，失败不清；有效权限查询通过真实 UoW 快照读取绑定并排除 JIT，避免 MySQL 聚合未装载角色时返回空集或把临时角色展示为普通授权。真实 PG 非超级 RLS 与 MySQL 隔离库验证 JIT 角色不进入普通角色名、普通替换保留 JIT 行，双方言真实 worker 验证历史遗留 JIT g 边被清除。真实 MySQL HTTP 已验证 worker 清理遗留 g 后普通会话访问用户列表 403，绑定同 lifecycle 的特权会话按 users:read 放行且角色列表仍 403；管理员经真实 PATCH 撤销后 JIT 绑定/策略删除、特权会话撤销且旧会话访问 401。但尚无真实审批链 HTTP、自然到期回收的 HTTP 时限、并发锁等待、崩溃/租约接管、乱序多实例和周期对账证据；历史全部存量 JIT g 边也需通过重投影或对账清理。用户组绑定不直接写 Casbin grouping（当前模型是否应经组映射需单独核实）；角色禁用/删除/继承变更的残留另见 OPEN-API-111。"
     current_disposition: "保持 open。已验证：TestRoleProjectionWorkerPGRetry/MySQLRetry 首次注入 unavailable 后 pending/attempts=1/last_error，到期重投 succeeded、attempts 不重复增加，重放仅一条普通 g 行且遗留 JIT g 边清零；TestRoleBindings_JITProvenanceIsProtected（PG 非超级非 BYPASSRLS，事务回滚）与 TestIntegration_JITRoleBindingProvenance（MySQL，事务回滚）通过；IGA 应用用例覆盖授予/回收事件、重复扫描不重复入队，用户应用用例覆盖 JIT 保留与单删 409；TestMySQLHTTPJITRoleDoesNotGrantOrdinaryInheritance 在真实 MySQL 服务与隔离库通过（普通 403、匹配 lifecycle 特权 users:read 200、roles 403、PATCH revoked 200 后旧会话 401 且绑定/策略清理）。以上不等于真实审批链、自然到期时限或历史全量清理验收。"
     close_condition: "角色绑定与 Casbin 投影具备可证明的最终一致或强一致方案：故障注入覆盖提交后同步失败、进程崩溃、重试幂等与乱序；撤销角色后旧权限在明确时限内失效，新增角色不会因失败永久缺失；JIT 仅在声明窗口、资源/动作和特权会话内生效，普通角色编辑不能改写其来源/期限，授予/撤销/到期有真实 PG/MySQL HTTP 与缓存失效证据；明确组→角色语义并提供历史/周期性对账或等价证据。"
-    code_reference: "internal/app/users/role_policy_sync.go + internal/app/users/roleprojection/event.go + internal/app/users/role_binding_guard.go + internal/app/users/replace_role_bindings.go + internal/app/users/delete_role_binding.go + internal/app/users/delete_user.go + internal/app/iga/jit.go + internal/app/auth/password_reset_signup.go + internal/bootstrap/wire_outbox.go + internal/bootstrap/mysql_http_integration_test.go + internal/bootstrap/role_projection_worker_pg_test.go + internal/bootstrap/role_projection_worker_mysql_test.go + internal/infra/postgres/users/sql.go + internal/infra/mysql/users/sql.go + internal/infra/casbin/manager.go + internal/app/auth/permissions_query.go"
+    code_reference: internal/app/users/role_policy_sync.go + internal/app/users/roleprojection/event.go + internal/app/users/role_binding_guard.go + internal/app/users/replace_role_bindings.go + internal/app/users/delete_role_binding.go + internal/app/users/delete_user.go + internal/app/iga/jit.go + internal/app/auth/password_reset_signup.go + internal/bootstrap/wire_outbox.go + internal/bootstrap/mysql_http_integration_test.go + internal/bootstrap/role_projection_worker_pg_test.go + internal/bootstrap/role_projection_worker_mysql_test.go + internal/infra/postgres/users/sql.go + internal/infra/mysql/users/sql.go + internal/infra/casbin/manager.go + internal/app/auth/permissions_query.go
     closed: false
 
   - id: OPEN-API-111
@@ -1252,6 +1252,17 @@ items:
     current_disposition: "保持 open。2026-12-13 静态复核进一步确认：RoleResolver 仅在自身测试中被引用，生产装配未调用；请求 PEP 使用 enforcer 模型中的 g(sub,p.sub,org)，用户投影写 (username, role.name, org_slug)，而 Manager.SyncRole 的 RoleIDs 分支写 (role.ID, parentRoleID) 且未写 domain，父子继承实际不能按 role.name 链参与请求裁决。角色 name 当前不在 Create/Patch 请求的可编辑字段中，改名不是已支持的 API 能力，不能擅自新增。不得把已完成的删除 g 清理描述为角色生命周期全闭环，也不得按 role.name 批量删除 p 策略（可能误伤同名用户的直接授权）。下一批需先固定 RoleIDs 方向、父角色启停/删除/环检测与内置角色语义，再实现名称形态的角色级继承投影及可靠补偿，并补真实 HTTP/并发/历史存量及启停生效时限证据。"
     close_condition: "真实 PG/MySQL + Casbin HTTP 鉴权证明角色禁用/启用、删除、改名/继承变更后旧权限按预期失效，新权限正确生效；同名重建、策略存储失败、进程崩溃、重试与并发绑定不产生残留或错误继承；p 策略与同名用户直接授权可区分，内置角色保护、跨租户隔离、缓存失效及历史存量清理均有回归证据。"
     code_reference: internal/app/roles/create_role.go + internal/app/roles/delete_role.go + internal/app/roles/update_role.go + internal/app/users/role_lifecycle_projection.go + internal/infra/casbin/manager.go + internal/infra/casbin/adapter.go + internal/infra/postgres/roles/repository.go + internal/infra/mysql/roles/repository.go + internal/infra/postgres/users/sql.go + contracts/schema/30_authz.yaml
+    closed: false
+
+  - id: OPEN-API-112
+    status: open
+    surface: DATA
+    severity: high
+    impact: "GaussDB/openGauss 目前复用 pgx 驱动、PostgreSQL UoW/仓储与 PostgreSQL DDL 渲染，属于 PG 复用部分适配；没有目标实例上的完整应用、迁移账本、RLS、并发与故障恢复证据，不能承诺生产可用或与 PostgreSQL 无缝切换。KingbaseES 另有方言能力声明，但同样缺少真实应用闭环。"
+    gap: "静态审查确认 driverNormalize 将 gaussdb/opengauss 归入 pgx，wireDeps 选择 postgresuow 与 PG 仓储；但 internal/infra/dialect 的实例未注入 postgres/shared.Dialect，生产路径仍使用 PostgresDialect。KingbaseES 的 RLS=false 不会自动启用应用层 TenantFilter，Cast/ArrayLiteral 也不会经该接线生效。GaussDB 商业版、社区 openGauss、集中式/分布式及 KingbaseES 的兼容模式必须分别验证；db/gaussdb 与 db/kingbasees 当前态 V1 不是既有库增量升级链。"
+    current_disposition: "按产品范围冻结扩张：保留现有 PG 复用代码、方言声明和当前态 DDL，不复制整套仓储，不新增未经证实的方言改写，也不将 GaussDB 标记为已完整适配。后续仅在取得明确项目需求和精确版本隔离实例后开展验证；允许不扩大支持承诺的证据采集与可静态复现缺陷的最小修复。审查全文见 .trae/documents/sdlc-evidence/gaussdb-review.md，设计边界见 docs/database/persistence-portability.md。"
+    close_condition: "解除冻结并重新评估支持范围时，至少提供：①厂商、精确版本/build、兼容模式、CPU 架构和集中式/分布式拓扑；②隔离库当前态 DDL、种子和二次启动，以及全新库/既有库各自的迁移账本基线；③真实服务启动、角色属性、pg_catalog 差异、RLS FORCE 与 WITH CHECK、事务 GUC 连接归还清理；④双租户 SELECT/INSERT/UPDATE/DELETE 拒绝、最小 IAM HTTP 读写、审计与 Outbox；⑤UPSERT/RETURNING/SKIP LOCKED/咨询锁/断连/死锁/备份恢复证据。任一安全能力无等价实现时必须显式拒绝启动或经批准实现等价方案，禁止静默降级。无明确商业项目时可由正式产品裁决维持“不承诺、不扩张”的范围关闭，但不得把本项技术状态改为已适配。"
+    code_reference: internal/bootstrap/runtime_factory.go + internal/bootstrap/wire_db.go + internal/infra/dialect/gaussdb.go + internal/infra/dialect/kingbase.go + internal/infra/postgres/shared/dialect.go + internal/infra/postgres/uow/uow.go + scripts/gen_schema.py + .github/workflows/national-db-ci.yml + docs/database/persistence-portability.md
     closed: false
 
   - id: OPEN-API-113

@@ -166,10 +166,12 @@ services:
         condition: service_healthy
     # env_file 加载顺序：后面的覆盖前面的
     env_file:
-      # 可选：.env.production 提供生产必填项
-      - .env.production
-      # 可选：.env 提供本地覆盖（开发偏好）
-      - .env
+      # 两个文件都按可选加载；全新克隆只需按 README 准备 .env。
+      # 长格式 required:false 避免缺少 .env.production 时 compose config/up 直接失败。
+      - path: .env.production
+        required: false
+      - path: .env
+        required: false
     environment:
       # ─── Docker 运行时 ───
       RUNNING_IN_DOCKER: "true"

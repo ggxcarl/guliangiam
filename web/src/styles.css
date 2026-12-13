@@ -1168,6 +1168,90 @@ a {
   font-size: var(--gl-font-size-xs);
 }
 
+/* Dashboard overview: dense small metrics. Six columns are the desktop
+   baseline; wider screens use the spare width instead of stretching cards. */
+.gl-metrics.gl-dashboard-metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gl-dashboard-metrics .gl-metric-card {
+  min-width: 0;
+  padding: 0;
+}
+
+.gl-dashboard-metrics .gl-metric-card > .ant-card-body {
+  padding: 10px 12px;
+}
+
+.gl-dashboard-metrics .gl-metric-card__header {
+  gap: 8px;
+  min-width: 0;
+}
+
+.gl-dashboard-metrics .gl-metric-card__icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  font-size: 14px;
+}
+
+.gl-dashboard-metrics .gl-metric-card__label {
+  min-width: 0;
+  font-size: 12px;
+}
+
+.gl-dashboard-metrics .gl-metric-card__body {
+  margin-top: 3px;
+}
+
+.gl-dashboard-metrics .gl-metric-card__value {
+  font-size: 20px;
+  line-height: 1.15;
+}
+
+@media (min-width: 769px) {
+  .gl-metrics.gl-dashboard-metrics {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1600px) {
+  .gl-metrics.gl-dashboard-metrics {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1920px) {
+  .gl-metrics.gl-dashboard-metrics {
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 12px;
+  }
+}
+
+@media (max-width: 768px) {
+  .gl-metrics.gl-dashboard-metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+}
+
+@media (max-width: 560px) {
+  .gl-metrics.gl-dashboard-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .gl-dashboard-metrics .gl-metric-card > .ant-card-body {
+    padding: 8px 10px;
+  }
+
+  .gl-dashboard-metrics .gl-metric-card__icon {
+    width: 22px;
+    height: 22px;
+    font-size: 12px;
+  }
+}
+
 /* ── Resource Card ── */
 .gl-resource-card {
   padding: var(--gl-space-5);

@@ -80,6 +80,7 @@ declare -A ALLOWLIST=(
   [internal/infra/mysql/applications/client_certificates.go]="MySQL 方言仓储实现，ON DUPLICATE KEY UPDATE 为 MySQL 原生 upsert（ADR-023 第二基线）"
   [internal/infra/mysql/applications/client_jwks.go]="MySQL 方言仓储实现，ON DUPLICATE KEY UPDATE 为 MySQL 原生 upsert（ADR-023 第二基线）"
   [internal/infra/mysql/dpop/sql.go]="MySQL 方言仓储实现，ON DUPLICATE KEY UPDATE 为 MySQL 原生 upsert（ADR-023 第二基线）"
+  [internal/infra/mysql/idempotency/sql.go]="MySQL 方言幂等仓储实现，ON DUPLICATE KEY UPDATE id = id 用于竞争获取后的回读语义（ADR-018/023）"
   [internal/infra/mysql/iga/sql.go]="MySQL 方言仓储实现，ON DUPLICATE KEY UPDATE 为 MySQL 原生 upsert（ADR-023 第二基线）"
   [internal/infra/mysql/usernotifications/repository.go]="MySQL 方言仓储实现，通知偏好/渠道绑定的 ON DUPLICATE KEY UPDATE 为 MySQL 原生 upsert（ADR-023 第二基线）"
   # users 聚合写：主表 core + 5 张 user_* 子表的幂等 upsert，同上（ADR-023 第二基线）。

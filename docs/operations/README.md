@@ -1,74 +1,146 @@
-# 运维总纲
+---
+doc_id: GL-IAM-OPS-001
+title: 运维导航与操作总则
+version: 1.0.0
+status: draft
+owner: SRE负责人
+approver: null
+baseline: b90e114
+upstream:
+- GL-IAM-GOV-001
+downstream:
+- GL-IAM-OPS-002
+- GL-IAM-OPS-003
+- GL-IAM-OPS-004
+- GL-IAM-OPS-005
+- GL-IAM-OPS-006
+- GL-IAM-OPS-007
+related:
+- docs/engineering/document-control.md
+- docs/engineering/document-templates.md
+- AGENTS.md
+- contracts/registries/env.yaml
+- contracts/registries/dr.yaml
+- contracts/registries/slo.yaml
+- contracts/registries/open-items.yaml
+- k8s.yaml
+- docker-compose.yml
+- scripts/operations/backup.sh
+- scripts/operations/restore.sh
+classification: internal
+---
 
-> 目标态规范「运维总纲」；写作约束见 [docs/README.md](../README.md)。
+# 运维导航与操作总则
 
-## 1. 部署原则
+| 版本 | 日期 | 编制/修改角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | SRE负责人 | 建立部署、备份、监控、故障、回滚和应急运维入口 | 待评审 |
 
-1. 生产部署优先使用不可变镜像、独立迁移 Job 和外部 PostgreSQL；应用 Pod 不直接负责破坏性回滚
-2. Secret 通过 KMS/Vault/云 Secret Manager 注入，禁止将真实值写入 Git、镜像层、ConfigMap 或日志
-3. 多实例部署前必须确认 Session、Refresh Token、一次性认证状态和限流的共享存储策略
-4. 数据库结构管理遵循 ADR-022：声明式 Schema 是唯一事实源；生产 `AUTO_MIGRATE=false`
+## 1. 文档地图
 
-## 2. 多 AZ 拓扑与命名空间
+| ID | 文档 | 使用场景 | 主要责任角色 |
+|---|---|---|---|
+| GL-IAM-OPS-001 | [运维导航与操作总则](README.md) | 选择 SOP、确认目标环境和共同操作边界 | SRE负责人 |
+| GL-IAM-OPS-002 | [部署、迁移与上线验证](deployment.md) | 新环境、版本发布、显式迁移、部署验收 | SRE负责人、DBA、发布经理 |
+| GL-IAM-OPS-003 | [备份、恢复、PITR 与演练](backup-and-dr.md) | 基备、WAL、逻辑备份、隔离恢复、灾备演练 | DBA、SRE负责人 |
+| GL-IAM-OPS-004 | [指标、日志、告警与 SLO](monitoring-and-alerting.md) | 监控接入、告警处置、错误预算和值班 | SRE负责人、值班工程师 |
+| GL-IAM-OPS-005 | [常见故障 Runbook](runbook.md) | 数据库、Redis、认证、Outbox、支付、AI 等故障定位与恢复 | 值班工程师、对应域负责人 |
+| GL-IAM-OPS-006 | [应用、配置、数据库与密钥回滚](rollback.md) | 触发回滚、回退版本、恢复数据与验证 | 发布经理、SRE、DBA、安全负责人 |
+| GL-IAM-OPS-007 | [安全与重大事件应急响应](incident-response.md) | 跨租户、认证绕过、密钥泄露、数据损坏和外部渠道事件 | 事件指挥官、安全负责人、SRE负责人 |
 
-生产拓扑以单区域多可用区（≥3 AZ）为最低要求。命名空间规划：`guliangiam`（应用 + 迁移 Job）、`guliangiam-data`（PostgreSQL/Redis）、平台组件各居其位。生产与预发使用独立集群。
+## 2. 事实源与证据边界
 
-信任边界默认每命名空间 deny-all 再逐条放行。公网入口、应用出站、数据面入站、管理通道、指标抓取边界登记于 deployment.md §2.1。
+运维文档描述操作流程，不复制会漂移的全量配置。以下事实发生冲突时，按类型回到权威源：
 
-## 3. 阅读路径
+| 事实类型 | 权威入口 |
+|---|---|
+| 环境变量、必填项和默认值 | [`contracts/registries/env.yaml`](../../contracts/registries/env.yaml) 与 [`docs/generated/env-registry.md`](../../docs/generated/env-registry.md) |
+| 表、列、索引、RLS 和迁移版本 | [`contracts/schema/`](../../contracts/schema/)、[`db/postgresql/`](../../db/postgresql/)、[`db/rollback/`](../../db/rollback/) |
+| 开放风险及关闭条件 | [`contracts/registries/open-items.yaml`](../../contracts/registries/open-items.yaml) |
+| SLI、SLO、错误预算和响应等级 | [`contracts/registries/slo.yaml`](../../contracts/registries/slo.yaml) |
+| RTO/RPO 目标及演练频率 | [`contracts/registries/dr.yaml`](../../contracts/registries/dr.yaml) |
+| 路由、权限和错误码 | [`openapi/openapi.yaml`](../../openapi/openapi.yaml)、[`contracts/registries/`](../../contracts/registries/) |
+| 启动、迁移和健康检查行为 | [`internal/bootstrap/`](../../internal/bootstrap/)、[`cmd/migrate/`](../../cmd/migrate/)、[`docker-entrypoint.sh`](../../docker-entrypoint.sh) |
+| 备份与恢复行为 | [`scripts/operations/backup.sh`](../../scripts/operations/backup.sh)、[`scripts/operations/restore.sh`](../../scripts/operations/restore.sh) 及其测试 |
 
-| 读者 | 必读 | 选读 |
-|------|------|------|
-| DevOps/SRE | deployment.md、runbook.md、backup-dr.md | security-ops.md |
-| 后端开发 | deployment.md、security-ops.md | runbook.md |
-| 安全工程师 | security-ops.md、backup-dr.md | runbook.md |
-| DBA | backup-dr.md、deployment.md §3 | — |
+本稿依据基线 `b90e114` 的静态代码、仓库证据报告和部署文件编写；除编写文档外，本轮未执行构建、真实数据库迁移、Kubernetes 部署、备份恢复或生产验证。[实测证据] 必须在目标环境操作后记录，不能由“脚本存在”“配置通过静态检查”或历史 PASS 推断。
 
-## 4. 文件索引
+`[外部输入]` 表示必须由客户、生产负责人、DBA、安全负责人或采购方提供，包括生产域名、集群和命名空间、镜像 digest、审批人、值班联系方式、对象存储、KMS、真实 RTO/RPO 验收结论。仓库不提供也不猜测这些值。
 
-| 文件 | 内容 | 主要来源 |
-|------|------|---------|
-| [deployment.md](deployment.md) | Docker Compose + K8s 清单 + 环境变量引用 + 数据库初始化 | §1–§4 |
-| [runbook.md](runbook.md) | 监控 + 告警 + 健康检查 + 故障排查 + 扩缩容 + 探针 + 发布/回滚/金丝雀 | §3.1–§3.2、§5–§7、§10 |
-| [backup-dr.md](backup-dr.md) | pg_basebackup + WAL + PITR + 异地副本 + RTO/RPO + 恢复演练 | §8 |
-| [security-ops.md](security-ops.md) | Secret 轮换策略 + TLS 配置 + 密钥生命周期 | 《GuliangIAM-开发规范》§14（密钥与加密规范）+ §6 |
+## 3. 环境与角色
 
-## 5. 关键外部引用
+| 角色 | 职责边界 |
+|---|---|
+| 值班工程师 | 认领告警、保存证据、执行已批准的只读诊断和标准恢复动作；无权独自扩大数据破坏面 |
+| SRE负责人 | 应用与配置发布、容量、监控、集群和回滚指挥 |
+| DBA | 数据库目标核对、备份恢复、时间点选择、迁移与数据库回滚 |
+| 安全负责人 | 跨租户、认证绕过、密钥泄露的定级、遏制、证据保全和合规判断 |
+| 发布经理 | 变更窗口、审批、错误预算门禁、发布/回滚决策和记录 |
+| 支付/AI/身份域负责人 | 外部渠道、对账、供应商和领域数据一致性判断 |
+| 事件指挥官 | 重大事件的统一协调、沟通、升级和复盘；不替代专业操作人 |
 
-| 引用 | 用途 |
-|------|------|
-| [../generated/env-registry.md](../generated/env-registry.md) | 环境变量唯一口径；生产必填项以注册表的「生产必填」标记为准 |
-| [../generated/limit-registry.md](../generated/limit-registry.md) | 限流器参数唯一权威表 |
-| [../generated/slo-registry.md](../generated/slo-registry.md) | SLO 唯一口径 |
-| [../generated/state-machine-registry.md](../generated/state-machine-registry.md) | 商业域状态机唯一口径 |
-| [../generated/security-readiness.md](../generated/security-readiness.md) | 安全能力就绪度唯一口径 |
-| [../requirements/data.md](../requirements/data.md) | 数据生命周期策略 |
-| [../../CHANGELOG.md](../../CHANGELOG.md) | 变更历史唯一位置 |
+目标环境至少记录：
 
-## 6. 运维设计约束与门禁
+```text
+环境名称：[外部输入：staging/production/客户专有环境]
+集群/上下文：[外部输入]
+命名空间：[外部输入]
+地域与租户范围：[外部输入]
+应用版本与镜像 digest：[外部输入：本次发布单]
+数据库实例与数据库名：[外部输入：由 DBA 核对，不在工单中粘贴 DSN 口令]
+变更单/审批记录：[外部输入]
+值班与事件指挥官：[外部输入]
+```
 
-> 本节给出运维侧的**目标态约束与判据**；不含现状登记、批次与工期。
+## 4. 所有 SOP 的共同前置条件
 
-### 6.1 结构与质量约束
+1. **确认授权**：变更、恢复、回滚或应急隔离具有对应审批；紧急安全遏制按预案事后补齐记录，但不能把紧急授权扩大为任意数据修改。
+2. **确认目标**：核对 `APP_ENV`、集群上下文、命名空间、容器镜像、数据库主机/库名和租户范围。禁止仅凭“默认命名空间”“最近登录的集群”或 DSN 中的猜测执行写操作。
+3. **确认版本**：记录应用版本、迁移版本、配置版本和上一稳定版本。使用固定镜像 tag 与 digest，不把 `latest` 当作可追溯发布证据。
+4. **确认退路**：已有可用且经过完整性校验的备份；数据库变更前明确恢复点或回滚产物；密钥操作保留旧密钥的安全恢复路径。
+5. **确认观测**：能够查看部署状态、Pod 日志、HTTP 指标、数据库连接与复制/WAL 状态；操作前后保存关键证据。
+6. **确认维护窗口和沟通**：说明影响面、预计中断、决策人和下一次同步时间。支付回调、协议登录和跨租户操作需通知相关业务方。
 
-| 维度 | 约束 | 判据 |
-|------|------|------|
-| 文件体量 | 单文件 ≤ 500 行；God File（> 900 行，非测试非生成）阻塞合并 | 见 [architecture/layers.md §8.3](../architecture/layers.md#83-文件体量阈值) 复现命令 |
-| 分层合规 | App → Infra 穿透 = 0；Platform 边界纯净；Bootstrap 不被非 Bootstrap 包 import | `bash scripts/check-layers.sh` |
-| 配置集中 | 裸 `os.Getenv`（排除 config/bootstrap/migrate）= 0 | `grep -rn 'os\.Getenv' internal/ --include='*.go' \| grep -v _test.go \| grep -v config \| grep -v bootstrap \| grep -v migrate` |
-| 构建门禁 | `go build ./...` 零错误；`pnpm --dir web typecheck` 零错误 | CI |
-| Schema 门禁 | `check-migrations.sh` / `check-db-conventions.sh` / `check-sql-portability.sh` / `check-schema-parity.py` / 重放验证 全部 PASS | CI |
-| 审计嵌入 | 每个业务 app 包提供 `audit_outbox.go`（业务写入与审计记录、事件同事务） | `ls internal/app/*/audit_outbox.go` |
-| 安全断言 | 安全能力在双方言实现同接口同语义（如 DPoP jti 重放检测） | `ls internal/infra/postgres/dpop/ internal/infra/mysql/dpop/` |
-| 错误预算 | 错误预算消耗 > 25% → 收紧发布（冻结新特性与重构） | [generated/slo-registry.md](../generated/slo-registry.md) 口径 |
+**预期结果**：授权、目标、版本、退路、观测和沟通均有可复核证据，操作人与决策人明确。
 
-### 6.2 SLO、容量与探针
+**失败处理**：任一项不满足时，停止写操作并升级；不得用关闭 RLS、关闭租户校验、放宽鉴权、删除数据或跳过完整性检查来“先恢复服务”。
 
-| 项 | 约束 |
-|------|------|
-| SLO 唯一口径 | [generated/slo-registry.md](../generated/slo-registry.md)，按面分桶（管理面 / 认证面 / 协议面），不得用单一数字概括全部接口 |
-| 容量口径 | 以 L2 实测校准（[observability.md](../architecture/observability.md) §2 分层口径）；示例值不是承诺值 |
-| 探针 | liveness / readiness / startup 三探针分离；`/readyz` 需 token 保护并校验 DB 连通 |
-| 资源边界 | 副本数、PDB、HPA 与连接池上限由压测确定；Redis 与数据库故障时的降级姿态按面区分 |
-| 燃尽率告警 | `deploy/alertmanager-rules.yml` 的 `guliangiam_slo_budget` 组：5m/1h/28d 错误率 + 14.4x 多窗口燃尽率（99.9% 面 critical、99.5% 面 warning） |
-| 发布门禁 | `make slo-budget SLO_PROMETHEUS_URL=…`（剩余预算 < 10% 退出 1）；CI `slo_gate` job 在仓库变量配置后执行同一门禁 |
+## 5. 命令约定与执行记录
+
+- `$GULIANGIAM_NAMESPACE`、`$GULIANGIAM_DEPLOYMENT`、`$GULIANGIAM_CONTEXT` 由部署环境注入；未设置时先向 SRE负责人取得 [外部输入]。
+- `$TARGET_DSN` 只表示由 Secret 注入、经 DBA 核对的目标库连接。避免把含口令的 DSN 放在命令行参数、工单、聊天、日志或截图中；优先使用工作负载已注入的 Secret 或短期凭据。
+- `migrate` 在容器内指 `/app/migrate`；在源码验证环境可替换为 `go run ./cmd/migrate`。生产不得临时从开发工作树构建“修复版”迁移工具。
+- `kubectl` 命令必须显式带 `--context "$GULIANGIAM_CONTEXT"` 与 `--namespace "$GULIANGIAM_NAMESPACE"`，或在每次命令前明确展示已固定的上下文和命名空间。
+- `psql`、`pg_basebackup`、`pg_dump`、`pg_restore`、`patronictl`、`redis-cli` 等工具的版本必须与目标数据库/中间件兼容；具体路径由 DBA 提供。
+- 每条写命令执行前再次核对目标，执行后记录开始/结束时间、操作人、命令摘要、退出码、影响行数或资源版本、验证结果。不要记录秘密值或个人敏感数据。
+
+建议记录格式：
+
+```text
+操作编号：OPS-xxx-事件/变更号
+目标：环境 / 集群 / 命名空间 / 数据库名 / 租户范围
+前置检查：通过项与证据位置
+操作：命令摘要或变更单步骤
+预期结果：
+实际结果与退出码：
+验证：健康检查、关键旅程、数据/审计/Outbox 证据
+失败处理与回退：
+遗留风险和下一步：
+```
+
+## 6. 全局禁止事项
+
+- 禁止在未核对隔离库的情况下运行会重放 V1、清表、重置 Schema、删除卷或恢复整库的脚本。
+- 禁止把 PostgreSQL 的 RLS 结论外推到 MySQL、KingbaseES、GaussDB 或 openGauss；MySQL 无同等 RLS，依赖显式租户谓词，信创库的兼容边界见 [部署文档](deployment.md#7-数据库与信创边界)。
+- 禁止把当前态 MySQL/KingbaseES/GaussDB/openGauss V1 全量 DDL 当作既有库的增量升级包。
+- 禁止直接编辑数据库迁移、迁移账本、审计哈希链或 Outbox 状态来掩盖故障；修复必须经过评审、备份和可审计命令。
+- 禁止删除尚未被基备和恢复目标覆盖的 WAL，禁止在归档断裂时清理 `pg_wal`。
+- 禁止把开发哨兵口令、真实密钥、生产 DSN、支付私钥或个人敏感信息写入仓库、镜像、日志和报告。
+- 禁止在没有备份和恢复决策的情况下执行破坏性数据库操作；禁止无审批执行生产结构回滚。
+- 禁止仅恢复应用 Pod 就宣称灾难恢复完成；还必须验证数据、租户隔离、密钥、审计、Outbox、支付与 AI 关键链路。
+
+## 7. 未验证项的统一表述
+
+以下项目在取得目标环境证据前均为“未验证”：生产 SLA/SLO 达成、真实 RTO/RPO、PITR、跨区灾备切换、KMS/HSM 注入、对象存储复制、Kubernetes Ingress/TLS/NetworkPolicy、外部身份厂商、支付渠道退款与回调、AI 上游流式计量、MySQL 全能力等价及信创数据库实机兼容。
+
+`contracts/registries/dr.yaml` 中的 RTO/RPO 是登记目标，不是本次实测结果。每次演练必须记录检测、决策、备份获取、恢复、数据核对、流量切换和观察窗口的实际耗时；未达标时登记差距、负责人和复验日期，不得修改数值来制造达标。

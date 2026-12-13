@@ -101,7 +101,7 @@ rules:
 #   新增 web/.npmrc（manage-package-manager-versions=false）后 pnpm lint/format:check/build/test
 #   全部真实通过（90 文件 1319 测试）。known-red 归零。
 # 已关闭项（V4.24）：check-bundle-budget（1→0）—— 经评审上调首屏预算 710→730 KB 并在
-# docs/design/frontend/performance.md 记录实测 719.2 KB 与 trade-off（antd-vendor 489 KB
+# docs/design/frontend/console.md 记录实测 719.2 KB 与 trade-off（antd-vendor 489 KB
 # 为框架地板，拆分优化登记 OPEN-PERF-01），门禁真实通过。
 
 # ──────────────────────────────────────────────────────────────────────────

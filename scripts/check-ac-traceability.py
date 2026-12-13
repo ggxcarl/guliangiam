@@ -6,7 +6,7 @@
 --check 行为：无 --check 参数；有缺陷即 exit 1
 消费方：verify-docs.sh(RUN_CODE_CHECKS=1)、CI"""
 
-import re, sys
+import argparse, re, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,8 +16,14 @@ def extract_ac_ids(text):
     return set(re.findall(r'\b(AC-[A-Z0-9]+(?:-[A-Z0-9]+)*-\d+)\b', text))
 
 def main():
-    ac_file = ROOT / "docs/acceptance-criteria.md"
-    trace_file = ROOT / "docs/traceability-matrix.md"
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--docs-root", default="docs")
+    args = parser.parse_args()
+    docs_root = Path(args.docs_root)
+    if not docs_root.is_absolute():
+        docs_root = ROOT / docs_root
+    ac_file = docs_root / "acceptance-criteria.md"
+    trace_file = docs_root / "traceability-matrix.md"
 
     missing = [str(f.relative_to(ROOT)) for f in [ac_file, trace_file] if not f.exists()]
     if missing:

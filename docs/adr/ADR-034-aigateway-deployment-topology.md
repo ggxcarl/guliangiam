@@ -1,46 +1,46 @@
-# ADR-034: AI 网关部署形态（同进程 vs 独立数据面）
+---
+doc_id: GL-IAM-ADR-034
+title: AI 网关部署拓扑与拆分触发条件
+version: 1.0.0
+status: draft
+owner: 架构负责人
+approver: null
+baseline: b90e114
+upstream: []
+downstream: []
+related: [internal/infra/aigateway/topology_stub.go, internal/app/aigateway/gateway_exec.go, internal/transport/http/api/v1/aigateway/routes.go, internal/bootstrap/wire_domains.go, docs/architecture/runtime-and-modules.md]
+classification: internal
+---
 
-- 状态：[Current]/[Target]（TopologyPolicy port + Stub adapter 已落地——DeploymentMode + 三条触发条件冻结声明 + Evaluate 探测；端到端 SLO 监控与 Canonical 解耦搬移测试仍为 [Target]）
-- 日期：2026-10-14
+# ADR-034：AI 网关部署拓扑与拆分触发条件
+
+| 版本 | 日期 | 角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 架构负责人 | 标明 Stub 永不触发，独立数据面尚未实现 | 待评审 |
+
+**决策状态：Current**——AI 数据面与主服务同进程，TopologyPolicy 接口和阈值声明存在；**Target**——真实指标探测、独立部署、流式计量和拆分演练。
 
 ## 背景
-
-AI 网关设计需裁决"数据面与控制面是否同进程"。GuliangIAM 主进程承载认证、IAM、商业化等多域，AI 网关数据面（流式 SSE + 上游 LLM 调用）可能占用大量 goroutine/连接池。同进程可复用全部治理能力（认证、审计、RLS、限流、可观测性），独立部署可避免流量污染但重复建设。
+AI 网关的流式响应、长连接、上游重试和高吞吐可能与登录、令牌和管理 API 争夺 goroutine、连接池与网络。另一方面，项目尚无真实 QPS、并发或 SLO 数据，过早拆分只会增加部署、鉴权和计量复杂度。
 
 ## 决策
+- 首版采用同进程 embedded 数据面，复用 IAM 控制面的 Provider、配额、审计和管理 API；AI 数据面使用独立 AI API Key 认证链，不套用 IAM 会话中间件。
+- 预留 TopologyPolicy 和独立数据面扩展点。旧 ADR 的评估阈值为认证面 P99 > 500ms/SLO 跌破、非流式 QPS > 5000 或流式并发 > 500、客户要求 VPC 内数据面；这些是**复审触发线**，不是实测容量承诺。
+- 任一信号出现时先采集真实指标和隔离压测，再决定是否拆分；StubPolicy 的 `Evaluate()` 固定不触发，不得用于自动扩缩容或证明阈值未达到。
+- 独立化前需解决内部鉴权、租户/API key 解析、配额原子性、用量/Outbox、mTLS/introspection、数据驻留、迁移所有权和可观测性。
+- 上游失败、流式中断和重复重试必须准确记录 usage 与错误，不能把代理请求成功等同于供应商计费成功。
 
-**首版同进程实现**——AI 网关数据面与 GuliangIAM 主进程同一二进制。预留独立数据面扩展点，以下**三条触发条件任一命中**时必须评估拆分：
+## 理由与替代方案
+同进程降低初期运维和分布式一致性成本，触发线防止无限期耦合。直接独立部署缺少需求证据并引入网络安全与重复计量；完全不设拆分信号会让认证面风险累积。独立进程不是“新目录”，而是完整的运行与契约工程。
 
-| 触发信号 | 阈值 | 说明 |
-|---------|------|------|
-| **SLO 降级** | GuliangIAM 认证面 P99 > 500ms 或 SLO 99.9% 跌破 | AI 网关流式请求长时间占用 goroutine/连接池，污染认证面性能 |
-| **吞吐阈值** | AI Gateway 非流式 QPS > 5000 或流式并发 > 500 | 当前 IAM 进程目标是非流式数千 QPS，AI 网关峰值超出后应独立 |
-| **数据驻留合规** | 客户要求数据面部署在 VPC 内，控制面托管 | 物理隔离部署形态需求 |
-
-## 替代方案
-
-- **一开始就独立部署**：丢治理能力复用收益，增加初期运维成本（独立监控/日志/熔断/限流）；否决——AI 网关初期流量可控。
-- **数据面 + 控制面完全分离 + 配置同步 API**：架构准备已做（Canonical 核心解耦；配置缓存为规划态，见下节），拆分工作量预估 2-3 人周；作为触发后的行动方案保留。
-
-## 架构准备（支持未来独立；已建成项与规划项分别标注）
-
-1. Canonical 核心与协议面/上游适配器解耦（App 层只依赖 Domain Port）
-2. 配置缓存 TTL 30s + 写路径主动失效机制（**规划态 [Target]**：`internal/infra/aicache/config_cache.go`（待建）——`ls internal/infra/` 无 `aicache/`，`grep -rln ConfigCache internal/ --include='*.go'` 零命中，核验 2026-11-21；`internal/domain/aigateway/topology.go` 注释中的 aicache 引用同属规划树）
-3. 数据面表（`llm_*`）完全独立于 IAM 业务表
-4. SSRF / 熔断 / 配额治理复用 `platform/` 组件（数据面可独立引用）
-5. Domain 层无对 IAM 业务域的硬依赖（仅通过 `organization_id` + RLS 关联租户）
-
-## 理由与后果
-
-首版同进程实现是务实决策：AI 网关作为全新建设域，初期流量可控，内嵌后零成本复用 GuliangIAM 已验证的治理体系（RLS、Casbin、Outbox、审计、可观测性）。Canonical 核心设计已与进程位置解耦，独立数据面只需搬运 `infra/aiupstream/` 并补齐规划态的 `infra/aicache/`（尚未建成，见上节）与配置同步端点，核心代码零改动。
-
-代价：需持续监控三条触发条件指标，一旦命中必须快速评估拆分。
+## 后果
+AI 流量故障仍可能影响主进程，需要限流、超时、并发舱壁和资源隔离。拆分后跨进程配额与用量将从本地事务变为分布式最终一致，必须重新设计。当前 K8s 清单也不代表已有独立 AI Deployment。
 
 ## 验证证据
-
-- Current：`internal/platform/ssrf/`、`internal/platform/errors/`、`internal/domain/outbox/`、`bootstrap/telemetry.go` 均可被 aigateway 复用，无硬依赖。
-- Target 出口条件：①AI 网关端到端成功且 SLO 指标未达触发阈值（P0-P2）；②三条触发条件指标冻结在门禁监控面板（`registries/slo.yaml`）；③Canonical 核心解耦测试通过（搬移 aiupstream 到独立进程后单元测试零改动；前置依赖：规划态 `aicache/` 配置缓存先建成）。
+- 代码事实：`internal/infra/aigateway/topology_stub.go` 明确 `Evaluate()` 永远 false；`gateway_exec.go`、AI 路由与 health worker。
+- 复验：`go test ./internal/app/aigateway ./internal/transport/http/api/v1/aigateway -count=1`。
+- 数据面验收：使用隔离上游验证 chat/embeddings/models、流式中断、超时/重试、配额、usage 和租户隔离；保存真实延迟/并发/资源数据。
+- 拓扑出口：Prometheus 或等价探针真实计算三条触发信号，并完成独立数据面的鉴权、计量、回滚和驻留验证。
 
 ## 复审条件
-
-三条触发条件任一命中，或 Canonical 核心需要独立序列化存储时，复审本 ADR。
+达到任一触发线、出现 AI 影响认证面的事故、客户提出 VPC/托管控制面要求或需要独立发布时复审。不得仅凭 Stub 返回 false 认定无需拆分。

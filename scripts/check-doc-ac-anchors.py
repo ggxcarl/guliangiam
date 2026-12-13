@@ -35,6 +35,7 @@ AC_REQUIREMENT_DOMAIN: dict[str, str] = {
     "RISK": "RISK", "RLS": "RLS", "SEC": "SEC", "SESSION": "SESSION",
     "SLO": "SLO", "TENANT": "TENANT", "TOKEN": "AUTH", "WEBHOOK": "WEBHOOK",
     "WLI": "WLI", "USER": "USER", "APP": "APP", "PROV": "PROV",
+    "COV": "AUTH",
 }
 
 # 这些 family 的每条 AC 必须显式引用一个已定义需求 ID。

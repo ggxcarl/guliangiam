@@ -1,35 +1,46 @@
-# ADR-026: Workload Identity 联邦（OIDC 联邦信任 + Token Exchange，SPIFFE 兼容方向）
+---
+doc_id: GL-IAM-ADR-026
+title: Workload Identity 联邦
+version: 1.0.0
+status: draft
+owner: 架构负责人
+approver: null
+baseline: b90e114
+upstream: []
+downstream: []
+related: [internal/app/workload/service.go, internal/app/auth/rfc8693_federation.go, internal/transport/http/api/v1/identitypools/routes.go, contracts/schema/20_identity.yaml, internal/app/auth/client_credentials.go, docs/architecture/security-architecture.md]
+classification: internal
+---
 
-- 状态：[Current]/[Target] — Service Account/身份池/联邦信任存储与 Token Exchange 端点已落地；JWKS 轮换演练与凭据门禁证据为 Target（出口条件：轮换演练 + 门禁证据）
-- 日期：2026-09-14
+# ADR-026：Workload Identity 联邦
+
+| 版本 | 日期 | 角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 架构负责人 | 区分身份池/信任 CRUD、RFC 8693 与 Principal 模型缺口 | 待评审 |
+
+**决策状态：Current**——identity pool、federation trust、service account 管理和部分 RFC 8693 校验存在；**Target**——外部 issuer 互操作、完整委托链、短期凭据和 SPIFFE；**Open**——非用户主体 token 落库受 ADR-038 未完成模型限制。
 
 ## 背景
-
-非人主体已有一等公民：Service Account/身份池/联邦信任的 domain/app/infra 存储与服务已落地（`internal/domain/workload/`、`internal/app/workload/`、`internal/infra/{postgres,mysql}/workload/`），HTTP 路由在 `internal/transport/http/api/v1/identitypools/` 注册；Token Exchange 端点 `/api/v1/auth/tokens/exchange` 已挂载（`internal/transport/http/api/v1/auth/chi_protocol.go` 与 `handler.go` 的 `GetTokenExchangeToken`）。工作负载凭据不再只有 `applications` client_credentials 与 `user_credentials.access_key` 两种形态。SRS WLI-001~006 要求 SA 一等主体、OIDC 联邦信任（云厂商/CI 短时身份换发）、短期凭据策略、身份池与 SPIFFE 兼容方向；目标表 `service_accounts` / `service_account_credentials` / `federation_trusts` / `identity_pools`（[3.2](../architecture/data-model.md#32-repository-约定)；`service_accounts`、`federation_trusts`、`identity_pools` 已随生成式 V1 基线声明，`service_account_credentials` 未单独建表——凭据内嵌于 `service_accounts` 列）。协议面 `POST /api/v1/auth/tokens/exchange` 端点已存在（路由声明 `internal/transport/http/api/v1/auth/routes.go` 的 `PostAuthTokenExchange`，挂载于 `internal/transport/http/api/v1/auth/chi_protocol.go` 的 `router.Post("/tokens/exchange", ...)`，[Current]；联邦交换语义为 [Target]，SRS AUTH-093 / 《架构设计》6.15）。
+云工作负载、CI 任务和服务账户不应依赖长期静态 secret。OIDC 联邦可把外部短期断言换成平台令牌，但必须验证 issuer、JWKS、audience、subject、租户和信任状态，并确保换发后的权限只能收敛。
 
 ## 决策
+- Service Account、identity pool 和 federation trust 是一等管理对象，支持生命周期、密钥轮换、删除预检和审计；凭据存储位置以当前 Schema 为准，不虚构独立凭据表。
+- 外部 OIDC issuer 必须精确匹配信任配置，校验签名/JWKS、`iss`、`aud`、`exp`、`nbf`、subject 白名单和状态；未知 issuer、跨租户或校验失败拒绝。
+- RFC 8693 token exchange 校验 subject/actor token、client、audience、scope 和委托链；换发 scope 不得扩大，actor/subject 可区分。
+- 联邦令牌短期化，长期静态 key 仅保留受控例外；SPIFFE 命名兼容和 SVID 验证是 Target，不宣称已实现完整 SPIFFE。
+- client credentials、JWT bearer 与 workload 的 access token 主体建模统一由 ADR-038 裁决；未支持路径显式 `unsupported_grant_type`，不得伪成功。
 
-1. **SA 作为非人主体一等公民**（WLI-001）：独立生命周期（创建/轮换/禁用/删除，删除前预检关联凭据与授权）、属主（用户或组织）、可绑定角色与组、审计身份与人类可区分、不可登录交互式 UI；当前结构落 `service_accounts`，静态客户端凭据以 `client_secret_hash`、`last_rotated_at` 等列内嵌，`federation_trusts` 承载联邦信任；不声称存在独立的 `service_account_credentials` 表或 `credential_kind` 列。若未来拆出独立凭据表，须另走 Schema 与 ADR 复审。
-2. **OIDC 联邦信任**（WLI-002）：外部 OIDC Issuer 注册为信任源，校验 issuer、JWKS、aud 白名单与 **subject 白名单**（精确或受控通配，如 `repo:org/app:ref:main`）；白名单外断言拒绝并审计；信任配置变更双审；落 `federation_trusts`。
-3. **Token Exchange（RFC 8693）为联邦换发通道**（WLI-005）：在既有 `/api/v1/auth/tokens/exchange` 端点扩展 subject_token 类型白名单（access_token/id_token JWT）与 actor/act 链语义（AUTH-093 目标态）；换发令牌 scope 只能收敛；身份池 `identitypools` 把外部联邦身份映射到平台角色/权限集并作为授权出口（WLI-004）。SA 直接凭证（client_credentials）与联邦换发两条路径产出同一 claim 框架、可区分 actor/subject。
-4. **短期凭据与凭据主权**（WLI-003）：联邦换发令牌默认 ≤ 1 小时；静态 Access Key/Secret 仅在不可联邦场景经审批保留并强制轮换（`last_rotated_at`）；**禁止新增长效 secret 用例**（门禁拦截、豁免留痕，与 8.13 `secret_rotation_audit` 衔接）。
-5. **SPIFFE 兼容方向**（WLI-006）：SA/身份池命名采用可映射 `spiffe://trust-domain/path` 的构造并文档化映射规则；SPIFFE SVID（X.509/JWT）验证仅为契约预留（`[Target]`），不承诺本期交付。
+## 理由与替代方案
+联邦把共享密钥分发转为可审计的信任注册，减少长期凭据泄露。静态 SA key 只适合无法联邦的例外；为每个云厂商写专用协议会重复实现 issuer/JWKS 校验；全面先上 SPIFFE mesh 则要求所有调用方改造。复用 OIDC 与 RFC 8693 是渐进路径。
 
-## 理由与后果
-
-联邦信任把「密钥分发」问题转化为「信任源注册」问题：云厂商/CI 签发的 OIDC 断言天然短时效，平台不落任何共享 secret，泄露面从「长期凭据存量」收敛为「白名单配置」。复用既有 Token Exchange 端点避免新增协议面路由族（与 CAS 双前缀收敛教训一致）。代价：subject 白名单治理（双审）引入流程成本；JWKS 缓存须版本化失效以保轮换平滑；静态 key 审批通道需要保留期与豁免审计支撑。
-
-## 替代方案
-
-- **静态 service account key 为主（现状延续）**：长期有效、轮换靠人、泄露即长期可用，WLI-003 明确禁止新增长效 secret 用例；放弃作为目标态，仅保留审批后例外通道。
-- **mTLS mesh 全量（直接落地 SPIFFE SVID X.509）**：要求存量调用方全部纳入服务网格，非 mesh 环境不可达，改造面与商业交付节奏不匹配；放弃本期落地，仅保留命名兼容与契约预留。
-- **按云厂商专用集成（AWS IRSA / GCP Workload Identity 各写一套）**：N 个云 N 套代码且每套自带信任校验；OIDC 联邦一层抽象后各云只是不同 issuer，专用集成无增量价值；放弃。
+## 后果
+信任配置错误可能允许错误主体进入，subject 通配和 JWKS 缓存必须严格治理。外部 issuer 不可用或 JWKS 轮换会影响换发；跨租户映射和删除预检需要事务与审计。现有 `access_tokens.user_id` 语义限制非用户主体，不能只开放 grant 而绕过外键和主体约束。
 
 ## 验证证据
-
-- Current：`grep -rniE 'service.?account|workload|identity.pool|federat|spiffe' internal/ --include='*.go'` 命中数百行（含 IdP ADFS 等真阳性外溢），核心实现见 `internal/app/workload/`（SA/池/信任服务）、`internal/infra/{postgres,mysql}/workload/`（存储）、`internal/transport/http/api/v1/identitypools/`（API）；Token Exchange 已实现（`internal/transport/http/api/v1/auth/chi_protocol.go` + `handler.go`）。`service_accounts` / `federation_trusts` / `identity_pools` 随生成式 V1 基线声明，`service_account_credentials` 未单独建表（凭据内嵌 `service_accounts` 列）。
-- Target 出口条件：①两路径（client_credentials / 联邦交换）令牌 claim 框架一致性测试通过（6.15 合流要求）；②白名单外断言被拒且审计；③JWKS 轮换平滑（缓存版本化失效，WLI-002 验收 3）；④长效 secret 创建被门禁拦截且豁免留痕。待取证项：subject 白名单治理与双审流程定稿、`spiffe://` 映射规则文档。
+- 代码事实：`internal/app/workload/service.go`、`rfc8693_federation.go`、identitypools 路由与 workload 仓储。
+- 复验：`go test ./internal/app/workload ./internal/app/auth -run 'Workload|Federation|TokenExchange|RFC8693|ClientCredentials' -count=1`。
+- 外部验收：使用真实或完整 OIDC 夹具验证 issuer/aud/subject 拒绝、JWKS 轮换、过期/重放、scope 收敛和跨租户。
+- `ADR-038` 所述 `client_credentials`/jwt-bearer 临时封堵仍是当前边界；不得将路由存在解释为所有 grant 可签发。
 
 ## 复审条件
-
-出口条件满足后转 `[Current]`；SPIFFE SVID 验证启动实现、或联邦信任扩展至非 OIDC 断言源（如 SAML 断言换发）时，须复审并新增/取代本 ADR。
+支持新断言类型、SPIFFE SVID、跨区域 issuer、完整 impersonation/delegation 或启用非用户 Principal 时复审。信任白名单放宽和长效 secret 例外须安全批准。

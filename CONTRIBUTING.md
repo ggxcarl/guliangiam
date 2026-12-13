@@ -16,7 +16,7 @@ cd web && pnpm install && pnpm dev
 ## 规范入口（唯一权威源）
 
 - 工程规范与门禁口径：[docs/GuliangIAM-开发规范.md](docs/GuliangIAM-开发规范.md)
-- 分层/依赖/模块边界：[docs/architecture/layers.md](docs/architecture/layers.md)
+- 分层/依赖/模块边界：[docs/architecture/runtime-and-modules.md](docs/architecture/runtime-and-modules.md)
 - 按域设计：[docs/design/README.md](docs/design/README.md)
 - 数据库结构：声明式 Schema（`contracts/schema/*.yaml`，ADR-022）；DDL/迁移/回滚/前端类型均为生成物，禁止手改。
 
@@ -38,7 +38,7 @@ cd web && pnpm lint && pnpm format:check && pnpm build && pnpm test -- --run
 
 ## 新增领域模块
 
-按[分层规则](docs/architecture/layers.md)在对应层落地：Domain 实体与端口 → App 用例 → Infra 仓储/适配器 → Transport 路由 → Bootstrap 装配 → 前端 API 模块/页面/路由/菜单。路由必须经 `routes.go` 声明并同步 OpenAPI；数据库变更只改声明式 Schema 后重新生成，不手写迁移。
+按[分层规则](docs/architecture/runtime-and-modules.md)在对应层落地：Domain 实体与端口 → App 用例 → Infra 仓储/适配器 → Transport 路由 → Bootstrap 装配 → 前端 API 模块/页面/路由/菜单。路由必须经 `routes.go` 声明并同步 OpenAPI；数据库变更只改声明式 Schema 后重新生成，不手写迁移。
 
 ## Git 工作流
 

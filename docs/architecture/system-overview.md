@@ -1,191 +1,103 @@
-# system-overview — 系统概述 + 产品定位
+---
+doc_id: GL-IAM-ARC-002
+title: 系统上下文、总体架构与技术基线
+version: 1.0.0
+status: draft
+owner: 架构负责人
+approver: null
+baseline: b90e114
+upstream:
+- GL-IAM-ARC-001
+- GL-IAM-REQ-001
+- GL-IAM-REQ-002
+- GL-IAM-REQ-003
+- GL-IAM-REQ-004
+downstream:
+- GL-IAM-DES-001
+related:
+- docs/architecture/README.md
+- .trae/documents/sdlc-evidence/backend.md
+- .trae/documents/sdlc-evidence/frontend-delivery-history.md
+- AGENTS.md
+- internal/bootstrap/run.go
+- internal/bootstrap/chi.go
+- web/package.json
+- go.mod
+- docs/adr/ADR-001-modular-monolith.md
+- docs/adr/ADR-039-iam-bounded-contexts-control-plane.md
+classification: internal
+---
 
-> 目标态规范「system-overview — 系统概述 + 产品定位」；写作约束见 [docs/README.md](../README.md)。
+# 系统上下文、总体架构与技术基线
 
-## 1. 产品定位
+| 版本 | 日期 | 编制/修改角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 架构负责人 | 按当前源码重建上下文、模块化单体与部署边界 | 待评审 |
 
-GuliangIAM 是多租户身份与访问管理平台。系统以 PostgreSQL 为身份事实源，以 Redis 承载可重建缓存与限流，以 KMS/Vault 托管根密钥，以 Clean Architecture/DDD 约束后端依赖，以协议适配器承载 OAuth 2.1/OIDC、SAML、CAS、SCIM、LDAP、RADIUS、Kerberos 和 WebAuthn 等能力。
+## 系统上下文与边界
 
-**总原则**：声明式模型驱动 + 契约优先 + 强一致事实源 + 事件化副作用 + 默认安全/默认拒绝。数据库、API、事件、错误码、权限点、状态机、环境变量都必须有唯一可执行事实源，并由生成器产出代码、DDL、OpenAPI、SDK、前端类型、测试与文档。
+GuliangIAM 的可证实定位是“多租户 IAM 控制面、协议网关与管理控制台”，并包含 AI 网关、Commerce 计费和身份治理扩展。`[代码事实]` 后端存在身份、组织、应用、会话、令牌、策略、审计、IGA、ReBAC、Workload、AI 与支付等域；前端存在按 dashboard、identity、access-control、infra、security、AI、commerce、support、system 聚合的路由。`[契约事实]` 产品需求与上述边界一致，但不证明每个页面、外部渠道或高级能力均达到生产验收。
 
-## 2. 整体架构图
+```mermaid
+flowchart LR
+  U[管理员/最终用户] --> B[React 控制台与登录页]
+  C[OAuth/OIDC/SAML/CAS/SCIM/LDAP 客户端] --> H[HTTP 协议与管理面]
+  W[工作负载/服务账号] --> H
+  B --> H
+  H --> A[IAM 用例与协议服务]
+  H --> G[AI Gateway 数据面]
+  H --> P[Commerce/支付用例]
+  A --> DB[(PostgreSQL 主基线)]
+  G --> DB
+  P --> DB
+  A -.可重建状态/共享短状态.-> R[(Redis)]
+  G --> LLM[外部模型上游]
+  P --> PAY[支付渠道]
+  A --> IDP[外部 IdP/LDAP/短信/邮件等]
+  A --> KMS[KMS/Vault 或部署期密钥源]
+  A --> OBS[Prometheus/日志/OTLP 目标管道]
+```
 
-GuliangIAM 采用模块化单体 + Clean Architecture 分层。以下架构图展示入口层 → 网关层 → 应用层（单体三面对外契约）→ 领域层 → 基础设施层的请求流向，以及 Outbox 异步投递旁路。
+边界内的核心是身份与租户策略、协议执行、会话令牌、授权、审计和管理 API；AI 与 Commerce 是受 ADR-039 约束的有界上下文，不是已拆分的独立服务。外部 IdP、模型、支付、KMS、邮件短信和可观测平台均属于信任边界外依赖。浏览器只持有会话或短期凭据，不能把前端菜单、按钮隐藏或租户字段当作安全边界。
+
+## 架构原则与逻辑结构
+
+`[代码事实]` 后端为 Go 模块化单体，依赖方向为 `domain → app → infra → transport`，`platform` 提供配置、错误、租户、加密、中间件、Outbox 和 scopeauthorizer 等横切能力，`internal/bootstrap` 是组合根。Domain 定义实体、仓储端口和 UnitOfWork；App 负责用例、事务、审计与 Outbox；Infra 实现 PostgreSQL、MySQL、Casbin、协议和外部适配器；Transport 使用 Chi 暴露路由与 DTO。业务 SQL 仅允许位于 Infra 及少量获豁免的平台维护作业。
 
 ```mermaid
 flowchart TB
-    subgraph "入口层（外部调用方）"
-        Console["Web 管理控制台"]
-        RP["OAuth2 依赖方 (RP)"]
-        IdP["IdP 身份提供方"]
-        SCIM["SCIM 同步器"]
-        AdminAPI["Admin API 客户端"]
-    end
-
-    subgraph "网关层（横切关注点）"
-        WAF["WAF Coraza"]
-        RateLimit["分布式限流 Redis+Lua"]
-        Middleware["认证/租户/授权中间件链"]
-    end
-
-    subgraph "应用层（模块化单体，三面契约）"
-        direction LR
-        subgraph "管理面 (Management)"
-            M1["组织/用户/应用 CRUD"]
-            M2["角色/权限/组 IGA"]
-            M3["密钥/证书/审计"]
-            M4["商业化/计费"]
-        end
-        subgraph "认证面 (Auth)"
-            A1["密码/OTP/WebAuthn"]
-            A2["OAuth2/OIDC 令牌"]
-            A3["会话/SSO/SLO"]
-            A4["风险评估/持续访问"]
-        end
-        subgraph "协议面 (Protocol)"
-            P1["SAML 2.0"]
-            P2["CAS / Kerberos"]
-            P3["SCIM 2.0"]
-            P4["LDAP / RADIUS"]
-            P5["Passkey / Face ID / MCP"]
-        end
-    end
-
-    subgraph "领域层 (Domain)"
-        direction TB
-        DomainEntities["领域实体<br/>User / Organization / Application / Session / Token"]
-        DomainEvents["领域事件<br/>DomainEvent 注册表"]
-        DomainServices["领域服务<br/>AuthnService / AuthzService / TokenService"]
-    end
-
-    subgraph "基础设施层 (Infrastructure)"
-        direction LR
-        PG[("PostgreSQL<br/>RLS FORCE + 声明式 Schema")]
-        Redis[("Redis<br/>可重建缓存 + 限流")]
-        KMS["KMS / Vault<br/>根密钥托管 + 信封加密"]
-        OTel["OpenTelemetry<br/>Tracing / Metrics / Logs"]
-        Outbox["Outbox Worker<br/>SKIP LOCKED + 死信"]
-        NATS["NATS JetStream<br/>事件总线（拆分信号触发后）"]
-    end
-
-    %% 入口层 → 网关层
-    Console --> WAF
-    RP --> WAF
-    IdP --> WAF
-    SCIM --> WAF
-    AdminAPI --> WAF
-
-    %% 网关层 → 应用层
-    WAF --> RateLimit
-    RateLimit --> Middleware
-    Middleware --> M1
-    Middleware --> M2
-    Middleware --> M3
-    Middleware --> M4
-    Middleware --> A1
-    Middleware --> A2
-    Middleware --> A3
-    Middleware --> A4
-    Middleware --> P1
-    Middleware --> P2
-    Middleware --> P3
-    Middleware --> P4
-    Middleware --> P5
-
-    %% 应用层 → 领域层
-    M1 & M2 & M3 & M4 --> DomainServices
-    A1 & A2 & A3 & A4 --> DomainServices
-    P1 & P2 & P3 & P4 & P5 --> DomainServices
-    DomainServices --> DomainEntities
-    DomainServices --> DomainEvents
-
-    %% 领域层 → 基础设施层（运行时数据流向；经端口接口由 infra 适配器执行，非 import 依赖）
-    DomainEntities --> PG
-    DomainEntities --> Redis
-    DomainServices --> PG
-    DomainServices --> KMS
-    DomainServices --> OTel
-    DomainEvents --> Outbox
-    Outbox -. 拆分信号触发后 .-> NATS
-    Outbox --> PG
-
-    %% 样式分组
-    classDef entry fill:#e1f5fe,stroke:#0288d1,stroke-width:2px
-    classDef gateway fill:#fff3e0,stroke:#ef6c00,stroke-width:2px
-    classDef app fill:#e8f5e9,stroke:#388e3c,stroke-width:2px
-    classDef domain fill:#fce4ec,stroke:#c2185b,stroke-width:2px
-    classDef infra fill:#f3e5f5,stroke:#7b1fa2,stroke-width:2px
-
-    class Console,RP,IdP,SCIM,AdminAPI entry
-    class WAF,RateLimit,Middleware gateway
-    class M1,M2,M3,M4,A1,A2,A3,A4,P1,P2,P3,P4,P5 app
-    class DomainEntities,DomainEvents,DomainServices domain
-    class PG,Redis,KMS,OTel,Outbox,NATS infra
+  T[Transport: Chi handlers/DTO/协议响应] --> APP[App: 用例/事务编排/审计与事件]
+  APP --> DOM[Domain: 实体/状态/端口/UoW]
+  INFRA[Infra: PG/MySQL/Casbin/外部适配器] -.实现端口.-> DOM
+  BOOT[Bootstrap: wire_* 组合根与生命周期] --> T
+  BOOT --> APP
+  BOOT --> INFRA
+  PLAT[Platform: tenant/errors/crypto/outbox/middleware] --- T
+  PLAT --- APP
+  PLAT --- INFRA
 ```
 
-> **分层说明**：图中箭头为**运行时数据流向，不是 import 依赖方向**——领域层只定义端口接口，对 PostgreSQL/Redis/KMS 等的访问由 infra 适配器实现并经组合根注入（依赖规则见《layers》§1.1）。管理面/认证面/协议面是同一 Go 进程内按包边界隔离的契约分组（非独立部署单元）。所有写路径统一走 Outbox → Worker 异步投递，请求路径内禁止同步外呼。PostgreSQL 为身份事实源（RLS FORCE 双防线），Redis 仅作可重建缓存，KMS/Vault 托管根密钥。
+`[契约事实]` IAM 核心 UoW 不允许反向依赖 AI/Commerce，后两者使用各自扩展 UoW；`check-module-boundaries.sh --strict` 与分层门禁固化方向。模块边界正确不等于可以立即物理拆库：跨域外键、支付与计量异步化、网络端口契约、独立 worker 和迁移所有权仍是拆分前置条件。`[目标设计]` 只有在这些事实收敛、独立 SLO 与回滚演练具备后，才评估把高负载数据面或 AI 网关拆为独立进程；当前没有已验证的独立 AI 拓扑。
 
-## 3. 物理部署视图
+## 运行时部署形态
 
-控制面负责组织、用户、应用、Provider、策略、密钥、审计和管理 API；数据面负责登录、授权码、令牌、会话、JWKS 和协议元数据。**物理视图不按三面切分**——三面是同一进程内的契约分组（见《api-surfaces》），不是部署单元。第一阶段保持单体部署，但按包、数据库权限、限流、指标和故障处理隔离；只有容量和故障域证据充分时才拆分服务（触发阈值见《multi-region》§4），届时控制面映射到管理面、数据面映射到认证面 + 协议面。
+`[代码事实]` 默认主进程监听 `:8000`，可由 `HTTP_ADDR`/`HTTP_PORT` 覆盖；前端 `dist` 可由 Go embed 打入单镜像。浏览器开发服务器当前端口为 `7101` 并代理到后端。镜像使用非 root 用户和 tini，Compose 提供 PostgreSQL、Redis 与 app；仓库中的 K8s 清单包含双副本 Deployment、探针、PDB、HPA 等对象，但不等于已部署到生产集群。
 
-## 4. 生产级 IAM 对齐能力
+`[代码事实]` 服务启动前检查密钥环境、字段加密能力、数据库角色和 schema/账本完整性。`-migrate`、`-seed` 与 `AUTO_MIGRATE`/`AUTO_SEED` 只控制显式迁移播种，默认关闭；已初始化库的裸启动仍执行完整性校验。Redis 不是所有路径的启动硬依赖，但缺少共享 Redis 会削弱多副本限流、验证码、DPoP nonce、SAML replay、会话撤销广播和 AI 额度等语义，具体降级因组件而异。
 
-以下能力是对标生产级 IAM 的补齐项，决策见对应 ADR，设计细节见 [docs/design/](../design/README.md) 的对应子域文档，验收见 `acceptance-criteria.md`。能力建设状态以 ADR 索引为准，本节不声明完成态。
+`[目标设计]` 生产推荐由可信入口终止 TLS 并统一配置转发头，至少运行多个应用副本、托管 PostgreSQL 与 Redis、独立迁移 Job、密钥管理、网络策略、指标日志追踪管道和备份演练。Ingress、Secret、数据库集群、网络策略与区域流量切换并未由仓库内一份清单完整交付，不能将示例 Compose 或 K8s 文件当作生产就绪证明。
 
-| 能力 | 关键设计 | 决策 |
-|------|---------|------|
-| Outbox 与幂等 Worker | 请求路径内禁同步外呼；Worker 领约（SKIP LOCKED）/指数退避/死信 | ADR-008 |
-| KMS/Vault 根密钥托管 | 根密钥外置 KMS/Vault，禁止环境变量裸传长期主密钥 | ADR-009 |
-| Redis 仅作可重建缓存 | 缓存缺失一律回源；不得因缓存不可用放行（fail-close） | ADR-010 |
-| 高增长表时间分区 | TTL/归档/容量指标先行，凭 `EXPLAIN (ANALYZE, BUFFERS)` 证据启用 | ADR-011 |
-| 会话状态机与固定/劫持防护 | 会话状态机 + 双超时 + 令牌哈希存储 | ADR-013 |
-| 令牌绑定 | DPoP（nonce/jti 共享存储）/ mTLS（`cnf.x5t#S256`） | ADR-014 |
-| 密钥版本与轮换 | `key_id`/`key_version` 信封 + 退役/销毁状态机 | ADR-015 |
-| 多租户 RLS | `set_config(..., true)` 租户上下文 + RLS 兜底；TenantFilter 严格模式 | ADR-016 |
-| 领域事件 | `DomainEvent` + 事件清单，不做事件溯源 | ADR-017 |
-| 统一幂等 | `Idempotency-Key` + 请求哈希；幂等优先于乐观锁 | ADR-018 |
-| 分布式限流 | Redis + Lua 令牌桶，故障时高风险操作保守拒绝 | ADR-019 |
-| SLO 与可观测性 | SLI/SLO/错误预算 + 自适应采样 | ADR-020 |
-| 环境标识与密钥变量语义统一 | `APP_ENV` 为唯一环境标识；会话 Cookie 不使用 HMAC 签名格式，不引入 `SESSION_HMAC_KEY` 类会话密钥变量（密钥变量语义边界见开放项 `OPEN-API-20`） | ADR-021 |
-| 声明式 Schema 与版本化迁移 | 结构唯一事实源 + 生成器产出迁移/回滚 | ADR-022 |
-| 多数据库方言抽象 | 受限 SQL 子集 + Dialect 接口 + 能力探测 | ADR-023 |
-| ReBAC 对象级细粒度授权 | 关系元组 + Zookie 写后读一致性 + Why 溯源。落点：`internal/domain/rebac/evaluator.go` | ADR-024 |
-| IGA JIT 访问生命周期 | 访问 Campaign + 时间窗 + 自动回收 | ADR-025 |
-| Workload 身份联邦 | SA 一等主体 + OIDC 联邦信任 + 身份池 | ADR-026 |
-| 自适应持续访问评估 | 风险信号 + 规则评分 + 会话治理。落点：`internal/app/risk/service.go` | ADR-027 |
-| 多级组织域联邦 | 跨组织域身份与授权 | ADR-028 |
-| Identity Actions 沙箱 | WASM 优先隔离 + 租户可编程扩展点 | ADR-029 |
-| SCIM 出站 JML 供应 | 同步器 + JML 映射 | ADR-030 |
-| 区域驻留 + 密码学 + 审计链 | 数据不出区域 + 审计哈希链锚定 | ADR-031 |
+## 技术选型与理由
 
-## 5. 设计不变量
+| 层 | 当前选择 | 主要理由与代价 |
+|---|---|---|
+| 后端 | Go、Chi、`net/http`、pgx/database-sql | 原生中间件兼容、端口与分层清晰；不使用 ORM，SQL 与方言维护成本由项目承担 |
+| 前端 | React、TypeScript、Vite、Ant Design、TanStack Query、Zustand | 复杂管理表格/表单生态完整；服务端状态与客户端 UI 状态分离。精确版本以 `web/package.json` 和锁文件为准 |
+| 主数据库 | PostgreSQL | 事务、RLS、SKIP LOCKED、JSONB、约束和迁移链构成安全与一致性基线 |
+| 镜像方言 | MySQL 8.4 路径 | 独立 SQL 与显式租户谓词；能力、worker 和验证矩阵不等价，见 OPEN-API-105/106 |
+| 短状态 | Redis 协议实现 | 可重建缓存、限流、nonce/replay、额度与撤销广播；不是身份事实源 |
+| 异步 | 同事务 Outbox + 轮询 worker | 避免双写数据库与消息系统；当前不是 Kafka 事件平台，投递为 at-least-once |
+| 授权 | Casbin + ScopeAuthorizer + PostgreSQL RLS，ReBAC 叠加 | 端点策略、跨租户 scope 与数据库隔离分层；ReBAC 为自研关系求值，不是完整 OpenFGA/Zanzibar |
+| 契约与结构 | 声明式 Schema、路由/注册表生成 OpenAPI 与类型 | 单一事实源、零差异门禁；生成通过不等于真实数据库或外部系统验收 |
 
-以下 24 条是系统长期架构记忆的硬性不变量。每条均为「从零开始构建该系统」语境下的最优决策，落点见对应章节与 ADR；任何实现、重构或扩展不得突破这些约束：
-
-1. 声明式 Schema 是唯一结构源（ADR-022）
-2. 注册表驱动一切可枚举事实（contracts/registries/）
-3. 路由声明是端点唯一源（ADR-012）
-4. DTO/IDL 是字段契约源
-5. 模块化单体 + 逻辑控制面/数据面（ADR-001）
-6. 协议面入口以 `contracts/registries/surfaces.yaml` 与路由声明为准，不设未声明别名（分类复现：`python3 scripts/check-registry-sync.py --strict`）
-7. 所有写接口幂等优先于乐观锁（ADR-018）
-8. 所有外部副作用走 Outbox/Worker（ADR-008）
-9. 审计同事务 + 哈希链 + 锚定 + WORM（ADR-031）
-10. 租户隔离双防线：严格模式 + RLS FORCE（ADR-016）
-11. KMS/Vault + 信封版本化 + 无明文降级（ADR-009/015）
-12. 默认拒绝；依赖不确定时一律 fail-close，由 `internal/transport/http/middleware/recover.go` 统一兜底（《security-model》§8）
-13. 缓存只缓存可重建数据，吊销事件驱动失效（ADR-010）
-14. 多方言能力探测，不降安全能力（ADR-023）
-15. 分面 SLO + 错误预算（唯一口径见 contracts/registries/slo.yaml）
-16. 命名注册表统一全仓拼写（contracts/registries/naming.yaml）
-17. 文档不写生成事实
-18. 数据分类与驻留先行（PRIV-010）
-19. 性能容量三口径分离，全部以 L2 实测校准
-20. 读取面契约自描述
-21. 预览与执行同源
-22. 写入即不可读
-23. 前端状态与偏好收敛为单轨
-24. 安全与完整性优先于可用性妥协
-
-> 以上 24 条不变量是 GuliangIAM 长期架构锚定——任何实现、重构或扩展不得突破这些约束；每条的决策依据见 [docs/adr/](../adr/README.md) 对应 ADR，落点见各架构文档与 `contracts/registries/*.yaml`。
+`[实测证据]` 数据库证据文档记录了 165 张声明表及生成器、FK、生命周期检查的本地结果；这些是声明对象计数，不是生产库目录或容量实测。`[待确认]` 真实版本性能、容量、可用性、外部厂商互操作和生产部署均需在目标环境复验，责任人为架构负责人、SRE 与测试负责人；关闭条件是隔离环境 L2/L3 测量及部署证据，而不是依据历史文档推断。

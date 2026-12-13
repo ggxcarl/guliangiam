@@ -1,33 +1,46 @@
-# ADR-006: pgx/raw SQL 而非 ORM
+---
+doc_id: GL-IAM-ADR-006
+title: pgx/raw SQL 而非 ORM
+version: 1.0.0
+status: draft
+owner: 架构负责人
+approver: null
+baseline: b90e114
+upstream: []
+downstream: []
+related: [go.mod, internal/infra/postgres/users/sql.go, internal/infra/postgres/shared/optimistic_lock.go, internal/infra/mysql/uow/uow.go, scripts/check-layers.sh, docs/database/logical-model.md]
+classification: internal
+---
 
-- 状态：[Current]
-- 日期：2026-09-14
+# ADR-006：pgx/raw SQL 而非 ORM
+
+| 版本 | 日期 | 角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 架构负责人 | 保留显式 SQL、事务和扫描映射决策 | 待评审 |
+
+**决策状态：Current**——PG 使用 pgx/v5 与显式 SQL，MySQL 使用 `database/sql`；复杂查询性能证据仍按场景补齐。
 
 ## 背景
-
-GuliangIAM 的持久层重度依赖 PostgreSQL 专有语义：部分唯一索引（软删除活跃唯一性）、`ON CONFLICT` UPSERT、`RETURNING` 原子回填、`FOR UPDATE SKIP LOCKED` 并发取件、JSONB、数组/INET 类型，以及目标态的 RLS（ADR-016）。ORM 要么把这些构造遮挡在不透明的生成 SQL 之后，要么无法表达；而 ADR-023 的多方言路线恰恰要求把方言专有构造显式化、收敛进 Dialect 边界——这要求业务仓储里写的 SQL 是可读、可 grep 的文本。
+IAM 查询涉及 RLS GUC、行锁、递归组织、条件消费、乐观锁、部分索引和审计链。通用 ORM 的隐式更新、事务传播和迁移行为可能掩盖关键谓词，也不利于精确审查租户条件与 SQL 性能。
 
 ## 决策
+- PostgreSQL 仓储使用 pgxpool/pgx.Tx 与参数化 SQL；MySQL 独立实现使用 `*sql.DB`/`*sql.Tx`，不复用 PG 占位符或方言片段。
+- SQL 仅放在 Infra 及获豁免的平台维护作业；App、Transport、Domain 不出现非测试 SQL 字面量。
+- 仓储显式选择列、扫描行并处理 NULL；更新必须携带租户、资源状态和所需 revision/状态谓词，区分 404、409、412 与幂等结果。
+- 动态排序、过滤和表/列片段只能来自白名单；禁止把用户输入直接拼接为 SQL。
+- 不用 ORM AutoMigrate 管理结构；结构演进遵守 ADR-022。
 
-使用 pgx/v5 与参数化 SQL（`$1, $2, ...` 占位符）获取 PostgreSQL 类型系统、事务与查询计划的直接控制；禁止字符串拼接动态 SQL，动态片段必须经白名单构造；Repository 显式编写行扫描与 mapper；复杂查询必须保留 EXPLAIN 证据。
+## 理由与替代方案
+显式 SQL 让事务、锁、`RETURNING`、`SKIP LOCKED`、`ON CONFLICT` 和执行计划可直接审查，避免 ORM 生成不可控更新。替代方案“全量 ORM”降低简单 CRUD 代码量，却牺牲方言与并发控制；“query builder + 隐式迁移”仍会形成第二结构源。重复 mapper 的成本由生成类型、静态检查和集成测试约束。
 
-## 理由与后果
+## 后果
+列变更需要同步声明、扫描目标和测试；漏列/错列可能在运行时才暴露。SQL 方言复制增加维护成本，schema parity 不能证明仓储 SQL 正确。复杂查询需保存 `EXPLAIN (ANALYZE, BUFFERS)` 与数据规模，而不是只凭索引声明判断性能。
 
-- 正面：SQL 与执行计划完全可见，慢查询可直接 `EXPLAIN (ANALYZE, BUFFERS)` 留证；方言专有构造可用静态脚本枚举规模（ADR-023 的 `check-sql-portability.sh` 正是建立在“SQL 是文本”这一前提上）；参数化绑定消除 SQL 注入面；pgx 批量与自定义类型编解码能力可直接使用。
-- 负面：每个仓储需要手写 mapper 与查询测试，样板多于 ORM；复杂查询的演进必须伴随迁移与回归；SQL 质量依赖评审、gosec 与规范门禁持续约束开发者纪律。
-
-## 替代方案
-
-- **GORM / ent 等全功能 ORM**：放弃理由——隐式查询不可控、N+1 与黑盒迁移风险高，且无法表达部分唯一索引、RLS、`SKIP LOCKED` 等本项目正确性依赖的语义；与 ADR-023“方言差异收敛进 Dialect”的路线冲突（ORM 本身成为无法穿透的方言层）。
-- **sqlx 轻量映射库**：放弃理由——只减少 scan 样板，却引入第二套结构体标签约定；pgx 原生 scan 加显式 mapper 已满足需求，且保留对批量协议与类型编解码的完全控制。
-- **在 Domain/App 层直接写裸 SQL（不建 Repository 端口）**：放弃理由——会击穿 ADR-005 的端口边界；raw SQL 只允许出现在 Infra 仓储（以及 ADR-023 落地后的 Dialect 适配器）内。
-
-## 验证证据（Current）
-
-- `grep -E 'gorm|sqlx|entgo' go.mod` → **0 命中**；数据库相关依赖仅 `github.com/jackc/pgx/v5 v5.11.0`。
-- 2026-09-14 抽查 `internal/infra/postgres/web3identity/sql.go`：常量 SQL + 编号占位符，原子消费语句为 `UPDATE ... SET consumed = true WHERE nonce = $1 AND consumed = false AND expires_at > NOW() RETURNING ...`；`internal/infra/postgres/authorizationcodes/sql.go:32` 的 INSERT 显式列出 `id` 等 16 列并绑定 `$1::uuid` 等参数，无字符串拼接。
-- `go build ./...` → 退出 0；方言专有构造的现存规模已由 `scripts/check-sql-portability.sh` 以白名单方式量化（见 ADR-023 证据），结构规范由 `scripts/check-db-conventions.sh` 9/9 门禁（见 ADR-022 引用）。
+## 验证证据
+- 代码事实：`internal/infra/postgres/**`、`internal/infra/mysql/**`、`internal/infra/postgres/shared/optimistic_lock.go`。
+- 静态复验：`bash scripts/check-layers.sh`，并执行 `python3 scripts/check-sql-columns.py`（若目标分支脚本入口以此名称提供）与 `bash scripts/check-migrations.sh`。
+- 集成复验：`go test ./internal/infra/postgres/users ./internal/infra/postgres/payments`，真实 DSN 使用隔离库并 `-p=1`。
+- `OPEN-API-103` 保持 open：部分通用 CRUD、跨实例竞争和前端 412 处理尚未形成全仓闭环。
 
 ## 复审条件
-
-ADR-023 Dialect 层落地后，本 ADR 的适用范围应收窄为“raw SQL 只允许出现在方言适配器内”，届时更新边界表述；pgx 停止维护或出现控制力相当且社区明显更优的驱动时复审；若发现绕过参数化的拼接 SQL（gosec/门禁红灯），作为偏差立即整改而非放宽本决策。
+引入新的持久化范式、查询语言或 ORM，或出现重复 SQL 已明显损害一致性时复审。任何为通过测试而删除租户谓词、放宽 CAS 或屏蔽扫描错误的做法都不被视为有效修复。

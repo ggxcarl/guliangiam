@@ -479,13 +479,22 @@ def diff_block(document: str, begin: str, end: str, block: str) -> int:
 
 def main() -> int:
     check_only = "--check" in sys.argv[1:]
-    document = DESIGN.read_text(encoding="utf-8")
+    document_path = DESIGN
+    if "--document" in sys.argv[1:]:
+        index = sys.argv.index("--document")
+        if index + 1 >= len(sys.argv):
+            print("FAIL: --document 缺少路径")
+            return 2
+        document_path = Path(sys.argv[index + 1])
+        if not document_path.is_absolute():
+            document_path = ROOT / document_path
+    document = document_path.read_text(encoding="utf-8")
     for begin, end, label in (
         (MENU_TABLE_BEGIN, MENU_TABLE_END, "菜单表"),
         (REGISTRY_BEGIN, REGISTRY_END, "页面功能注册表"),
     ):
         if begin not in document or end not in document:
-            print(f"FAIL: {DESIGN.name} 缺少{label}的标记区间 {begin} / {end}")
+            print(f"FAIL: {document_path.name} 缺少{label}的标记区间 {begin} / {end}")
             return 1
 
     menu_block = render_menu()
@@ -496,7 +505,7 @@ def main() -> int:
     if check_only:
         if updated != document:
             print(f"FAIL: {DESIGN.name} 的生成表与生成结果不一致，请运行 "
-                  "python3 scripts/gen_frontend_registry.py 并提交")
+                  "python3 scripts/gen_frontend_registry.py 并提交；如使用 --document，请保留相同参数")
             if menu_block not in document:
                 print("  菜单表：")
                 diff_block(document, MENU_TABLE_BEGIN, MENU_TABLE_END, menu_block)
@@ -507,8 +516,8 @@ def main() -> int:
         print("PASS: 菜单表与页面功能注册表均与路由表、菜单、磁盘文件一致")
         return 0
 
-    DESIGN.write_text(updated, encoding="utf-8")
-    print(f"OK: 已写入 {DESIGN.name}（菜单 {len(parse_menu()[0])} 组，路由 {len(build_rows())} 条）")
+    document_path.write_text(updated, encoding="utf-8")
+    print(f"OK: 已写入 {document_path.name}（菜单 {len(parse_menu()[0])} 组，路由 {len(build_rows())} 条）")
     return 0
 
 
