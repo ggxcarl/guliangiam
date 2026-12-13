@@ -16,6 +16,7 @@ import (
 	appuowmock "github.com/guliangiam/guliangiam/internal/app/uow/mock"
 	certdomain "github.com/guliangiam/guliangiam/internal/domain/certs"
 	certermock "github.com/guliangiam/guliangiam/internal/domain/certs/mock"
+	"github.com/guliangiam/guliangiam/internal/platform/scopeauthorizer"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	authtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/auth"
 	"github.com/stretchr/testify/assert"
@@ -215,4 +216,20 @@ func TestGlobalCerts_RequiresPlatformAdmin(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGlobalCerts_TargetedScopeIsForcedToSessionOrg(t *testing.T) {
+	router, repo := globalCertsFixture(t)
+	req := globalCertsPlatformRequest("/api/v1/global/certs?organizationId=" + forgedOrgRequestID)
+	ctx := scopeauthorizer.WithAdminScope(req.Context(), scopeauthorizer.AdminScope{Class: scopeauthorizer.AdminScopeClassTargeted})
+	req = req.WithContext(ctx)
+	repo.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, query certdomain.ListQuery) ([]*certdomain.Cert, int64, error) {
+			assert.Equal(t, forgedOrgSessionID, query.OrganizationID)
+			assert.Equal(t, tenantctx.TenantFilterStrict, tenantctx.TenantScopeFromContext(ctx).Mode)
+			return []*certdomain.Cert{{ID: "own", OrganizationID: forgedOrgSessionID}}, 1, nil
+		})
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, req)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 }

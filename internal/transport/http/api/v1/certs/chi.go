@@ -177,16 +177,21 @@ func RegisterChiRoutes(router chi.Router, handler Handler) {
 // Every route is gated on the verified platform administrator principal.
 func RegisterGlobalChiRoutes(router chi.Router, handler Handler) {
 	router.Get("/api/v1/global/certs", authtransport.RequirePlatformAdmin(func(w http.ResponseWriter, r *http.Request) {
+		ctx, organizationID, err := authtransport.GlobalListOrganizationFilter(r)
+		if err != nil {
+			route.WriteError(w, r, err)
+			return
+		}
 		request := ListCertsRequest{
 			Page:           route.QueryInt(r, "page", 1),
 			PageSize:       route.QueryInt(r, "pageSize", route.DefaultPageSize),
-			OrganizationID: "", // Cross-organization: no org filter
+			OrganizationID: organizationID,
 			Keyword:        r.URL.Query().Get("keyword"),
 			Scope:          r.URL.Query().Get("scope"),
 			Type:           r.URL.Query().Get("type"),
 		}
 
-		response, err := handler.List(r.Context(), request)
+		response, err := handler.List(ctx, request)
 		if err != nil {
 			route.WriteError(w, r, err)
 			return

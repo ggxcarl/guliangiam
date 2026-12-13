@@ -540,6 +540,22 @@ func TestGlobalUsers_RequiresPlatformAdmin(t *testing.T) {
 	}
 }
 
+func TestGlobalUsers_TargetedScopeIsForcedToSessionOrg(t *testing.T) {
+	router, repo := globalUsersFixture(t)
+	req := globalUsersPlatformRequest("/api/v1/global/users?organizationId=" + forgedOrgRequestID)
+	ctx := scopeauthorizer.WithAdminScope(req.Context(), scopeauthorizer.AdminScope{Class: scopeauthorizer.AdminScopeClassTargeted})
+	req = req.WithContext(ctx)
+	repo.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error) {
+			assert.Equal(t, forgedOrgSessionID, query.OrganizationID)
+			assert.Equal(t, tenantctx.TenantFilterStrict, tenantctx.TenantScopeFromContext(ctx).Mode)
+			return []*userdomain.User{{ID: "own", OrganizationID: forgedOrgSessionID}}, 1, nil
+		})
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, req)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+}
+
 type impersonateRouteAuthorizerFunc func(context.Context, scopeauthorizer.AuthorizationRequest) (scopeauthorizer.AuthorizationResult, error)
 
 func (f impersonateRouteAuthorizerFunc) Authorize(ctx context.Context, req scopeauthorizer.AuthorizationRequest) (scopeauthorizer.AuthorizationResult, error) {

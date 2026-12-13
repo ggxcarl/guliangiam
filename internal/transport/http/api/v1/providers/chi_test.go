@@ -17,6 +17,7 @@ import (
 	domain "github.com/guliangiam/guliangiam/internal/domain/providers"
 	domainmock "github.com/guliangiam/guliangiam/internal/domain/providers/mock"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/scopeauthorizer"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	authtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/auth"
 	"github.com/guliangiam/guliangiam/internal/transport/http/route"
@@ -342,6 +343,22 @@ func TestGlobalProviders_RequiresPlatformAdmin(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGlobalProviders_TargetedScopeIsForcedToSessionOrg(t *testing.T) {
+	router, repo := globalProvidersFixture(t)
+	req := globalProvidersPlatformRequest("/api/v1/global/providers?organizationId=" + forgedOrgRequestID)
+	ctx := scopeauthorizer.WithAdminScope(req.Context(), scopeauthorizer.AdminScope{Class: scopeauthorizer.AdminScopeClassTargeted})
+	req = req.WithContext(ctx)
+	repo.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, query domain.ListQuery) ([]*domain.Provider, int64, error) {
+			assert.Equal(t, forgedOrgSessionID, query.OrganizationID)
+			assert.Equal(t, tenantctx.TenantFilterStrict, tenantctx.TenantScopeFromContext(ctx).Mode)
+			return []*domain.Provider{{ID: "own", OrganizationID: forgedOrgSessionID}}, 1, nil
+		})
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, req)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 }
 
 // ---------------------------------------------------------------------------

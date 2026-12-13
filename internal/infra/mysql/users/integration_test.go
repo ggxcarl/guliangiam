@@ -99,6 +99,42 @@ func TestIntegration_ContactVerificationGuardsCurrentRecipient(t *testing.T) {
 	require.Equal(t, apperrors.CodeNotFound, appErr.Code)
 }
 
+func TestIntegration_ListOrganizationFilterIsExact(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx := context.Background()
+	var database string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database))
+	if database == "guliangiam" || (!strings.Contains(database, "verify") && !strings.Contains(database, "integration")) {
+		t.Fatalf("refusing non-isolated database %q; use a dedicated *_verify or *_integration database", database)
+	}
+
+	orgA := insertIntegrationOrg(t, db)
+	t.Cleanup(func() { cleanupIntegrationOrg(t, db, orgA) })
+	orgB := insertIntegrationOrg(t, db)
+	t.Cleanup(func() { cleanupIntegrationOrg(t, db, orgB) })
+	for i, orgID := range []string{orgA, orgA, orgB} {
+		userID := uuid.NewString()
+		_, err := db.ExecContext(ctx,
+			"INSERT INTO `users` (id, organization_id, username) VALUES (?, ?, ?)",
+			userID, orgID, "scope-"+userID[:8]+"-"+string(rune('a'+i)))
+		require.NoError(t, err)
+	}
+
+	repo := NewRepository(db)
+	listA, totalA, err := repo.List(ctx, domain.ListQuery{OrganizationID: orgA, Page: 1, PageSize: 50})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), totalA)
+	require.Len(t, listA, 2)
+	for _, user := range listA {
+		require.Equal(t, orgA, user.OrganizationID)
+	}
+	listB, totalB, err := repo.List(ctx, domain.ListQuery{OrganizationID: orgB, Page: 1, PageSize: 50})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), totalB)
+	require.Len(t, listB, 1)
+	require.Equal(t, orgB, listB[0].OrganizationID)
+}
+
 func TestIntegration_UsersAggregateRoundTrip(t *testing.T) {
 	db := openIntegrationDB(t)
 	ctx := context.Background()

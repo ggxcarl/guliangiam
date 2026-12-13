@@ -16,6 +16,7 @@ import (
 	appuowmock "github.com/guliangiam/guliangiam/internal/app/uow/mock"
 	keydomain "github.com/guliangiam/guliangiam/internal/domain/keys"
 	keymock "github.com/guliangiam/guliangiam/internal/domain/keys/mock"
+	"github.com/guliangiam/guliangiam/internal/platform/scopeauthorizer"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	authtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/auth"
 	"github.com/stretchr/testify/assert"
@@ -196,4 +197,20 @@ func TestGlobalKeys_RequiresPlatformAdmin(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGlobalKeys_TargetedScopeIsForcedToSessionOrg(t *testing.T) {
+	router, repo := globalKeysFixture(t)
+	req := globalKeysPlatformRequest("/api/v1/global/keys?organizationId=" + forgedOrgRequestID)
+	ctx := scopeauthorizer.WithAdminScope(req.Context(), scopeauthorizer.AdminScope{Class: scopeauthorizer.AdminScopeClassTargeted})
+	req = req.WithContext(ctx)
+	repo.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, query keydomain.ListQuery) ([]*keydomain.Key, int64, error) {
+			assert.Equal(t, forgedOrgSessionID, query.OrganizationID)
+			assert.Equal(t, tenantctx.TenantFilterStrict, tenantctx.TenantScopeFromContext(ctx).Mode)
+			return []*keydomain.Key{{ID: "own", OrganizationID: forgedOrgSessionID}}, 1, nil
+		})
+	recorder := httptest.NewRecorder()
+	router.ServeHTTP(recorder, req)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
 }
