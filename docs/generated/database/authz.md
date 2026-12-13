@@ -434,6 +434,7 @@
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | id | UUID | UUID | CHAR(36) | 否 | — | — | 否 | — |
 | organization_id | UUID | UUID | CHAR(36) | 否 | — | — | 否 | — |
+| created_by | UUID | UUID | CHAR(36) | 是 | — | Uploader user id; NULL for legacy rows and system/provisioned resources; object reads use it for self-service access. | 否 | — |
 | application_id | UUID | UUID | CHAR(36) | 是 | — | — | 否 | — |
 | name | TEXT | TEXT | TEXT | 否 | — | — | 否 | — |
 | display_name | VARCHAR(255) | VARCHAR(255) | VARCHAR(255) | 否 | '' | — | 否 | — |
@@ -464,6 +465,7 @@
 | --- | --- | --- | --- | --- | --- |
 | fk_resources_application_id_applications | application_id | guliangiam.applications | id | SET_NULL | — |
 | fk_resources_organization_id_organizations | organization_id | guliangiam.organizations | id | CASCADE | — |
+| fk_resources_created_by_users | created_by | guliangiam.users | id | SET_NULL | — |
 
 ## guliangiam.roles
 

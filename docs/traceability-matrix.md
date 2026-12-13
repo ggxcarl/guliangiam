@@ -23,7 +23,7 @@
 | 设计 | **8** | `path 或 section 编号 (如 auth/oauth2, 14.6.3)` |
 | 验收条件 | **230** | `AC-AUTH/AC-TOKEN/AC-PROTO/AC-JWKS/AC-SESSION/AC-...` |
 | ADR | **40** | `ADR-001 ~ ADR-040` |
-| 开放项 | **123** | `OPEN-API/OPEN-DESIGN/OPEN-...` |
+| 开放项 | **125** | `OPEN-API/OPEN-DESIGN/OPEN-...` |
 
 ## 需求（已定义）清单（280 项）
 
@@ -603,7 +603,7 @@
 | `039` | `docs/GuliangIAM-开发规范.md`, `docs/adr/ADR-039-iam-bounded-contexts-control-plane.md`, `docs/architecture/runtime-and-modules.md`, `docs/architecture/system-overview.md`, `docs/architecture/technology-decisions.md` ... (+3) |
 | `040` | `docs/adr/ADR-007-uuidv7.md`, `docs/adr/ADR-013-session-state-machine.md`, `docs/adr/ADR-040-session-cookie-credential-hash.md`, `docs/architecture/security-architecture.md`, `docs/architecture/technology-decisions.md` ... (+1) |
 
-## 开放项清单（123 项）
+## 开放项清单（125 项）
 
 | 锚点 | 出现文件 |
 |------|---------|
@@ -622,6 +622,8 @@
 | `OPEN-API-110` | `docs/architecture/data-flow-and-integration.md`, `docs/architecture/resilience-and-multi-region.md`, `docs/architecture/security-architecture.md`, `docs/design/iam/core.md`, `contracts/registries/open-items.yaml` |
 | `OPEN-API-111` | `contracts/registries/open-items.yaml` |
 | `OPEN-API-112` | `docs/database/persistence-portability.md`, `docs/release/delivery-validation-report.md`, `contracts/registries/open-items.yaml` |
+| `OPEN-API-113` | `contracts/registries/open-items.yaml` |
+| `OPEN-API-114` | `contracts/registries/open-items.yaml` |
 | `OPEN-API-12` | `contracts/registries/open-items.yaml` |
 | `OPEN-API-13` | `contracts/registries/open-items.yaml` |
 | `OPEN-API-14` | `contracts/registries/open-items.yaml` |
