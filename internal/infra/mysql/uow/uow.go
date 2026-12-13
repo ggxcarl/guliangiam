@@ -22,6 +22,7 @@ import (
 	mysqlcerts "github.com/guliangiam/guliangiam/internal/infra/mysql/certs"
 	mysqlconsents "github.com/guliangiam/guliangiam/internal/infra/mysql/consents"
 	mysqlcoupons "github.com/guliangiam/guliangiam/internal/infra/mysql/coupons"
+	mysqlcrosstenantops "github.com/guliangiam/guliangiam/internal/infra/mysql/crosstenantops"
 	mysqldeviceauthcodes "github.com/guliangiam/guliangiam/internal/infra/mysql/deviceauthcodes"
 	mysqlenforcers "github.com/guliangiam/guliangiam/internal/infra/mysql/enforcers"
 	mysqlentries "github.com/guliangiam/guliangiam/internal/infra/mysql/entries"
@@ -228,7 +229,7 @@ func (u UnitOfWork) PlatformAdminScopes() platformadmins.PlatformAdminScopeRepos
 }
 
 func (u UnitOfWork) CrossTenantOps() crosstenantops.TicketRepository {
-	return notImplementedCrossTenantOpsRepo{}
+	return mysqlcrosstenantops.NewRepository(u.db)
 }
 
 func (u UnitOfWork) Pricings() pricings.Repository {
@@ -400,38 +401,6 @@ func (notImplementedTenantsRepo) DecommissionTopologies(ctx context.Context, org
 
 func (notImplementedTenantsRepo) PrimaryRegion(ctx context.Context) (*tenantinstances.Region, error) {
 	return nil, notImplementedTenantsRepo{}.notImpl()
-}
-
-// TicketRepository — 跨租户操作票依赖 RLS。
-type notImplementedCrossTenantOpsRepo struct{}
-
-func (notImplementedCrossTenantOpsRepo) notImpl() error {
-	return apperrors.NewUnimplemented("CrossTenantOps TicketRepository 在 MySQL 驱动上尚未实现（依赖 Postgres RLS）")
-}
-
-func (notImplementedCrossTenantOpsRepo) HasApprovedTicket(ctx context.Context, actorUserID, targetTenant, resourceType, action string) (bool, error) {
-	return false, notImplementedCrossTenantOpsRepo{}.notImpl()
-}
-func (notImplementedCrossTenantOpsRepo) GetByID(ctx context.Context, id string) (*crosstenantops.Ticket, error) {
-	return nil, notImplementedCrossTenantOpsRepo{}.notImpl()
-}
-func (notImplementedCrossTenantOpsRepo) Create(ctx context.Context, ticket *crosstenantops.Ticket) error {
-	return notImplementedCrossTenantOpsRepo{}.notImpl()
-}
-func (notImplementedCrossTenantOpsRepo) Approve(ctx context.Context, ticketID, approverPlatformAdminID string) error {
-	return notImplementedCrossTenantOpsRepo{}.notImpl()
-}
-func (notImplementedCrossTenantOpsRepo) Reject(ctx context.Context, ticketID, reason string) error {
-	return notImplementedCrossTenantOpsRepo{}.notImpl()
-}
-func (notImplementedCrossTenantOpsRepo) MarkUsed(ctx context.Context, ticketID string) error {
-	return notImplementedCrossTenantOpsRepo{}.notImpl()
-}
-func (notImplementedCrossTenantOpsRepo) ListByActor(ctx context.Context, actorUserID, status string) ([]*crosstenantops.Ticket, error) {
-	return nil, notImplementedCrossTenantOpsRepo{}.notImpl()
-}
-func (notImplementedCrossTenantOpsRepo) ListByScope(ctx context.Context, scopeID string) ([]*crosstenantops.Ticket, error) {
-	return nil, notImplementedCrossTenantOpsRepo{}.notImpl()
 }
 
 func (u UnitOfWork) Risk() risk.Repository {
