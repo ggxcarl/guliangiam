@@ -66,6 +66,13 @@ func roleSyncFixture(t *testing.T, manager RolePolicyManager) Service {
 		},
 		jitRoleIDs: []string{"role-jit"},
 	}
+	userRepo.listRoleBindingsFn = func(context.Context, string) ([]userdomain.UserRoleBinding, error) {
+		loaded, err := userRepo.GetByID(context.Background(), "user-1")
+		if err != nil {
+			return nil, err
+		}
+		return loaded.RoleBindings, nil
+	}
 	orgRepo := &svcMockOrgRepo{
 		getByIDFn: func(context.Context, string) (*orgdomain.Organization, error) {
 			return &orgdomain.Organization{ID: "org-1", Slug: "built-in"}, nil

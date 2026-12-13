@@ -43,36 +43,36 @@ func (s *Service) DeleteUserRoleBinding(ctx context.Context, organizationID, use
 			return s.enqueueRoleProjection(ctx, tx, user.OrganizationID, user.ID)
 		},
 		func(ctx context.Context, tx appuow.UnitOfWork, user *userdomain.User) error {
-			if locker, ok := tx.Users().(interface {
-				LockByID(context.Context, string) error
-			}); ok {
-				if err := locker.LockByID(ctx, userID); err != nil {
-					return err
-				}
-				fresh, err := tx.Users().GetByIDForOrganization(ctx, userID, organizationID)
-				if err != nil {
-					return err
-				}
-				*user = *fresh
-				if binder, ok := tx.Users().(interface {
-					ListRoleBindingsByUser(context.Context, string) ([]userdomain.UserRoleBinding, error)
-				}); ok {
-					bindings, err := binder.ListRoleBindingsByUser(ctx, userID)
-					if err != nil {
-						return err
-					}
-					user.RoleBindings = bindings
-				}
+			locked, err := lockRoleBindingOwner(ctx, tx, userID)
+			if err != nil {
+				return err
 			}
-			// MySQL aggregates do not eager-load role bindings, so check the
-			// source row before the generic collection filter returns 404.
-			reader, ok := tx.Users().(interface {
+			if !locked {
+				return nil
+			}
+			fresh, err := tx.Users().GetByIDForOrganization(ctx, userID, organizationID)
+			if err != nil {
+				return err
+			}
+			*user = *fresh
+			binder, ok := tx.Users().(interface {
+				ListRoleBindingsByUser(context.Context, string) ([]userdomain.UserRoleBinding, error)
+			})
+			if !ok {
+				return apperrors.NewUnavailable("user store does not support locked role-binding reads")
+			}
+			bindings, err := binder.ListRoleBindingsByUser(ctx, userID)
+			if err != nil {
+				return err
+			}
+			user.RoleBindings = bindings
+			jitReader, ok := tx.Users().(interface {
 				ListJITRoleBindingIDs(context.Context, string) ([]string, error)
 			})
 			if !ok {
-				return nil
+				return apperrors.NewUnavailable("user store does not support JIT role-binding provenance")
 			}
-			jitRoleIDs, err := reader.ListJITRoleBindingIDs(ctx, userID)
+			jitRoleIDs, err := jitReader.ListJITRoleBindingIDs(ctx, userID)
 			if err != nil {
 				return err
 			}

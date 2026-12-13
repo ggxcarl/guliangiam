@@ -49,6 +49,13 @@ const (
 	mysqlVerifyMfaRefreshID = "01a0ea76-0c00-7000-8000-00000000f024"
 	mysqlVerifyMfaDeviceID  = "01a0ea76-0c00-7000-8000-00000000f025"
 	mysqlVerifyContactID    = "01a0ea76-0c00-7000-8000-00000000f026"
+	mysqlVerifyJITUserID    = "01a0ea76-0c00-7000-8000-00000000f027"
+	mysqlVerifyJITRoleID    = "01a0ea76-0c00-7000-8000-00000000f028"
+	mysqlVerifyJITLifeID    = "01a0ea76-0c00-7000-8000-00000000f029"
+	mysqlVerifyJITPolicyID  = "01a0ea76-0c00-7000-8000-00000000f02a"
+	mysqlVerifyJITRolePolID = "01a0ea76-0c00-7000-8000-00000000f02b"
+	mysqlVerifyJITLegacyGID = "01a0ea76-0c00-7000-8000-00000000f02c"
+	mysqlVerifyJITEventID   = "01a0ea76-0c00-7000-8000-00000000f02d"
 	mysqlVerifyPassword     = "MySQL-Verify-2026!"
 )
 
@@ -189,18 +196,21 @@ func cleanupMySQLVerifyAdmin(t *testing.T, db *sql.DB) {
 		{`DELETE FROM pay_recon_batches WHERE id IN (?, ?) OR organization_id IN (?, ?)`, []any{mysqlVerifyBatchID, mysqlVerifyBatch2ID, mysqlVerifyOrgID, mysqlVerifyOrg2ID}},
 		{`DELETE FROM payments WHERE id IN (?, ?) OR organization_id IN (?, ?)`, []any{mysqlVerifyPaymentID, mysqlVerifyPayment2ID, mysqlVerifyOrgID, mysqlVerifyOrg2ID}},
 		{`DELETE FROM pay_channel_configs WHERE id = ? OR organization_id = ?`, []any{mysqlVerifyChannelID, mysqlVerifyOrgID}},
+		{`DELETE FROM access_lifecycle WHERE id = ? OR organization_id = ?`, []any{mysqlVerifyJITLifeID, mysqlVerifyOrgID}},
+		{`DELETE FROM user_role_bindings WHERE user_id = ?`, []any{mysqlVerifyJITUserID}},
+		{`DELETE FROM roles WHERE id = ?`, []any{mysqlVerifyJITRoleID}},
 		{`DELETE FROM casbin_rules WHERE enforcer_id = ?`, []any{mysqlVerifyEnforcerID}},
 		{`DELETE FROM enforcers WHERE id = ?`, []any{mysqlVerifyEnforcerID}},
 		{`DELETE FROM models WHERE id = ?`, []any{mysqlVerifyModelID}},
 		{`DELETE FROM platform_admin_scopes WHERE platform_admin_id IN (?, ?)`, []any{mysqlVerifyAdminID, mysqlVerifyAdmin2ID}},
 		{`DELETE FROM platform_admins WHERE id IN (?, ?)`, []any{mysqlVerifyAdminID, mysqlVerifyAdmin2ID}},
 		{`DELETE FROM verifications WHERE id = ? OR organization_id = ?`, []any{mysqlVerifyContactID, mysqlVerifyOrgID}},
-		{`DELETE FROM trusted_devices WHERE user_id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
-		{`DELETE FROM access_tokens WHERE user_id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
-		{`DELETE FROM refresh_tokens WHERE user_id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
-		{`DELETE FROM sessions WHERE user_id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
-		{`DELETE FROM user_credentials WHERE user_id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
-		{`DELETE FROM user_profiles WHERE user_id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
+		{`DELETE FROM trusted_devices WHERE user_id IN (?, ?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID, mysqlVerifyJITUserID}},
+		{`DELETE FROM access_tokens WHERE user_id IN (?, ?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID, mysqlVerifyJITUserID}},
+		{`DELETE FROM refresh_tokens WHERE user_id IN (?, ?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID, mysqlVerifyJITUserID}},
+		{`DELETE FROM sessions WHERE user_id IN (?, ?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID, mysqlVerifyJITUserID}},
+		{`DELETE FROM user_credentials WHERE user_id IN (?, ?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID, mysqlVerifyJITUserID}},
+		{`DELETE FROM user_profiles WHERE user_id IN (?, ?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID, mysqlVerifyJITUserID}},
 		{`DELETE FROM records WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM outbox WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM authorization_audit_records WHERE source_tenant IN (?, ?) OR target_tenant IN (?, ?)`, []any{mysqlVerifyOrgID, mysqlVerifyOrg2ID, mysqlVerifyOrgID, mysqlVerifyOrg2ID}},
@@ -208,7 +218,7 @@ func cleanupMySQLVerifyAdmin(t *testing.T, db *sql.DB) {
 		{`DELETE FROM provider_secrets WHERE provider_id IN (SELECT id FROM providers WHERE organization_id = ?)`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM provider_configs WHERE provider_id IN (SELECT id FROM providers WHERE organization_id = ?)`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM providers WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
-		{`DELETE FROM users WHERE id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
+		{`DELETE FROM users WHERE id IN (?, ?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID, mysqlVerifyJITUserID}},
 		{`DELETE FROM applications WHERE id = ?`, []any{mysqlVerifyAppID}},
 		{`DELETE FROM organizations WHERE id IN (?, ?)`, []any{mysqlVerifyOrgID, mysqlVerifyOrg2ID}},
 	}
@@ -611,6 +621,115 @@ func TestMySQLHTTPMfaFactorRemovalRevokesTargetSessions(t *testing.T) {
 	var revokedDevice *time.Time
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT revoked_at FROM trusted_devices WHERE id=?`, mysqlVerifyMfaDeviceID).Scan(&revokedDevice))
 	require.NotNil(t, revokedDevice, "factor removal must revoke trusted-device MFA substitutes")
+}
+
+func TestMySQLHTTPJITRoleDoesNotGrantOrdinaryInheritance(t *testing.T) {
+	db := openMySQLVerifyDB(t)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	cleanupMySQLVerifyAdmin(t, db)
+	seedMySQLVerifyAdmin(t, ctx, db)
+	t.Cleanup(func() { cleanupMySQLVerifyAdmin(t, db) })
+
+	hash, err := cred.NewArgon2idProvider().Hash(mysqlVerifyPassword)
+	require.NoError(t, err)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO users
+		(id, organization_id, username, user_type, status, is_admin, is_verified, revision)
+		VALUES (?, ?, 'mysql-jit-user', 'human', 'active', false, true, 1)`, mysqlVerifyJITUserID, mysqlVerifyOrgID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO user_credentials
+		(user_id, password_hash, password_algo, password_updated_at, need_update_password)
+		VALUES (?, ?, 'argon2id', NOW(6), false)`, mysqlVerifyJITUserID, hash)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO roles
+		(id, organization_id, name, display_name, is_enabled)
+		VALUES (?, ?, 'jit-users-reader', 'JIT Users Reader', true)`, mysqlVerifyJITRoleID, mysqlVerifyOrgID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO user_role_bindings
+		(user_id, role_id, source, starts_at, expires_at, lifecycle_id)
+		VALUES (?, ?, 'iga_jit', DATE_SUB(NOW(6), INTERVAL 1 MINUTE), DATE_ADD(NOW(6), INTERVAL 1 HOUR), ?)`,
+		mysqlVerifyJITUserID, mysqlVerifyJITRoleID, mysqlVerifyJITLifeID)
+	// This represents inheritance written by the pre-fix projection. The
+	// ordinary request must not inherit the role's broad p-policy.
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO casbin_rules
+		(id, enforcer_id, ptype, v0, v1, v2)
+		VALUES (?, ?, 'g', 'mysql-jit-user', 'jit-users-reader', 'mysql-verify')`, mysqlVerifyJITLegacyGID, mysqlVerifyEnforcerID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO casbin_rules
+		(id, enforcer_id, ptype, v0, v1, v2, v3)
+		VALUES (?, ?, 'p', 'jit-users-reader', 'mysql-verify', '*', '*')`, mysqlVerifyJITRolePolID, mysqlVerifyEnforcerID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO access_lifecycle
+		(id, organization_id, user_id, role_id, enforcer_id, resource, action, policy_id, starts_at, expires_at, status)
+		VALUES (?, ?, ?, ?, ?, 'users', 'read', ?, DATE_SUB(NOW(6), INTERVAL 1 MINUTE), DATE_ADD(NOW(6), INTERVAL 1 HOUR), 'active')`,
+		mysqlVerifyJITLifeID, mysqlVerifyOrgID, mysqlVerifyJITUserID, mysqlVerifyJITRoleID, mysqlVerifyEnforcerID, mysqlVerifyJITPolicyID)
+	metadata := `{"source":"iga_jit","lifecycleId":"` + mysqlVerifyJITLifeID + `","startsAt":"` + time.Now().Add(-time.Minute).UTC().Format(time.RFC3339Nano) + `"}`
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO casbin_rules
+		(id, enforcer_id, ptype, v0, v1, v2, v3, v4, v5)
+		VALUES (?, ?, 'p', 'mysql-jit-user', 'mysql-verify', 'users', 'read', ?, ?)`,
+		mysqlVerifyJITPolicyID, mysqlVerifyEnforcerID, time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano), metadata)
+
+	t.Setenv("DB_DRIVER", "mysql")
+	t.Setenv("MYSQL_DSN", os.Getenv("MYSQL_DSN"))
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("AUTO_MIGRATE", "false")
+	t.Setenv("AUTO_SEED", "false")
+	runtime, err := NewRuntimeFromEnv(ctx)
+	require.NoError(t, err)
+	t.Cleanup(runtime.Close)
+	server := httptest.NewServer(NewChiRouter(runtime))
+	defer server.Close()
+
+	// Let the real worker reconcile the pre-fix grouping edge before making
+	// the ordinary-session assertion. This verifies convergence, not an
+	// unsupported claim that stale edges are filtered at load time.
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO outbox
+		(id, organization_id, aggregate_type, aggregate_id, event_type, event_version, payload, headers, status, attempts, max_attempts, available_at)
+		VALUES (?, ?, 'user_role_projection', ?, 'user.role_bindings.projection_requested', 1, ?, '{}', 'pending', 0, 12, NOW(6))`,
+		mysqlVerifyJITEventID, mysqlVerifyOrgID, mysqlVerifyJITUserID, `{"userId":"`+mysqlVerifyJITUserID+`"}`)
+	require.Eventually(t, func() bool {
+		var status string
+		if err := db.QueryRowContext(context.Background(), `SELECT status FROM outbox WHERE id=?`, mysqlVerifyJITEventID).Scan(&status); err != nil {
+			return false
+		}
+		return status == "succeeded"
+	}, 15*time.Second, 50*time.Millisecond)
+	var legacyEdges int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM casbin_rules WHERE id=? AND ptype='g'`, mysqlVerifyJITLegacyGID).Scan(&legacyEdges))
+	require.Zero(t, legacyEdges)
+
+	jar, err := cookiejar.New(nil)
+	require.NoError(t, err)
+	client := &http.Client{Jar: jar, Timeout: 20 * time.Second}
+	csrfResp := mysqlVerifyRequest(t, client, http.MethodGet, server.URL+"/api/v1/auth/contact", "", "", nil)
+	_, _ = io.Copy(io.Discard, csrfResp.Body)
+	_ = csrfResp.Body.Close()
+	var csrf string
+	for _, cookie := range csrfResp.Cookies() {
+		if cookie.Name == "csrf_token" {
+			csrf = cookie.Value
+		}
+	}
+	require.NotEmpty(t, csrf)
+	loginResp := mysqlVerifyRequest(t, client, http.MethodPost, server.URL+"/api/v1/auth/login", csrf, "", map[string]string{
+		"applicationId": mysqlVerifyAppID, "organizationSlug": "mysql-verify",
+		"username": "mysql-jit-user", "password": mysqlVerifyPassword,
+	})
+	loginBody, _ := io.ReadAll(loginResp.Body)
+	_ = loginResp.Body.Close()
+	require.Equal(t, http.StatusOK, loginResp.StatusCode, string(loginBody))
+
+	getStatus := func(path string) int {
+		resp := mysqlVerifyRequest(t, client, http.MethodGet, server.URL+path, csrf, "", nil)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	require.Equal(t, http.StatusForbidden, getStatus("/api/v1/users?organizationId="+mysqlVerifyOrgID),
+		"ordinary session must not inherit the JIT role's wildcard policy")
+
+	var sessionID string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT id FROM sessions WHERE user_id=? AND session_state='active' ORDER BY created_at DESC LIMIT 1`, mysqlVerifyJITUserID).Scan(&sessionID))
+	execMySQLVerifyFixture(t, ctx, db, `UPDATE sessions SET is_privileged=true, lifecycle_id=? WHERE id=?`, mysqlVerifyJITLifeID, sessionID)
+	require.Equal(t, http.StatusOK, getStatus("/api/v1/users?organizationId="+mysqlVerifyOrgID),
+		"matching privileged lifecycle and declared users:read policy must allow")
+	require.Equal(t, http.StatusForbidden, getStatus("/api/v1/roles?organizationId="+mysqlVerifyOrgID),
+		"JIT grant must not expand beyond its declared resource/action")
 }
 
 func TestMySQLHTTPLoginManagementReadAndPaymentConfig(t *testing.T) {

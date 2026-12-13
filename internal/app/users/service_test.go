@@ -121,6 +121,7 @@ type svcMockUserRepo struct {
 	listRoleNamesFn                    func(ctx context.Context, userID string) ([]string, error)
 	jitRoleIDs                         []string
 	listJITErr                         error
+	listRoleBindingsFn                 func(context.Context, string) ([]userdomain.UserRoleBinding, error)
 	replaceGroupMembershipsFn          func(ctx context.Context, userID string, memberships []userdomain.UserGroupMembership) error
 	deleteFn                           func(ctx context.Context, id, organizationID string) error
 	countFn                            func(ctx context.Context, organizationID string) (int64, error)
@@ -264,6 +265,20 @@ func (r *svcMockUserRepo) ListJITRoleBindingIDs(context.Context, string) ([]stri
 	return append([]string(nil), r.jitRoleIDs...), r.listJITErr
 }
 
+func (r *svcMockUserRepo) ListRoleBindingsByUser(ctx context.Context, userID string) ([]userdomain.UserRoleBinding, error) {
+	if r.listRoleBindingsFn != nil {
+		return r.listRoleBindingsFn(ctx, userID)
+	}
+	if r.getByIDFn != nil {
+		user, err := r.getByIDFn(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		return append([]userdomain.UserRoleBinding(nil), user.RoleBindings...), nil
+	}
+	return nil, nil
+}
+
 func (r *svcMockUserRepo) ReplaceGroupMemberships(ctx context.Context, userID string, memberships []userdomain.UserGroupMembership) error {
 	if r.replaceGroupMembershipsFn != nil {
 		return r.replaceGroupMembershipsFn(ctx, userID, memberships)
@@ -384,6 +399,13 @@ func (svcAnyGroupRepo) GetByIDForOrganization(_ context.Context, id, organizatio
 }
 
 // svcTestUnitOfWork implements appuow.UnitOfWork
+func (u *svcTestUnitOfWork) LockUserRoleBindings(ctx context.Context, userID string) error {
+	if u.users != nil && u.users.lockByIDFn != nil {
+		return u.users.lockByIDFn(ctx, userID)
+	}
+	return nil
+}
+
 type svcTestUnitOfWork struct {
 	audituow.AuditUOW
 	users         *svcMockUserRepo

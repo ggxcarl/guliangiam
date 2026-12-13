@@ -6,6 +6,7 @@ import (
 	"github.com/guliangiam/guliangiam/internal/app/jml"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
 // diffRoleIDs 计算替换前后的角色差集（Mover 出站事件用）。
@@ -50,26 +51,27 @@ func (s *Service) ReplaceUserRoleBindings(ctx context.Context, organizationID, u
 		if err != nil {
 			return err
 		}
-		if locker, ok := tx.Users().(interface {
-			LockByID(context.Context, string) error
-		}); ok {
-			if err := locker.LockByID(ctx, userID); err != nil {
-				return err
-			}
+		locked, err := lockRoleBindingOwner(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		if locked {
 			fresh, err := tx.Users().GetByIDForOrganization(ctx, userID, organizationID)
 			if err != nil {
 				return err
 			}
 			user = fresh
-			if binder, ok := tx.Users().(interface {
+			binder, ok := tx.Users().(interface {
 				ListRoleBindingsByUser(context.Context, string) ([]userdomain.UserRoleBinding, error)
-			}); ok {
-				bindings, err := binder.ListRoleBindingsByUser(ctx, userID)
-				if err != nil {
-					return err
-				}
-				user.RoleBindings = bindings
+			})
+			if !ok {
+				return apperrors.NewUnavailable("user store does not support locked role-binding reads")
 			}
+			bindings, err := binder.ListRoleBindingsByUser(ctx, userID)
+			if err != nil {
+				return err
+			}
+			user.RoleBindings = bindings
 		}
 
 		// Role ids are tenant resources: a foreign or missing role must reject
@@ -89,9 +91,13 @@ func (s *Service) ReplaceUserRoleBindings(ctx context.Context, organizationID, u
 		// The SQL replacement preserves lifecycle-owned JIT rows. Include them
 		// in the aggregate used for Mover diffing so saving the ordinary role
 		// set does not emit a false role.removed event for a protected grant.
-		if jitReader, ok := tx.Users().(interface {
-			ListJITRoleBindingIDs(context.Context, string) ([]string, error)
-		}); ok {
+		if locked {
+			jitReader, ok := tx.Users().(interface {
+				ListJITRoleBindingIDs(context.Context, string) ([]string, error)
+			})
+			if !ok {
+				return apperrors.NewUnavailable("user store does not support JIT role-binding provenance")
+			}
 			jitRoleIDs, err := jitReader.ListJITRoleBindingIDs(ctx, userID)
 			if err != nil {
 				return err
