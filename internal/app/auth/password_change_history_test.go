@@ -36,6 +36,16 @@ type historyUserRepo struct {
 	failCreate error
 	failRead   error
 	updated    *userdomain.UserCredentials
+
+	roleBindings       []userdomain.UserRoleBinding
+	replaceRolesErr    error
+	replaceRolesCalled bool
+}
+
+func (r *historyUserRepo) ReplaceRoleBindings(_ context.Context, _ string, bindings []userdomain.UserRoleBinding) error {
+	r.replaceRolesCalled = true
+	r.roleBindings = append([]userdomain.UserRoleBinding(nil), bindings...)
+	return r.replaceRolesErr
 }
 
 func (r *historyUserRepo) GetByUsername(_ context.Context, organizationID, username string) (*userdomain.User, error) {

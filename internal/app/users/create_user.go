@@ -261,20 +261,18 @@ func (s *Service) CreateUser(ctx context.Context, command CreateUserWithProfileC
 				return err
 			}
 		}
+		if err := s.enqueueRoleProjection(ctx, tx, user.OrganizationID, user.ID); err != nil {
+			return err
+		}
 
 		return nil
 	}); err != nil {
 		return nil, err
 	}
 
-	// Project the persisted role bindings into Casbin before the user can sign
-	// in; otherwise role-based authorization never sees them.
-	// BE-A-07: 用户已提交成功，resync 失败不应让调用方误判创建失败并重试；
-	// 降级为告警，后续登录/角色变更路径会再次投影。
-	if err := s.resyncUserRoles(ctx, user.ID); err != nil {
-		slog.WarnContext(ctx, "createUser: post-commit role policy resync failed",
-			"user_id", user.ID, "organization_id", user.OrganizationID, "error", err)
-	}
+	// Best-effort fast projection; the transactional outbox event retries any
+	// failure or process crash before this post-commit call completes.
+	s.projectUserRolesAfterCommit(ctx, user.ID)
 
 	return user, nil
 }

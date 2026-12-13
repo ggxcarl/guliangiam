@@ -104,6 +104,7 @@ func (g svcFakeUUIDErr) NewString() (string, error) {
 type svcMockUserRepo struct {
 	getByIDFn                          func(ctx context.Context, id string) (*userdomain.User, error)
 	getByIDForOrganizationFn           func(ctx context.Context, id, organizationID string) (*userdomain.User, error)
+	lockByIDFn                         func(ctx context.Context, id string) error
 	getByUsernameFn                    func(ctx context.Context, organizationID, username string) (*userdomain.User, error)
 	listFn                             func(ctx context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error)
 	createFn                           func(ctx context.Context, user *userdomain.User) error
@@ -150,8 +151,13 @@ func (r *svcMockUserRepo) GetByLoginIdentifier(ctx context.Context, organization
 	return r.GetByUsername(ctx, organizationID, identifier)
 }
 
-// LockByID 是会话记账用的行级锁；本测试不经过并发会话策略，占位即可。
-func (r *svcMockUserRepo) LockByID(context.Context, string) error { return nil }
+// LockByID 提供用户行锁测试钩子；默认不阻塞。
+func (r *svcMockUserRepo) LockByID(ctx context.Context, id string) error {
+	if r.lockByIDFn != nil {
+		return r.lockByIDFn(ctx, id)
+	}
+	return nil
+}
 
 func (r *svcMockUserRepo) List(ctx context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error) {
 	if r.listFn != nil {
@@ -374,12 +380,13 @@ type svcTestUnitOfWork struct {
 	tokens        *mockTokenRepo
 	trusted       trusteddevicesdomain.Repository
 	rememberMe    remembermedomain.Repository
+	outbox        domainoutbox.Repository
 }
 
 func (u svcTestUnitOfWork) TrustedDevices() trusteddevicesdomain.Repository { return u.trusted }
 func (u svcTestUnitOfWork) RememberMe() remembermedomain.Repository         { return u.rememberMe }
 
-func (u *svcTestUnitOfWork) Outbox() domainoutbox.Repository                       { return u.OutboxOrNoop(nil) }
+func (u *svcTestUnitOfWork) Outbox() domainoutbox.Repository                       { return u.OutboxOrNoop(u.outbox) }
 func (u svcTestUnitOfWork) Applications() applications.Repository                  { return nil }
 func (u svcTestUnitOfWork) AuthorizationCodes() authorizationcodedomain.Repository { return nil }
 func (u svcTestUnitOfWork) Certs() certdomain.Repository                           { return nil }

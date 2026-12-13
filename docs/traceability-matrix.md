@@ -23,7 +23,7 @@
 | 设计 | **40** | `path 或 section 编号 (如 auth/oauth2, 14.6.3)` |
 | 验收条件 | **203** | `AC-AUTH/AC-TOKEN/AC-PROTO/AC-JWKS/AC-SESSION/AC-...` |
 | ADR | **40** | `ADR-001 ~ ADR-040` |
-| 开放项 | **120** | `OPEN-API/OPEN-DESIGN/OPEN-...` |
+| 开放项 | **121** | `OPEN-API/OPEN-DESIGN/OPEN-...` |
 
 ## 需求（已定义）清单（280 项）
 
@@ -608,7 +608,7 @@
 | `039` | `docs/adr/ADR-039-iam-bounded-contexts-control-plane.md`, `docs/adr/README.md`, `docs/architecture/layers.md`, `docs/architecture/security-model.md` |
 | `040` | `docs/adr/ADR-013-session-state-machine.md`, `docs/adr/ADR-040-session-cookie-credential-hash.md`, `docs/adr/README.md`, `docs/architecture/security-model.md`, `docs/operations/runbook.md` |
 
-## 开放项清单（120 项）
+## 开放项清单（121 项）
 
 | 锚点 | 出现文件 |
 |------|---------|
@@ -625,6 +625,7 @@
 | `OPEN-API-109` | `contracts/registries/open-items.yaml` |
 | `OPEN-API-11` | `contracts/registries/open-items.yaml` |
 | `OPEN-API-110` | `contracts/registries/open-items.yaml` |
+| `OPEN-API-111` | `contracts/registries/open-items.yaml` |
 | `OPEN-API-12` | `contracts/registries/open-items.yaml` |
 | `OPEN-API-13` | `contracts/registries/open-items.yaml` |
 | `OPEN-API-14` | `contracts/registries/open-items.yaml` |

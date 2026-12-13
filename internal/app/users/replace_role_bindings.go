@@ -85,6 +85,10 @@ func (s *Service) ReplaceUserRoleBindings(ctx context.Context, organizationID, u
 			return err
 		}
 
+		if err := s.enqueueRoleProjection(ctx, tx, user.OrganizationID, userID); err != nil {
+			return err
+		}
+
 		if err := s.embedAuditEvent(
 			tx,
 			ctx,
@@ -113,5 +117,6 @@ func (s *Service) ReplaceUserRoleBindings(ctx context.Context, organizationID, u
 		return err
 	}
 
-	return s.resyncUserRoles(ctx, userID)
+	s.projectUserRolesAfterCommit(ctx, userID)
+	return nil
 }

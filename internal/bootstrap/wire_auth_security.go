@@ -185,6 +185,7 @@ func wireAuthSecurity(
 	authService.GeoLookup = geoLookup
 	// Casbin manager for permissions_query.go to resolve real p-policies (role inheritance included).
 	authService.CasbinPolicyManager = casbinManager
+	authService.UserRolePolicies = casbinManager
 
 	// Federation Trust uses a distinct remote-JWKS cache and an SSRF-safe client.
 	federationJWKSCache := configureFederation(authService)

@@ -116,6 +116,10 @@ type Service struct {
 	// CasbinPolicyManager resolves real Casbin p-policies for role actors.
 	// Nil → permissions_query.go falls back to the hard-coded role semantics.
 	CasbinPolicyManager domainpermissions.CasbinPolicyManager
+	// UserRolePolicies projects invitation/signup role bindings into the same
+	// Casbin grouping store used by user-management writes. It is intentionally
+	// narrow so auth does not depend on the full users service.
+	UserRolePolicies UserRoleProjectionManager
 	// ProviderTokenCipher seals the upstream OAuth access token kept in the
 	// session for provider logout. Nil falls back to the platform encryptor
 	// when a KEK is configured; without one the token is not retained.

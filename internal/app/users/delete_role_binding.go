@@ -35,7 +35,12 @@ func (s *Service) DeleteUserRoleBinding(ctx context.Context, organizationID, use
 			return found
 		},
 		func(ctx context.Context, tx appuow.UnitOfWork, user *userdomain.User) error {
-			return tx.Users().ReplaceRoleBindings(ctx, userID, user.RoleBindings)
+			if err := tx.Users().ReplaceRoleBindings(ctx, userID, user.RoleBindings); err != nil {
+				return err
+			}
+			// The binding replacement and its durable projection request must
+			// commit or roll back together.
+			return s.enqueueRoleProjection(ctx, tx, user.OrganizationID, user.ID)
 		})
 	if err != nil {
 		// The database deletion and audit may already have committed before a
@@ -52,5 +57,6 @@ func (s *Service) DeleteUserRoleBinding(ctx context.Context, organizationID, use
 		}
 		return err
 	}
-	return s.resyncUserRoles(ctx, userID)
+	s.projectUserRolesAfterCommit(ctx, userID)
+	return nil
 }

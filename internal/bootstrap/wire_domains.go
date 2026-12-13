@@ -120,6 +120,7 @@ func wireDomains(
 	outboxRepo domainoutbox.Repository,
 	workersCtx context.Context,
 	sessionCache cache.SessionCache,
+	casbinManager *casbin.Manager,
 ) (AppServices, domainInfraDeps) {
 	clockProvider := clock.SystemClock{}
 	uuidGenerator := platformuuid.V7Generator{}
@@ -164,7 +165,6 @@ func wireDomains(
 		acmeRenewer := cert.NewACMERenewer(acmeEmail, acmeStaging)
 		certService = appcerts.NewServiceWithACME(clockProvider, uuidGenerator, unitOfWork, acmeRenewer)
 	}
-	casbinManager := casbin.NewManager(newCasbinPolicyStore(pool, mysqlDB, driver))
 	adapterService := appadapters.NewService(clockProvider, uuidGenerator, unitOfWork, casbinManager)
 	// BE-B-16：数据库连接探测下沉 infra/adaptertest（DSN 转义 + SSRF 防护 +
 	// mssql 驱动边界）。不注入时 TestConnection 只会报 "not configured"。

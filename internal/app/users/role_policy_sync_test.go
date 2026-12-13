@@ -2,13 +2,16 @@ package users
 
 import (
 	"context"
-	"errors"
+	"encoding/json"
 	"testing"
 	"time"
 
+	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
+	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	platformoutbox "github.com/guliangiam/guliangiam/internal/platform/outbox"
 )
 
 type recordedRoleSync struct {
@@ -48,18 +51,52 @@ func roleSyncFixture(t *testing.T, manager RolePolicyManager) Service {
 	}
 	return Service{
 		Clock:        svcFakeClock{fixedTime: time.Now()},
+		UUID:         svcFakeUUID{fixedID: "event-1"},
 		UOW:          &svcTestUnitOfWork{users: userRepo, organizations: orgRepo, roles: svcAnyRoleRepo{}},
 		RolePolicies: manager,
 	}
 }
 
+func roleSyncOutbox(svc *Service) *captureOutbox {
+	outbox := &captureOutbox{}
+	svc.UOW.(*svcTestUnitOfWork).outbox = outbox
+	return outbox
+}
+
+func requireSingleRoleProjection(t *testing.T, outbox *captureOutbox, deleted bool) *domainoutbox.OutboxEvent {
+	t.Helper()
+	var events []*domainoutbox.OutboxEvent
+	for _, event := range outbox.events {
+		if event.AggregateType == RoleProjectionAggregateType {
+			events = append(events, event)
+		}
+	}
+	if len(events) != 1 {
+		t.Fatalf("role projection events = %d, want 1 (all outbox events: %d)", len(events), len(outbox.events))
+	}
+	event := events[0]
+	if event.EventType != roleProjectionEventType || event.AggregateID != "user-1" {
+		t.Fatalf("unexpected projection event: %+v", event)
+	}
+	var payload roleProjectionPayload
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	if payload.Deleted != deleted {
+		t.Fatalf("deleted = %v, want %v", payload.Deleted, deleted)
+	}
+	return event
+}
+
 func TestReplaceUserRoleBindings_ProjectsRolesIntoCasbin(t *testing.T) {
 	manager := &recordingRolePolicyManager{}
 	svc := roleSyncFixture(t, manager)
+	outbox := roleSyncOutbox(&svc)
 
 	if err := svc.ReplaceUserRoleBindings(context.Background(), "org-1", "user-1", []ReplaceUserRoleBindingCommand{{RoleID: "role-1"}}); err != nil {
 		t.Fatalf("ReplaceUserRoleBindings() error = %v", err)
 	}
+	requireSingleRoleProjection(t, outbox, false)
 	if len(manager.calls) != 1 {
 		t.Fatalf("SyncUserRoles calls = %d, want 1", len(manager.calls))
 	}
@@ -75,10 +112,12 @@ func TestReplaceUserRoleBindings_ProjectsRolesIntoCasbin(t *testing.T) {
 func TestDeleteUserRoleBinding_ProjectsRolesIntoCasbin(t *testing.T) {
 	manager := &recordingRolePolicyManager{}
 	svc := roleSyncFixture(t, manager)
+	outbox := roleSyncOutbox(&svc)
 
 	if err := svc.DeleteUserRoleBinding(context.Background(), "org-1", "user-1", "role-1"); err != nil {
 		t.Fatalf("DeleteUserRoleBinding() error = %v", err)
 	}
+	requireSingleRoleProjection(t, outbox, false)
 	if len(manager.calls) != 1 {
 		t.Fatalf("SyncUserRoles calls = %d, want 1", len(manager.calls))
 	}
@@ -133,16 +172,122 @@ func TestDeleteUserRoleBinding_MissingUserDoesNotResyncAsSuccess(t *testing.T) {
 	}
 }
 
-func TestReplaceUserRoleBindings_SurfacesPolicySyncFailure(t *testing.T) {
+func TestReplaceUserRoleBindings_CommitsWhenPolicyProjectionFails(t *testing.T) {
 	manager := &recordingRolePolicyManager{err: apperrors.NewInternal("policy store unavailable")}
 	svc := roleSyncFixture(t, manager)
+	outbox := roleSyncOutbox(&svc)
 
 	err := svc.ReplaceUserRoleBindings(context.Background(), "org-1", "user-1", []ReplaceUserRoleBindingCommand{{RoleID: "role-1"}})
-	if err == nil {
-		t.Fatal("expected error when casbin sync fails")
+	if err != nil {
+		t.Fatalf("committed binding must not report a post-commit projection failure: %v", err)
 	}
-	var appErr *apperrors.Error
-	if !errors.As(err, &appErr) || appErr.Code != apperrors.CodeInternal {
-		t.Fatalf("error = %v, want internal app error", err)
+	requireSingleRoleProjection(t, outbox, false)
+}
+
+func TestResyncUserRoles_LocksUserBeforeReadingBindings(t *testing.T) {
+	manager := &recordingRolePolicyManager{}
+	svc := roleSyncFixture(t, manager)
+	uow := svc.UOW.(*svcTestUnitOfWork)
+	var sequence []string
+	uow.users.lockByIDFn = func(context.Context, string) error {
+		sequence = append(sequence, "lock")
+		return nil
+	}
+	uow.users.listRoleNamesFn = func(context.Context, string) ([]string, error) {
+		sequence = append(sequence, "roles")
+		return []string{"built-in-editor"}, nil
+	}
+	if err := svc.resyncUserRoles(context.Background(), "user-1"); err != nil {
+		t.Fatalf("resyncUserRoles() error = %v", err)
+	}
+	if len(sequence) != 2 || sequence[0] != "lock" || sequence[1] != "roles" {
+		t.Fatalf("operation order = %v, want [lock roles]", sequence)
+	}
+}
+
+func TestRoleProjectionOutboxHandler_ReconcilesLatestRoles(t *testing.T) {
+	manager := &recordingRolePolicyManager{}
+	svc := roleSyncFixture(t, manager)
+	handler := NewRoleProjectionOutboxHandler(svc.UOW.(appuow.UnitOfWork), manager)
+	orgID := "org-1"
+	item := &platformoutbox.OutboxItem{
+		OrganizationID: &orgID,
+		Payload:        []byte(`{"userId":"user-1"}`),
+	}
+
+	if err := handler.Handle(context.Background(), item); err != nil {
+		t.Fatalf("Handle() error = %v", err)
+	}
+	if len(manager.calls) != 1 || manager.calls[0].username != "approver" {
+		t.Fatalf("unexpected sync calls: %+v", manager.calls)
+	}
+}
+
+func TestRoleProjectionOutboxHandler_DeletedUsesCommittedSubject(t *testing.T) {
+	manager := &recordingRolePolicyManager{}
+	svc := roleSyncFixture(t, manager)
+	handler := NewRoleProjectionOutboxHandler(svc.UOW.(appuow.UnitOfWork), manager)
+	orgID := "org-1"
+	item := &platformoutbox.OutboxItem{
+		OrganizationID: &orgID,
+		Payload:        []byte(`{"userId":"user-1","deleted":true,"username":"approver","orgSlug":"built-in"}`),
+	}
+
+	if err := handler.Handle(context.Background(), item); err != nil {
+		t.Fatalf("Handle() error = %v", err)
+	}
+	if len(manager.calls) != 1 {
+		t.Fatalf("SyncUserRoles calls = %d, want 1", len(manager.calls))
+	}
+	call := manager.calls[0]
+	if call.orgID != orgID || call.orgSlug != "built-in" || call.username != "approver" || call.roles != nil {
+		t.Fatalf("unexpected deletion projection: %+v", call)
+	}
+}
+
+func TestRoleProjectionOutboxHandler_InvalidPayloadIsPermanent(t *testing.T) {
+	manager := &recordingRolePolicyManager{}
+	svc := roleSyncFixture(t, manager)
+	handler := NewRoleProjectionOutboxHandler(svc.UOW.(appuow.UnitOfWork), manager)
+
+	err := handler.Handle(context.Background(), &platformoutbox.OutboxItem{Payload: []byte(`{`)})
+	if !platformoutbox.IsPermanent(err) {
+		t.Fatalf("error = %v, want permanent", err)
+	}
+	if len(manager.calls) != 0 {
+		t.Fatalf("SyncUserRoles calls = %d, want 0", len(manager.calls))
+	}
+}
+
+func TestEnqueueRoleProjection_UUIDFailureRollsBackBinding(t *testing.T) {
+	manager := &recordingRolePolicyManager{}
+	svc := roleSyncFixture(t, manager)
+	svc.UUID = svcFakeUUIDErr{}
+
+	err := svc.ReplaceUserRoleBindings(context.Background(), "org-1", "user-1", []ReplaceUserRoleBindingCommand{{RoleID: "role-1"}})
+	if code := apperrors.FromError(err).Code; code != apperrors.CodeInternal {
+		t.Fatalf("error code = %s, want internal", code)
+	}
+}
+
+func TestDeleteUser_EnqueuesDeletedRoleProjection(t *testing.T) {
+	manager := &recordingRolePolicyManager{err: apperrors.NewInternal("policy store unavailable")}
+	svc := roleSyncFixture(t, manager)
+	uow := svc.UOW.(*svcTestUnitOfWork)
+	outbox := roleSyncOutbox(&svc)
+	uow.users.getByIDForOrganizationFn = func(context.Context, string, string) (*userdomain.User, error) {
+		return &userdomain.User{ID: "user-1", OrganizationID: "org-1", Username: "approver"}, nil
+	}
+
+	if err := svc.DeleteUser(context.Background(), DeleteUserCommand{OrganizationID: "org-1", ID: "user-1"}); err != nil {
+		t.Fatalf("DeleteUser() must succeed after commit despite projection failure: %v", err)
+	}
+	event := requireSingleRoleProjection(t, outbox, true)
+	var payload roleProjectionPayload
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		t.Fatalf("decode payload: %v", err)
+	}
+	if payload.Username != "approver" || payload.OrgSlug != "built-in" {
+		t.Fatalf("deletion subject = %+v", payload)
 	}
 }

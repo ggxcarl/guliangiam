@@ -723,8 +723,14 @@ func (s *Service) Signup(ctx context.Context, command SignupCommand) (*SignupRes
 				for _, roleID := range invitationRoleIDs {
 					roleBindings = append(roleBindings, userdomain.UserRoleBinding{UserID: id, RoleID: roleID})
 				}
+				// Invitation acceptance consumes a one-time code in this same
+				// transaction. Silently continuing after a binding failure
+				// would permanently drop the invited roles; roll back instead.
 				if err := tx.Users().ReplaceRoleBindings(ctx, id, roleBindings); err != nil {
-					slog.WarnContext(ctx, "failed to apply invitation role bindings", "error", err, "user_id", id)
+					return apperrors.WrapInternal(err, "apply invitation role bindings")
+				}
+				if err := enqueueSignupRoleProjection(ctx, tx, s, user.OrganizationID, id); err != nil {
+					return err
 				}
 			}
 			if len(invitationGroupIDs) > 0 {
