@@ -327,7 +327,7 @@ func registerProtocolRoutes(router chi.Router, handler Handler) {
 
 	router.Post("/device/authorize", func(w http.ResponseWriter, r *http.Request) {
 		var request DeviceAuthorizeRequest
-		if err := route.DecodeJSON(r, &request); err != nil {
+		if err := decodeDeviceOAuthRequest(r, &request); err != nil {
 			route.WriteError(w, r, err)
 			return
 		}
@@ -343,12 +343,12 @@ func registerProtocolRoutes(router chi.Router, handler Handler) {
 
 	router.Post("/device/token", func(w http.ResponseWriter, r *http.Request) {
 		var request DeviceTokenRequest
-		if err := route.DecodeJSON(r, &request); err != nil {
+		if err := decodeDeviceOAuthRequest(r, &request); err != nil {
 			route.WriteError(w, r, err)
 			return
 		}
 
-		response, err := handler.DeviceToken(r.Context(), request.toCommand())
+		response, err := handler.DeviceToken(r.Context(), request.toCommand(r))
 		if err != nil {
 			route.WriteError(w, r, err)
 			return
@@ -379,7 +379,7 @@ func registerProtocolRoutes(router chi.Router, handler Handler) {
 			return
 		}
 
-		if err := handler.CancelDeviceAuthorization(r.Context(), request.toCommand()); err != nil {
+		if err := handler.CancelDeviceAuthorization(r.Context(), request.toCommand(r)); err != nil {
 			route.WriteError(w, r, err)
 			return
 		}

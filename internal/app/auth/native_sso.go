@@ -68,9 +68,21 @@ func (s *Service) ExchangeNativeSsoToken(
 		return nil, apperrors.NewUnauthorized("invalid subject token")
 	}
 
-	// Verify both tokens belong to the same user.
+	// The Native SSO branch returns before the generic RFC 8693 subject checks,
+	// so it must enforce the same token terminal-state and expiry boundaries
+	// itself. A device secret alone cannot revive a revoked/expired subject token.
+	if subToken.RevokedAt != nil || !subToken.ExpiresAt.After(now) {
+		return nil, apperrors.NewUnauthorized("subject token is expired or revoked")
+	}
+
+	// Verify both tokens belong to the same user. The subject lookup below is
+	// scoped to the subject token's organization; the separate organization
+	// comparison gates the cross-organization path.
 	if subToken.UserID != dsToken.UserID {
 		return nil, apperrors.NewUnauthorized("subject token and device secret must belong to the same user")
+	}
+	if !s.introspectionUserActive(ctx, s.UOW, subToken.OrganizationID, subToken.UserID) {
+		return nil, apperrors.NewUnauthorized("subject token user is inactive")
 	}
 
 	// Cross-organization exchange requires a confidential caller. The shared
@@ -151,6 +163,12 @@ func (s *Service) CompleteNativeSso(ctx context.Context, accessToken, applicatio
 	// Verify the application matches.
 	if token.ApplicationID != applicationID {
 		return apperrors.NewUnauthorized("token application mismatch")
+	}
+	if token.RevokedAt != nil || !token.ExpiresAt.After(s.Clock.Now()) {
+		return apperrors.NewUnauthorized("access token is expired or revoked")
+	}
+	if !s.introspectionUserActive(ctx, s.UOW, token.OrganizationID, token.UserID) {
+		return apperrors.NewUnauthorized("token user is inactive")
 	}
 
 	return nil

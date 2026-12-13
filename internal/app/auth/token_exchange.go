@@ -140,7 +140,16 @@ func (s *Service) ExchangeAuthorizationCode(ctx context.Context, command Exchang
 		}
 		user, err := tx.Users().GetByID(ctx, authorizationCode.UserID)
 		if err != nil {
+			if apperrors.FromError(err).Code == apperrors.CodeNotFound {
+				return apperrors.NewInvalidArgument("authorization code is invalid or expired")
+			}
 			return err
+		}
+		// The code may have been issued before the account was disabled, locked
+		// or deleted. Recheck current admission at redemption; reading the user
+		// for claims alone does not close that gap.
+		if user.OrganizationID != authorizationCode.OrganizationID || !user.CanLogin() {
+			return apperrors.NewInvalidArgument("authorization code is invalid or expired")
 		}
 
 		// ADR-029 pre_token: fail-closed policy gate before issuance.

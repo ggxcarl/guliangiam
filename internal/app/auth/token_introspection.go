@@ -43,13 +43,21 @@ func (s *Service) IntrospectToken(ctx context.Context, command IntrospectTokenCo
 	tokenHash := platformcrypto.HashTokenValue(tokenValue)
 	token, err := s.UOW.Tokens().GetByTokenHash(ctx, tokenHash)
 	if err == nil {
-		return s.introspectAccessToken(token), nil
+		response := s.introspectAccessToken(token)
+		if response.Active && !s.introspectionUserActive(ctx, s.UOW, token.OrganizationID, token.UserID) {
+			return &TokenIntrospectionResponse{Active: false}, nil
+		}
+		return response, nil
 	}
 
 	// Try to introspect as refresh token.
 	refreshToken, err := s.UOW.Tokens().GetRefreshByTokenHash(ctx, tokenHash)
 	if err == nil {
-		return s.introspectRefreshToken(refreshToken), nil
+		response := s.introspectRefreshToken(refreshToken)
+		if response.Active && !s.introspectionUserActive(ctx, s.UOW, refreshToken.OrganizationID, refreshToken.UserID) {
+			return &TokenIntrospectionResponse{Active: false}, nil
+		}
+		return response, nil
 	}
 
 	// Token not found or invalid.

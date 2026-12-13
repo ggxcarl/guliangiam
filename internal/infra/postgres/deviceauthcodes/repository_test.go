@@ -1,6 +1,7 @@
 package deviceauthcodes
 
 import (
+	"database/sql"
 	"testing"
 	"time"
 
@@ -21,9 +22,9 @@ func TestToDomain(t *testing.T) {
 		PollIntervalSec: 5,
 		Verified:        true,
 		VerifiedAt:      &verifiedAt,
-		UserID:          "019user",
+		UserID:          sql.NullString{String: "019user", Valid: true},
 		Username:        "bob",
-		OrganizationID:  "019org",
+		OrganizationID:  sql.NullString{String: "019org", Valid: true},
 		CreatedAt:       now,
 		UpdatedAt:       now,
 		Revision:        1,
@@ -41,9 +42,9 @@ func TestToDomain(t *testing.T) {
 	assert.True(t, result.Verified)
 	assert.NotNil(t, result.VerifiedAt)
 	assert.Equal(t, verifiedAt, *result.VerifiedAt)
-	assert.Equal(t, row.UserID, result.UserID)
+	assert.Equal(t, nullStringValue(row.UserID), result.UserID)
 	assert.Equal(t, row.Username, result.Username)
-	assert.Equal(t, row.OrganizationID, result.OrganizationID)
+	assert.Equal(t, nullStringValue(row.OrganizationID), result.OrganizationID)
 	assert.Equal(t, row.CreatedAt, result.CreatedAt)
 	assert.Equal(t, row.UpdatedAt, result.UpdatedAt)
 	assert.Equal(t, row.Revision, result.Revision)
@@ -61,9 +62,9 @@ func TestToDomain_Unverified(t *testing.T) {
 		PollIntervalSec: 5,
 		Verified:        false,
 		VerifiedAt:      nil,
-		UserID:          "",
+		UserID:          sql.NullString{},
 		Username:        "",
-		OrganizationID:  "",
+		OrganizationID:  sql.NullString{},
 		CreatedAt:       now,
 		UpdatedAt:       now,
 		Revision:        1,

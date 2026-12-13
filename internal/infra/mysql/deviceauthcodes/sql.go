@@ -45,6 +45,13 @@ WHERE device_code = ? AND revision = ?`
 const queryDeleteByDeviceCode = `
 DELETE FROM ` + btDeviceAuthCodes + ` WHERE device_code = ?`
 
+// queryConsumeVerifiedByDeviceCode: device_code, client_id, now.
+// RowsAffected=0 means another poll consumed the code or its client/verified/
+// expiry state no longer permits token issuance.
+const queryConsumeVerifiedByDeviceCode = `
+DELETE FROM ` + btDeviceAuthCodes + `
+WHERE device_code = ? AND client_id = ? AND verified = 1 AND expires_at > ?`
+
 // queryDeleteByUserCode: user_code(1)
 const queryDeleteByUserCode = `
 DELETE FROM ` + btDeviceAuthCodes + ` WHERE user_code = ?`

@@ -179,16 +179,20 @@ func (s *Service) GetTokenExchangeToken(ctx context.Context, command GetTokenExc
 	if !subjectToken.ExpiresAt.After(s.Clock.Now().UTC()) {
 		return nil, apperrors.NewUnauthorized("subject token has expired")
 	}
-
 	// Ownership predicate (设计报告 14.24.2). Without this check any
 	// authenticated client could present another client's subject token and walk
 	// away with a token for that user — a horizontal privilege escalation that
 	// needed no exploit beyond knowing one token value.
 	// Federated subjects are exempt: a synthetic federation token is anchored by
 	// external JWT verification against an active FederationTrust, not by local
-	// application binding (it carries no local ApplicationID).
+	// application binding (it carries no local ApplicationID). Run this before
+	// the account lookup so cross-client presentation keeps its 403 contract and
+	// does not disclose whether the token's user is still active.
 	if !isFederatedSubject(subjectToken) && subjectToken.ApplicationID != caller.ApplicationID {
 		return nil, apperrors.NewForbidden("subject token does not belong to the requesting client")
+	}
+	if !isFederatedSubject(subjectToken) && !s.introspectionUserActive(ctx, s.UOW, subjectToken.OrganizationID, subjectToken.UserID) {
+		return nil, apperrors.NewUnauthorized("subject token user is inactive")
 	}
 
 	// The actor token, when supplied, is a credential too: validating it is the
@@ -532,9 +536,13 @@ func (s *Service) resolveTokenExchangeActor(ctx context.Context, command GetToke
 		return nil, apperrors.NewUnauthorized("actor token has expired")
 	}
 	// The actor must be the caller (or a client the caller's token was issued
-	// for, which for access tokens means the same application).
+	// for, which for access tokens means the same application). Check client
+	// ownership before account state, matching the subject-token path.
 	if actor.ApplicationID != caller.ApplicationID {
 		return nil, apperrors.NewForbidden("actor token does not belong to the requesting client")
+	}
+	if !s.introspectionUserActive(ctx, s.UOW, actor.OrganizationID, actor.UserID) {
+		return nil, apperrors.NewUnauthorized("actor token user is inactive")
 	}
 
 	result := &tokenExchangeActor{

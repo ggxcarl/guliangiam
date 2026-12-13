@@ -180,7 +180,12 @@ func (u loginTestUnitOfWork) Providers() providerdomain.Repository         { ret
 func (u loginTestUnitOfWork) Roles() roledomain.Repository                 { return nil }
 func (u loginTestUnitOfWork) Sessions() sessiondomain.Repository           { return u.sessRepo }
 func (u loginTestUnitOfWork) Tokens() tokendomain.Repository               { return u.tokenRepo }
-func (u loginTestUnitOfWork) Users() userdomain.Repository                 { return u.userRepo }
+func (u loginTestUnitOfWork) Users() userdomain.Repository {
+	if u.userRepo == nil {
+		return &loginTestUserRepository{users: map[string]*userdomain.User{}}
+	}
+	return u.userRepo
+}
 func (u *loginTestUnitOfWork) Records() recordsdomain.Repository {
 	return u.RecordsOrNoop(u.recordsRepo)
 }

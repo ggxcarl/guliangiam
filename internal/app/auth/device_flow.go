@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	deviceauthcodesdomain "github.com/guliangiam/guliangiam/internal/domain/deviceauthcodes"
 )
 
@@ -56,7 +57,7 @@ const maxDeviceSlowDownCount = 5
 // The counter lives in the database and is incremented by the repository in one
 // statement, so concurrent polls of the same device_code cannot each observe the
 // same value and slip past the cap.
-func (s *Service) enforceDevicePollInterval(ctx context.Context, entry *deviceauthcodesdomain.DeviceAuthCode, now time.Time) error {
+func (s *Service) enforceDevicePollInterval(ctx context.Context, tx appuow.UnitOfWork, entry *deviceauthcodesdomain.DeviceAuthCode, now time.Time) error {
 	interval := time.Duration(entry.PollIntervalSec) * time.Second
 	if interval <= 0 {
 		interval = defaultDevicePollInterval
@@ -67,13 +68,13 @@ func (s *Service) enforceDevicePollInterval(ctx context.Context, entry *deviceau
 	if !tooFast {
 		// A compliant poll clears the strike count: the cap is about consecutive
 		// violations, not lifetime ones.
-		if err := s.UOW.DeviceAuthCodes().ResetSlowDown(ctx, entry.DeviceCode, now); err != nil {
+		if err := tx.DeviceAuthCodes().ResetSlowDown(ctx, entry.DeviceCode, now); err != nil {
 			slog.WarnContext(ctx, "device flow: could not record compliant poll", "error", err)
 		}
 		return nil
 	}
 
-	count, err := s.UOW.DeviceAuthCodes().RecordPoll(ctx, entry.DeviceCode, now)
+	count, err := tx.DeviceAuthCodes().RecordPoll(ctx, entry.DeviceCode, now)
 	if err != nil {
 		// Failing open here would silently disable the throttle, so the poll is
 		// refused instead; the client simply retries.
@@ -81,7 +82,7 @@ func (s *Service) enforceDevicePollInterval(ctx context.Context, entry *deviceau
 	}
 
 	if count >= maxDeviceSlowDownCount {
-		_ = s.UOW.DeviceAuthCodes().DeleteByDeviceCode(ctx, entry.DeviceCode)
+		_ = tx.DeviceAuthCodes().DeleteByDeviceCode(ctx, entry.DeviceCode)
 		slog.WarnContext(ctx, "device flow: polling abuse, authorization terminated",
 			"client_id", entry.ClientID,
 			"slow_down_count", count,

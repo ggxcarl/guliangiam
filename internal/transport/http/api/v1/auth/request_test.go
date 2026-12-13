@@ -351,7 +351,7 @@ func TestDeviceTokenRequest_ToCommand(t *testing.T) {
 			ClientSecret: "secret-001",
 			DeviceCode:   "device-code-001",
 		}
-		cmd := r.toCommand()
+		cmd := r.toCommand(httptest.NewRequest(http.MethodPost, "/api/v1/auth/device/token", nil))
 		assert.Equal(t, "client-001", cmd.ClientID)
 		assert.Equal(t, "secret-001", cmd.ClientSecret)
 		assert.Equal(t, "device-code-001", cmd.DeviceCode)
@@ -364,7 +364,7 @@ func TestDeviceCancelRequest_ToCommand(t *testing.T) {
 			DeviceCode: "device-code-001",
 			ClientID:   "client-001",
 		}
-		cmd := r.toCommand()
+		cmd := r.toCommand(httptest.NewRequest(http.MethodPost, "/api/v1/auth/device/cancel", nil))
 		assert.Equal(t, "device-code-001", cmd.DeviceCode)
 		assert.Equal(t, "client-001", cmd.ClientID)
 	})

@@ -8,6 +8,7 @@ import (
 
 	applicationdomain "github.com/guliangiam/guliangiam/internal/domain/applications"
 	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	platformcrypto "github.com/guliangiam/guliangiam/internal/platform/crypto"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/stretchr/testify/require"
@@ -71,6 +72,9 @@ func exchangeTestService(t *testing.T) (Service, *testTokenRepository) {
 				apps:       map[string]*applicationdomain.Application{caller.ID: caller, other.ID: other},
 				byClientID: map[string]*applicationdomain.Application{caller.ClientID: caller, other.ClientID: other},
 			},
+			userRepo: &loginTestUserRepository{users: map[string]*userdomain.User{
+				"user-1": {ID: "user-1", OrganizationID: "org-1", Username: "jane", Status: "active"},
+			}},
 		},
 		tokenRepo: tokenRepo,
 	}

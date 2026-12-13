@@ -5,7 +5,10 @@ import (
 	"testing"
 	"time"
 
+	applicationdomain "github.com/guliangiam/guliangiam/internal/domain/applications"
 	deviceauthcodesdomain "github.com/guliangiam/guliangiam/internal/domain/deviceauthcodes"
+	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
@@ -18,8 +21,11 @@ import (
 // testDeviceAuthCodeRepository is an in-memory device-code store whose counters
 // behave like the SQL: the increment happens where the record is written.
 type testDeviceAuthCodeRepository struct {
-	entries map[string]*deviceauthcodesdomain.DeviceAuthCode
-	deleted []string
+	entries       map[string]*deviceauthcodesdomain.DeviceAuthCode
+	deleted       []string
+	consumeCalls  int
+	consumeResult *bool
+	consumeErr    error
 }
 
 func (r *testDeviceAuthCodeRepository) GetByDeviceCode(_ context.Context, deviceCode string) (*deviceauthcodesdomain.DeviceAuthCode, error) {
@@ -75,6 +81,23 @@ func (r *testDeviceAuthCodeRepository) DeleteByDeviceCode(_ context.Context, dev
 	return nil
 }
 
+func (r *testDeviceAuthCodeRepository) ConsumeVerifiedByDeviceCode(_ context.Context, deviceCode, clientID string, now time.Time) (bool, error) {
+	r.consumeCalls++
+	if r.consumeErr != nil {
+		return false, r.consumeErr
+	}
+	if r.consumeResult != nil {
+		return *r.consumeResult, nil
+	}
+	entry, ok := r.entries[deviceCode]
+	if !ok || entry.ClientID != clientID || !entry.Verified || !entry.ExpiresAt.After(now) {
+		return false, nil
+	}
+	delete(r.entries, deviceCode)
+	r.deleted = append(r.deleted, deviceCode)
+	return true, nil
+}
+
 func (r *testDeviceAuthCodeRepository) DeleteByUserCode(_ context.Context, userCode string) error {
 	for key, entry := range r.entries {
 		if entry.UserCode == userCode {
@@ -98,6 +121,7 @@ func deviceTestEntry(lastPolled *time.Time) *deviceauthcodesdomain.DeviceAuthCod
 		DeviceCode:      "device-code-1",
 		UserCode:        "ABCD-EFGH",
 		ClientID:        "device-client",
+		OrganizationID:  "org-1",
 		Scope:           "openid",
 		ExpiresAt:       deviceTestNow.Add(30 * time.Minute),
 		PollIntervalSec: 5,
@@ -113,12 +137,21 @@ func newDeviceTestService(t *testing.T, entry *deviceauthcodesdomain.DeviceAuthC
 	}
 	// fixedAuthClock is 2026-09-16 12:00:00 UTC, which is inside the 5s interval
 	// of a poll recorded at the same instant, and outside it for one an hour old.
+	app := &applicationdomain.Application{
+		ID: "app-device", OrganizationID: "org-1", Slug: "device", ClientID: "device-client",
+		TokenEndpointAuthMethod: applicationdomain.TokenEndpointAuthMethodNone,
+		GrantTypes:              []string{deviceCodeGrantType},
+	}
 	service := Service{
 		Clock:         fixedAuthClock{},
 		UUIDGenerator: fakeUUIDGenerator{fixedID: "generated"},
 		UOW: &serviceTestUnitOfWork{
-			loginTestUnitOfWork: &loginTestUnitOfWork{appRepo: &loginTestAppRepository{}},
-			deviceRepo:          repo,
+			loginTestUnitOfWork: &loginTestUnitOfWork{
+				appRepo:  &loginTestAppRepository{apps: map[string]*applicationdomain.Application{app.ID: app}, byClientID: map[string]*applicationdomain.Application{app.ClientID: app}},
+				orgRepo:  &loginTestOrgRepository{orgs: map[string]*orgdomain.Organization{"org-1": {ID: "org-1", Slug: "org-1"}}},
+				userRepo: &loginTestUserRepository{users: map[string]*userdomain.User{}},
+			},
+			deviceRepo: repo,
 		},
 	}
 	return service, repo

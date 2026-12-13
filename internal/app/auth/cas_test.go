@@ -75,6 +75,8 @@ import (
 	webhookdomain "github.com/guliangiam/guliangiam/internal/domain/webhooks"
 	workloaddomain "github.com/guliangiam/guliangiam/internal/domain/workload"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // ---------------------------------------------------------------------------
@@ -383,6 +385,93 @@ func TestCASLogin_Success(t *testing.T) {
 	if result.Message != "success" {
 		t.Errorf("expected success message, got %s", result.Message)
 	}
+}
+
+func newCASAdmissionService(t *testing.T, user *userdomain.User, tickets map[string]*castickets.Ticket) (Service, *casTestTicketRepository) {
+	t.Helper()
+	org := newTestOrg()
+	users := map[string]*userdomain.User{}
+	usersByOrg := map[string]map[string]*userdomain.User{org.ID: {}}
+	if user != nil {
+		users[user.ID] = user
+		usersByOrg[org.ID][user.Username] = user
+	}
+	uow := &casTestUnitOfWork{
+		orgRepo:        &loginTestOrgRepository{orgs: map[string]*orgdomain.Organization{org.Slug: org}},
+		userRepo:       &loginTestUserRepository{users: users, usersByOrg: usersByOrg},
+		appRepo:        &loginTestAppRepository{},
+		casTicketRepo:  &casTestTicketRepository{tickets: tickets},
+		sessRepo:       &loginTestSessionRepository{},
+		lockoutAttempt: &loginTestLockoutAttemptRepository{},
+	}
+	return Service{Clock: fakeClock{fixedTime: time.Date(2026, 5, 15, 10, 0, 0, 0, time.UTC)}, UUIDGenerator: fakeUUIDGenerator{fixedID: "test-id"}, UOW: uow}, uow.casTicketRepo
+}
+
+func TestCASLogin_RejectsInactiveUserBeforeTicketIssuance(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*userdomain.User)
+	}{
+		{name: "disabled", mutate: func(u *userdomain.User) { u.Status = "disabled" }},
+		{name: "forbidden", mutate: func(u *userdomain.User) { u.IsForbidden = true }},
+		{name: "deleted", mutate: func(u *userdomain.User) { u.IsDeleted = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user := newTestUser(tc.mutate)
+			svc, tickets := newCASAdmissionService(t, user, nil)
+			result, err := svc.CASLogin(context.Background(), CASLoginCommand{
+				OrganizationSlug: testOrgSlug, Username: testUsername, Password: testPassword,
+				Service: "https://app.example.com",
+			})
+			require.Error(t, err)
+			assert.Equal(t, apperrors.CodeUnauthorized, apperrors.FromError(err).Code)
+			assert.Nil(t, result)
+			assert.Empty(t, tickets.tickets)
+		})
+	}
+}
+
+func TestCASTicketValidationAndProxyRecheckUser(t *testing.T) {
+	now := time.Date(2026, 5, 15, 10, 0, 0, 0, time.UTC)
+	newTicket := func(id, kind string) *castickets.Ticket {
+		return &castickets.Ticket{ID: "row-" + id, TicketID: id, TicketType: kind, UserID: testUserID, Username: testUsername, Service: "https://app.example.com", ExpiresAt: now.Add(5 * time.Minute)}
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*userdomain.User)
+	}{
+		{name: "disabled", mutate: func(u *userdomain.User) { u.Status = "disabled" }},
+		{name: "deleted", mutate: func(u *userdomain.User) { u.IsDeleted = true }},
+	} {
+		t.Run("service validation/"+tc.name, func(t *testing.T) {
+			svc, tickets := newCASAdmissionService(t, newTestUser(tc.mutate), map[string]*castickets.Ticket{"ST-1": newTicket("ST-1", "service")})
+			result, err := svc.CASServiceValidate(context.Background(), CASServiceValidateCommand{Ticket: "ST-1", Service: "https://app.example.com"})
+			require.Error(t, err)
+			assert.Nil(t, result)
+			assert.Contains(t, err.Error(), "user is inactive")
+			assert.NotContains(t, tickets.tickets, "ST-1", "validation consumes the one-time ticket before user admission")
+		})
+		t.Run("proxy issuance/"+tc.name, func(t *testing.T) {
+			svc, tickets := newCASAdmissionService(t, newTestUser(tc.mutate), map[string]*castickets.Ticket{"PGT-1": newTicket("PGT-1", "proxy_granting")})
+			ticket, err := svc.CASGenerateProxyTicket(context.Background(), "PGT-1", "https://app.example.com")
+			require.Error(t, err)
+			assert.Empty(t, ticket)
+			assert.Len(t, tickets.tickets, 1, "rejected proxy issuance must not create a PT")
+		})
+	}
+
+	t.Run("active user still validates and gets proxy ticket", func(t *testing.T) {
+		svc, tickets := newCASAdmissionService(t, newTestUser(), map[string]*castickets.Ticket{
+			"ST-1": newTicket("ST-1", "service"), "PGT-1": newTicket("PGT-1", "proxy_granting"),
+		})
+		result, err := svc.CASServiceValidate(context.Background(), CASServiceValidateCommand{Ticket: "ST-1", Service: "https://app.example.com"})
+		require.NoError(t, err)
+		assert.True(t, result.Success)
+		proxy, err := svc.CASGenerateProxyTicket(context.Background(), "PGT-1", "https://app.example.com")
+		require.NoError(t, err)
+		assert.True(t, strings.HasPrefix(proxy, "PT-"), "proxy ticket = %q", proxy)
+		assert.Len(t, tickets.tickets, 2)
+	})
 }
 
 func TestCASServiceValidate_MissingTicket(t *testing.T) {

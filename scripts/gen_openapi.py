@@ -2122,6 +2122,12 @@ def generate_component_schemas():
       properties:
         client_id:
           type: string
+        client_secret:
+          type: string
+        client_assertion:
+          type: string
+        client_assertion_type:
+          type: string
         scope:
           type: string""",
         "DeviceAuthorizeResponse": """      type: object
@@ -2148,6 +2154,12 @@ def generate_component_schemas():
         device_code:
           type: string
         client_id:
+          type: string
+        client_secret:
+          type: string
+        client_assertion:
+          type: string
+        client_assertion_type:
           type: string""",
         "DeviceVerifyRequest": """      type: object
       required:

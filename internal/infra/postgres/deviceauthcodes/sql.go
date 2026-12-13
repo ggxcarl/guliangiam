@@ -32,6 +32,13 @@ WHERE device_code = $1 AND revision = $2`
 DELETE FROM "guliangiam".device_auth_codes
 WHERE device_code = $1`
 
+	queryConsumeVerifiedByDeviceCode = `
+DELETE FROM "guliangiam".device_auth_codes
+WHERE device_code = $1
+  AND client_id = $2
+  AND verified = TRUE
+  AND expires_at > $3`
+
 	queryDeleteByUserCode = `
 DELETE FROM "guliangiam".device_auth_codes
 WHERE user_code = $1`

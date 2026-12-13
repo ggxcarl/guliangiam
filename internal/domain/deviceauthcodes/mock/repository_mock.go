@@ -70,6 +70,21 @@ func (mr *MockRepositoryMockRecorder) DeleteByDeviceCode(ctx, deviceCode any) *g
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "DeleteByDeviceCode", reflect.TypeOf((*MockRepository)(nil).DeleteByDeviceCode), ctx, deviceCode)
 }
 
+// ConsumeVerifiedByDeviceCode mocks base method.
+func (m *MockRepository) ConsumeVerifiedByDeviceCode(ctx context.Context, deviceCode, clientID string, now time.Time) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "ConsumeVerifiedByDeviceCode", ctx, deviceCode, clientID, now)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// ConsumeVerifiedByDeviceCode indicates an expected call of ConsumeVerifiedByDeviceCode.
+func (mr *MockRepositoryMockRecorder) ConsumeVerifiedByDeviceCode(ctx, deviceCode, clientID, now any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "ConsumeVerifiedByDeviceCode", reflect.TypeOf((*MockRepository)(nil).ConsumeVerifiedByDeviceCode), ctx, deviceCode, clientID, now)
+}
+
 // DeleteByUserCode mocks base method.
 func (m *MockRepository) DeleteByUserCode(ctx context.Context, userCode string) error {
 	m.ctrl.T.Helper()

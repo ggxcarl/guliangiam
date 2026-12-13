@@ -10,6 +10,7 @@ import (
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	applicationdomain "github.com/guliangiam/guliangiam/internal/domain/applications"
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	platformmtls "github.com/guliangiam/guliangiam/internal/platform/mtls"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
@@ -127,6 +128,9 @@ func (s *Service) introspectTokenWithinApplication(ctx context.Context, tx appuo
 			if token.RevokedAt != nil || !token.ExpiresAt.After(now) {
 				return inactive
 			}
+			if !s.introspectionUserActive(ctx, tx, organizationID, token.UserID) {
+				return inactive
+			}
 
 			resp := &TokenIntrospectionRFCResponse{
 				Active:    true,
@@ -172,6 +176,9 @@ func (s *Service) introspectTokenWithinApplication(ctx context.Context, tx appuo
 			if refreshToken.RevokedAt != nil || !refreshToken.ExpiresAt.After(now) {
 				return inactive
 			}
+			if !s.introspectionUserActive(ctx, tx, organizationID, refreshToken.UserID) {
+				return inactive
+			}
 
 			return &TokenIntrospectionRFCResponse{
 				Active:    true,
@@ -190,6 +197,41 @@ func (s *Service) introspectTokenWithinApplication(ctx context.Context, tx appuo
 	}
 
 	return inactive
+}
+
+// introspectionUserActive applies current account state at introspection time.
+// Tokens without a user (client_credentials/workload) remain valid as client
+// grants. A missing, foreign, inactive or unreadable user fails closed: token
+// revocation must not depend on a best-effort worker having completed.
+type introspectionUserRepository interface {
+	Users() userdomain.Repository
+}
+
+func (s *Service) introspectionUserActive(ctx context.Context, users introspectionUserRepository, organizationID, userID string) bool {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return true
+	}
+	if users == nil || users.Users() == nil {
+		return false
+	}
+	userCtx := tenantctx.WithTenantScope(ctx, organizationID, "", tenantctx.TenantFilterStrict)
+	repo := users.Users()
+	var (
+		user *userdomain.User
+		err  error
+	)
+	// Prefer the narrow status/deleted projection so per-token admission checks
+	// do not load credentials, identities and MFA aggregates.
+	if liveness, ok := repo.(userdomain.LivenessRepository); ok {
+		user, err = liveness.GetLivenessByIDForOrganization(userCtx, userID, organizationID)
+	} else {
+		user, err = repo.GetByIDForOrganization(userCtx, userID, organizationID)
+	}
+	if err != nil {
+		return false
+	}
+	return user != nil && user.OrganizationID == organizationID && user.CanLogin()
 }
 
 func hashTokenForIntrospection(token string) string {

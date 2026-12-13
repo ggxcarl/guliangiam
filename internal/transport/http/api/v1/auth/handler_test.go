@@ -317,7 +317,7 @@ func TestHandler_DeviceAuthorizeRequest_ToCommand(t *testing.T) {
 
 func TestHandler_DeviceTokenRequest_ToCommand(t *testing.T) {
 	req := DeviceTokenRequest{ClientID: "app-1", ClientSecret: "secret", DeviceCode: "device-abc"}
-	cmd := req.toCommand()
+	cmd := req.toCommand(httptest.NewRequest(http.MethodPost, "/api/v1/auth/device/token", nil))
 	assert.Equal(t, "app-1", cmd.ClientID)
 	assert.Equal(t, "secret", cmd.ClientSecret)
 	assert.Equal(t, "device-abc", cmd.DeviceCode)

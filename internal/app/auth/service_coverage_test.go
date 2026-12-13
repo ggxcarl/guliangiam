@@ -104,11 +104,12 @@ func (r *testConsentRepository) Revoke(ctx context.Context, userID, applicationI
 
 // testTokenRepository is an in-memory token repository for tests.
 type testTokenRepository struct {
-	tokens         map[string]*tokendomain.Token        // keyed by id
-	tokensByHash   map[string]*tokendomain.Token        // keyed by tokenHash
-	refreshByHash  map[string]*tokendomain.RefreshToken // keyed by tokenHash
-	createdRefresh []*tokendomain.RefreshToken          // recorded CreateRefresh calls
-	revokeQueries  []tokendomain.RevokeQuery            // recorded RevokeByQuery criteria
+	tokens           map[string]*tokendomain.Token        // keyed by id
+	tokensByHash     map[string]*tokendomain.Token        // keyed by tokenHash
+	deviceSecretHash map[string]*tokendomain.Token        // keyed by device-secret hash
+	refreshByHash    map[string]*tokendomain.RefreshToken // keyed by tokenHash
+	createdRefresh   []*tokendomain.RefreshToken          // recorded CreateRefresh calls
+	revokeQueries    []tokendomain.RevokeQuery            // recorded RevokeByQuery criteria
 }
 
 func (r *testTokenRepository) GetByID(ctx context.Context, id string) (*tokendomain.Token, error) {
@@ -145,6 +146,9 @@ func (r *testTokenRepository) GetByTokenHash(ctx context.Context, tokenHash stri
 }
 
 func (r *testTokenRepository) GetByDeviceSecretHash(ctx context.Context, deviceSecretHash string) (*tokendomain.Token, error) {
+	if token, ok := r.deviceSecretHash[deviceSecretHash]; ok {
+		return token, nil
+	}
 	return nil, apperrors.NewNotFound("token not found")
 }
 
