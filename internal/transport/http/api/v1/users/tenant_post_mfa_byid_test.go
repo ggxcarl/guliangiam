@@ -129,6 +129,11 @@ func (r *mfaPostSessions) RevokeByUser(context.Context, string, time.Time) (int6
 	return 1, nil
 }
 
+func (r *mfaPostSessions) RevokeByUserExcept(context.Context, string, string, time.Time) (int64, error) {
+	r.revokeByUserCalls++
+	return 1, nil
+}
+
 func (r *mfaPostSessions) Create(context.Context, *sessiondomain.Session) error {
 	r.createCalls++
 	return nil
