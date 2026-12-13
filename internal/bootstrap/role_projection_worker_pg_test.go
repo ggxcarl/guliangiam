@@ -74,10 +74,11 @@ func TestRoleProjectionWorkerPGRetry(t *testing.T) {
 	}
 
 	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
-	orgID, enforcerID, roleID, userID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	orgID, enforcerID, roleID, jitRoleID, userID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	orgSlug := "projection-" + suffix
 	username := "projection-user-" + suffix
 	roleName := "projection-role-" + suffix
+	jitRoleName := "projection-jit-role-" + suffix
 	eventID := uuid.NewString()
 	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.organizations (id, slug, display_name) VALUES ($1,$2,$3)`, orgID, orgSlug, "Projection Verify")
 	require.NoError(t, err)
@@ -85,9 +86,12 @@ func TestRoleProjectionWorkerPGRetry(t *testing.T) {
 	require.NoError(t, err)
 	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.users (id, organization_id, username) VALUES ($1,$2,$3)`, userID, orgID, username)
 	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.roles (id, organization_id, name, display_name, is_enabled) VALUES ($1,$2,$3,$4,true)`, roleID, orgID, roleName, roleName)
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.roles (id, organization_id, name, display_name, is_enabled) VALUES ($1,$2,$3,$4,true), ($5,$2,$6,$6,true)`, roleID, orgID, roleName, roleName, jitRoleID, jitRoleName)
 	require.NoError(t, err)
-	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.user_role_bindings (user_id, role_id) VALUES ($1,$2)`, userID, roleID)
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.user_role_bindings (user_id, role_id, source) VALUES ($1,$2,'manual'),($1,$3,'iga_jit')`, userID, roleID, jitRoleID)
+	require.NoError(t, err)
+	// Simulate an inheritance edge written by the previous projection logic.
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.casbin_rules (id, enforcer_id, ptype, v0, v1, v2) VALUES ($1,$2,'g',$3,$4,$5)`, uuid.NewString(), enforcerID, username, jitRoleName, orgSlug)
 	require.NoError(t, err)
 	var worker *platformoutbox.Worker
 	t.Cleanup(func() {
@@ -104,6 +108,7 @@ func TestRoleProjectionWorkerPGRetry(t *testing.T) {
 			{`DELETE FROM guliangiam.casbin_rules WHERE enforcer_id=$1`, []any{enforcerID}},
 			{`DELETE FROM guliangiam.user_role_bindings WHERE user_id=$1`, []any{userID}},
 			{`DELETE FROM guliangiam.roles WHERE id=$1`, []any{roleID}},
+			{`DELETE FROM guliangiam.roles WHERE id=$1`, []any{jitRoleID}},
 			{`DELETE FROM guliangiam.users WHERE id=$1`, []any{userID}},
 			{`DELETE FROM guliangiam.enforcers WHERE id=$1`, []any{enforcerID}},
 			{`DELETE FROM guliangiam.organizations WHERE id=$1`, []any{orgID}},
@@ -163,7 +168,10 @@ VALUES ($1,$2,$3,$4,'user.role_bindings.projection_requested',1,$5,'{}','pending
 	roles := append([]string(nil), manager.roles...)
 	manager.mu.Unlock()
 	require.Equal(t, 2, calls)
-	require.Equal(t, []string{roleName}, roles)
+	require.Equal(t, []string{roleName}, roles, "JIT binding must not enter ordinary Casbin role names")
+	var staleJITEdges int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.casbin_rules WHERE enforcer_id=$1 AND ptype='g' AND v0=$2 AND v1=$3`, enforcerID, username, jitRoleName).Scan(&staleJITEdges))
+	require.Zero(t, staleJITEdges, "worker must remove legacy JIT inheritance edges")
 
 	// Replay the same committed event through the real handler: replacement is
 	// idempotent and must not duplicate grouping rows.

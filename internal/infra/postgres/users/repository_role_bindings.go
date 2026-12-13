@@ -64,6 +64,25 @@ func (r Repository) ListActiveUserIDsByRole(ctx context.Context, roleID string) 
 	return ids, rows.Err()
 }
 
+// ListJITRoleBindingIDs returns role grants owned by IGA lifecycles. Ordinary
+// role replacement must preserve them and must not report them as removed.
+func (r Repository) ListJITRoleBindingIDs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := r.db.Query(ctx, queryListJITRoleBindingIDs, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (r Repository) ListRoleBindingsByUser(ctx context.Context, userID string) ([]domain.UserRoleBinding, error) {
 	rows, err := r.db.Query(ctx, queryListRoleBindingsByUser, userID)
 	if err != nil {

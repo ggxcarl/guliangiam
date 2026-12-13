@@ -493,6 +493,8 @@
 
 - 2026-12-13 **fix(roles/security)：角色启停触发用户权限重投影**：`PATCH role` 在 `isEnabled` 真实变化时锁定角色、列出直接有效绑定用户，并在同一事务逐用户写入 `user_role_projection`；worker 按 `is_enabled` 重新读取角色名并替换该用户 grouping，重复同值 PATCH 不产生事件。同次修改 Users/Groups/RoleIDs/Domains 时保留原角色策略同步路径，避免把继承树变更误纳入仅启停逻辑。新增应用事件/重算回归；真实 PostgreSQL 隔离库验证启用允许、禁用拒绝、重新启用恢复，MySQL 新增绑定用户查询通过仓储测试与只读真实库语法检查。`OPEN-API-111` 继续跟踪改名/继承、p 策略归属、MySQL 启停鉴权、真实 HTTP/worker 时限、并发与周期对账缺口。
 
+- 2026-12-13 **fix(iga/users/security)：JIT 角色不再经普通 Casbin 继承扩权**：`iga_jit` 绑定不再进入普通角色名与权限投影，临时授权只由生命周期窗口内的 JIT 策略和特权会话执行；普通角色整组替换只处理非 JIT 行，保留 `source/expires_at/lifecycle_id`，显式删除 JIT 角色返回 409 并提示走访问生命周期撤销。JIT 授予和实际回收在同一事务写入用户重投影 outbox，与普通绑定替换/删除通过用户行锁串行化，worker 重算后清除历史遗留的普通 `g` 边；实时投影或 worker 成功后清空 auth 权限集进程缓存，失败不清；事件契约抽到无应用包循环的 `users/roleprojection`。真实 PostgreSQL 非超级 RLS、MySQL 隔离库及双方言 outbox worker 验证角色名排除、JIT 行保留、遗留边清理和重试幂等；应用回归覆盖授予/回收事件、重复扫描不重复入队与 Mover 差异。真实审批/HTTP 对照、撤销时限、并发锁等待与历史全量对账仍记入 `OPEN-API-110`，不得宣称 JIT 全链路验收完成。
+
 - 2026-12-13 **test(roles/outbox)：真实双方言角色投影重试与幂等证据**：新增 PG/MySQL bootstrap 真实 worker 用例，使用隔离库自有组织、用户、角色、绑定与 outbox 事件，首次注入 Casbin unavailable 验证 pending/attempts/last_error，到期重投后 succeeded 且不重复增加 attempts，最终 grouping 与当前角色一致，重复处理同一事件仍只有一条 g 行；fixture 在连接关闭前按依赖顺序清理。`OPEN-API-110` 保持 open：单 worker 故障重试已证实，但崩溃/租约接管、乱序并发、真实 HTTP 生效时限与周期对账仍未验证。
 
 - 2026-12-12 **fix(organizations)：父级变更树锁与平台专属创建口径**：实际 parentId 变化及平台创建子组织时，PG 使用事务级 advisory xact lock、MySQL 使用事务内组织行 `FOR UPDATE`，锁后重读父链，并发 A→B/B→A 不再同时通过校验；真实 PostgreSQL 19 与 MySQL 8.4 隔离库均验证恰好一个互换成功、另一个 422 且无环，PG 普通成员同根/跨根/constraints 与 targeted 脱敏矩阵通过。经确认 CreateOrganization 统一为仅平台开通：普通租户及 targeted/none/unknown 管理员在写入前 403，all/system 与无上下文内部开通保持原行为；该决策与 PG RLS 的插入边界一致，MySQL 显式补齐同等约束。`OPEN-API-107` 因真实 MySQL 全矩阵、HTTP/E2E、锁等待与新根并发创建证据未完成继续保持 open。

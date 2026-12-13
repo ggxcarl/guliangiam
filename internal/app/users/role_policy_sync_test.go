@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
@@ -33,6 +35,10 @@ type recordingRolePolicyManager struct {
 	err          error
 }
 
+type countingPermissionCacheInvalidator struct{ calls int }
+
+func (c *countingPermissionCacheInvalidator) InvalidateAllPermissionCaches() { c.calls++ }
+
 func (m *recordingRolePolicyManager) SyncUserRoles(_ context.Context, orgID, orgSlug, username string, roleNames []string) error {
 	m.calls = append(m.calls, recordedRoleSync{orgID: orgID, orgSlug: orgSlug, username: username, roles: append([]string(nil), roleNames...)})
 	return m.err
@@ -52,12 +58,13 @@ func roleSyncFixture(t *testing.T, manager RolePolicyManager) Service {
 		getByIDFn: func(context.Context, string) (*userdomain.User, error) {
 			return &userdomain.User{
 				ID: "user-1", OrganizationID: "org-1", Username: "approver",
-				RoleBindings: []userdomain.UserRoleBinding{{UserID: "user-1", RoleID: "role-1"}},
+				RoleBindings: []userdomain.UserRoleBinding{{UserID: "user-1", RoleID: "role-1"}, {UserID: "user-1", RoleID: "role-jit"}},
 			}, nil
 		},
 		listRoleNamesFn: func(context.Context, string) ([]string, error) {
 			return []string{"built-in-editor"}, nil
 		},
+		jitRoleIDs: []string{"role-jit"},
 	}
 	orgRepo := &svcMockOrgRepo{
 		getByIDFn: func(context.Context, string) (*orgdomain.Organization, error) {
@@ -138,6 +145,40 @@ func TestDeleteUserRoleBinding_ProjectsRolesIntoCasbin(t *testing.T) {
 	}
 }
 
+func TestReplaceUserRoleBindings_PreservesJITRoleInMoverDiff(t *testing.T) {
+	manager := &recordingRolePolicyManager{}
+	svc := roleSyncFixture(t, manager)
+	uow := svc.UOW.(*svcTestUnitOfWork)
+	var persisted []userdomain.UserRoleBinding
+	uow.users.replaceRoleBindingsFn = func(_ context.Context, _ string, bindings []userdomain.UserRoleBinding) error {
+		persisted = append([]userdomain.UserRoleBinding(nil), bindings...)
+		return nil
+	}
+	if err := svc.ReplaceUserRoleBindings(context.Background(), "org-1", "user-1", []ReplaceUserRoleBindingCommand{{RoleID: "role-1"}}); err != nil {
+		t.Fatalf("ReplaceUserRoleBindings() error = %v", err)
+	}
+	require.Len(t, persisted, 2)
+	require.ElementsMatch(t, []string{"role-1", "role-jit"}, []string{persisted[0].RoleID, persisted[1].RoleID})
+}
+
+func TestDeleteUserRoleBinding_JITGrantRequiresLifecycleRevocation(t *testing.T) {
+	manager := &recordingRolePolicyManager{}
+	svc := roleSyncFixture(t, manager)
+	uow := svc.UOW.(*svcTestUnitOfWork)
+	replaceCalls := 0
+	uow.users.replaceRoleBindingsFn = func(context.Context, string, []userdomain.UserRoleBinding) error {
+		replaceCalls++
+		return nil
+	}
+
+	err := svc.DeleteUserRoleBinding(context.Background(), "org-1", "user-1", "role-jit")
+	require.Error(t, err)
+	require.Equal(t, apperrors.CodeConflict, apperrors.FromError(err).Code)
+	require.Zero(t, replaceCalls)
+	require.Empty(t, roleSyncOutbox(&svc).events)
+	require.Zero(t, len(manager.calls))
+}
+
 func TestDeleteUserRoleBinding_MissingLinkRetryRepairsPolicy(t *testing.T) {
 	manager := &recordingRolePolicyManager{}
 	svc := roleSyncFixture(t, manager)
@@ -190,6 +231,8 @@ func TestDeleteUserRoleBinding_MissingUserDoesNotResyncAsSuccess(t *testing.T) {
 func TestReplaceUserRoleBindings_CommitsWhenPolicyProjectionFails(t *testing.T) {
 	manager := &recordingRolePolicyManager{err: apperrors.NewInternal("policy store unavailable")}
 	svc := roleSyncFixture(t, manager)
+	cache := &countingPermissionCacheInvalidator{}
+	svc.PermissionCacheInvalidator = cache
 	outbox := roleSyncOutbox(&svc)
 
 	err := svc.ReplaceUserRoleBindings(context.Background(), "org-1", "user-1", []ReplaceUserRoleBindingCommand{{RoleID: "role-1"}})
@@ -197,6 +240,11 @@ func TestReplaceUserRoleBindings_CommitsWhenPolicyProjectionFails(t *testing.T) 
 		t.Fatalf("committed binding must not report a post-commit projection failure: %v", err)
 	}
 	requireSingleRoleProjection(t, outbox, false)
+	require.Zero(t, cache.calls, "failed projection must not clear cache as if authorization converged")
+
+	manager.err = nil
+	svc.projectUserRolesAfterCommit(context.Background(), "user-1")
+	require.Equal(t, 1, cache.calls)
 }
 
 func TestResyncUserRoles_LocksUserBeforeReadingBindings(t *testing.T) {

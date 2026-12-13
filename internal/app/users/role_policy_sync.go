@@ -6,7 +6,7 @@ import (
 	"log/slog"
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
-	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
+	roleprojection "github.com/guliangiam/guliangiam/internal/app/users/roleprojection"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	platformoutbox "github.com/guliangiam/guliangiam/internal/platform/outbox"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
@@ -24,20 +24,22 @@ type RolePolicyManager interface {
 	CleanupDeletedRole(ctx context.Context, orgID, roleID, roleName string, includeRoleName bool) error
 }
 
+// PermissionCacheInvalidator is satisfied by app/auth.Service without making
+// users depend on auth. Implementations should clear derived menu/action
+// permission sets after the policy projection succeeds.
+type PermissionCacheInvalidator interface {
+	InvalidateAllPermissionCaches()
+}
+
 const (
 	// RoleProjectionAggregateType routes persistent reconciliation events to
 	// RoleProjectionOutboxHandler. It is internal infrastructure, not a public
 	// webhook event name.
-	RoleProjectionAggregateType = "user_role_projection"
-	roleProjectionEventType     = "user.role_bindings.projection_requested"
+	RoleProjectionAggregateType = roleprojection.AggregateType
+	roleProjectionEventType     = roleprojection.EventType
 )
 
-type roleProjectionPayload struct {
-	UserID   string `json:"userId"`
-	Deleted  bool   `json:"deleted,omitempty"`
-	Username string `json:"username,omitempty"`
-	OrgSlug  string `json:"orgSlug,omitempty"`
-}
+type roleProjectionPayload = roleprojection.Payload
 
 // enqueueRoleProjection must run in the same transaction as the binding fact.
 // The worker reloads the latest bindings, so repeated/out-of-order events are
@@ -58,27 +60,7 @@ func EnqueueUserRoleProjection(
 	uuidGenerator platformuuid.Generator,
 	organizationID, userID string,
 ) error {
-	if uuidGenerator == nil {
-		return apperrors.NewInternal("uuid generator unavailable for role projection")
-	}
-	eventID, err := uuidGenerator.NewString()
-	if err != nil {
-		return apperrors.WrapInternal(err, "generate role projection event id")
-	}
-	payload, err := json.Marshal(roleProjectionPayload{UserID: userID})
-	if err != nil {
-		return apperrors.WrapInternal(err, "encode role projection event")
-	}
-	var orgPtr *string
-	if organizationID != "" {
-		orgPtr = &organizationID
-	}
-	return tx.Outbox().Enqueue(ctx, &domainoutbox.OutboxEvent{
-		ID: eventID, OrganizationID: orgPtr,
-		AggregateType: RoleProjectionAggregateType, AggregateID: userID,
-		EventType: roleProjectionEventType, EventVersion: 1,
-		Payload: payload, Headers: []byte(`{}`), MaxAttempts: 12,
-	})
+	return roleprojection.Enqueue(ctx, tx, uuidGenerator, organizationID, userID)
 }
 
 func (s *Service) enqueueDeletedRoleProjection(ctx context.Context, tx appuow.UnitOfWork, organizationID, orgSlug, username, userID string) error {
@@ -91,27 +73,7 @@ func (s *Service) enqueueRoleProjectionPayload(ctx context.Context, tx appuow.Un
 	if s.RolePolicies == nil {
 		return nil
 	}
-	if s.UUID == nil {
-		return apperrors.NewInternal("uuid generator unavailable for role projection")
-	}
-	eventID, err := s.UUID.NewString()
-	if err != nil {
-		return apperrors.WrapInternal(err, "generate role projection event id")
-	}
-	payload, err := json.Marshal(projection)
-	if err != nil {
-		return apperrors.WrapInternal(err, "encode role projection event")
-	}
-	var orgPtr *string
-	if organizationID != "" {
-		orgPtr = &organizationID
-	}
-	return tx.Outbox().Enqueue(ctx, &domainoutbox.OutboxEvent{
-		ID: eventID, OrganizationID: orgPtr,
-		AggregateType: RoleProjectionAggregateType, AggregateID: projection.UserID,
-		EventType: roleProjectionEventType, EventVersion: 1,
-		Payload: payload, Headers: []byte(`{}`), MaxAttempts: 12,
-	})
+	return roleprojection.EnqueuePayload(ctx, tx, s.UUID, organizationID, projection)
 }
 
 // projectUserRolesAfterCommit is the fast path. The transactional event is the
@@ -142,8 +104,9 @@ func (s *Service) projectDeletedUserRolesAfterCommit(ctx context.Context, orgID,
 // has no request tenant context and must read the target organization by the
 // user's own ownership row.
 type RoleProjectionOutboxHandler struct {
-	uow          appuow.UnitOfWork
-	rolePolicies RolePolicyManager
+	uow                        appuow.UnitOfWork
+	rolePolicies               RolePolicyManager
+	PermissionCacheInvalidator PermissionCacheInvalidator
 }
 
 func NewRoleProjectionOutboxHandler(uow appuow.UnitOfWork, rolePolicies RolePolicyManager) *RoleProjectionOutboxHandler {
@@ -178,9 +141,15 @@ func (h *RoleProjectionOutboxHandler) Handle(ctx context.Context, item *platform
 		if orgID == "" || payload.Username == "" || payload.OrgSlug == "" {
 			return platformoutbox.Permanent(apperrors.NewInvalidArgument("deleted role projection is missing organization subject"))
 		}
-		return h.rolePolicies.SyncUserRoles(ctx, orgID, payload.OrgSlug, payload.Username, nil)
+		if err := h.rolePolicies.SyncUserRoles(ctx, orgID, payload.OrgSlug, payload.Username, nil); err != nil {
+			return err
+		}
+		if h.PermissionCacheInvalidator != nil {
+			h.PermissionCacheInvalidator.InvalidateAllPermissionCaches()
+		}
+		return nil
 	}
-	svc := Service{UOW: h.uow, RolePolicies: h.rolePolicies}
+	svc := Service{UOW: h.uow, RolePolicies: h.rolePolicies, PermissionCacheInvalidator: h.PermissionCacheInvalidator}
 	return svc.resyncUserRoles(ctx, payload.UserID)
 }
 
@@ -232,5 +201,8 @@ func (s *Service) resyncUserRoles(ctx context.Context, userID string) error {
 		}
 		return nil
 	})
+	if err == nil && s.PermissionCacheInvalidator != nil {
+		s.PermissionCacheInvalidator.InvalidateAllPermissionCaches()
+	}
 	return err
 }

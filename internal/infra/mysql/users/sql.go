@@ -272,8 +272,10 @@ ON DUPLICATE KEY UPDATE
 	queryDeleteUserMfaMethods = `DELETE FROM ` + "`user_mfa_methods`" + ` WHERE user_id = ?`
 	queryInsertUserMfaMethod  = `INSERT INTO ` + "`user_mfa_methods`" + ` (id, user_id, method_type, enabled, verified, display_name, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
 
-	queryDeleteUserRoleBindings = `DELETE FROM ` + "`user_role_bindings`" + ` WHERE user_id = ?`
-	queryInsertUserRoleBinding  = `INSERT INTO ` + "`user_role_bindings`" + ` (user_id, role_id) VALUES (?, ?)`
+	queryDeleteUserRoleBindings         = `DELETE FROM ` + "`user_role_bindings`" + ` WHERE user_id = ?`
+	queryDeleteOrdinaryUserRoleBindings = `DELETE FROM ` + "`user_role_bindings`" + ` WHERE user_id = ? AND COALESCE(source, 'manual') <> 'iga_jit'`
+	queryInsertUserRoleBinding          = `INSERT INTO ` + "`user_role_bindings`" + ` (user_id, role_id) VALUES (?, ?)`
+	queryInsertOrdinaryUserRoleBinding  = `INSERT INTO ` + "`user_role_bindings`" + ` (user_id, role_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE user_id = VALUES(user_id)`
 
 	queryDeleteUserGroupMemberships = `DELETE FROM ` + "`user_group_memberships`" + ` WHERE user_id = ?`
 	queryInsertUserGroupMembership  = `INSERT INTO ` + "`user_group_memberships`" + ` (user_id, group_id) VALUES (?, ?)`
@@ -283,6 +285,7 @@ ON DUPLICATE KEY UPDATE
 	queryDeleteUser = `UPDATE ` + "`users`" + ` SET deleted_at = NOW(), is_deleted = true, updated_at = NOW() WHERE id = ? AND organization_id = ? AND deleted_at IS NULL`
 
 	queryListRoleBindingsByUserIDs = `SELECT user_id, role_id FROM ` + "`user_role_bindings`" + ` WHERE user_id IN (PLACEHOLDER_IDS)`
+	queryListJITRoleBindingIDs     = `SELECT role_id FROM ` + "`user_role_bindings`" + ` WHERE user_id = ? AND source = 'iga_jit' ORDER BY role_id`
 	queryListActiveUserIDsByRole   = `
 SELECT ur.user_id
 FROM ` + "`user_role_bindings`" + ` ur
@@ -294,6 +297,7 @@ SELECT r.name
 FROM ` + "`user_role_bindings`" + ` ur
 JOIN ` + "`roles`" + ` r ON ur.role_id = r.id
 WHERE ur.user_id = ? AND r.is_enabled = 1
+  AND COALESCE(ur.source, 'manual') <> 'iga_jit'
 ORDER BY r.name`
 	queryLockRoleBindingsForUser = `
 SELECT r.id

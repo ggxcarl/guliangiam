@@ -436,11 +436,12 @@ func (r Repository) ReplaceMfaMethods(ctx context.Context, userID string, method
 
 func (r Repository) ReplaceRoleBindings(ctx context.Context, userID string, bindings []domain.UserRoleBinding) error {
 	return r.withinTransaction(ctx, func(ctx context.Context, tx mysqlshared.DBTX) error {
-		if _, err := tx.ExecContext(ctx, queryDeleteUserRoleBindings, userID); err != nil {
+		// Preserve IGA JIT provenance and expiry during ordinary role edits.
+		if _, err := tx.ExecContext(ctx, queryDeleteOrdinaryUserRoleBindings, userID); err != nil {
 			return err
 		}
 		for _, binding := range bindings {
-			if _, err := tx.ExecContext(ctx, queryInsertUserRoleBinding, userID, binding.RoleID); err != nil {
+			if _, err := tx.ExecContext(ctx, queryInsertOrdinaryUserRoleBinding, userID, binding.RoleID); err != nil {
 				return err
 			}
 		}

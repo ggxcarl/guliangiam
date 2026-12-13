@@ -105,12 +105,25 @@ func (m *mockIGARepo) RecordLifecycleFailure(ctx context.Context, _, _, _ string
 type stubUOW struct {
 	audituow.AuditUOW
 	repo              *mockIGARepo
+	outbox            *workerOutbox
 	transactionScopes []tenantctx.TenantScope
+}
+
+type workerOutbox struct {
+	domainoutbox.Repository
+	events []*domainoutbox.OutboxEvent
+}
+
+func (o *workerOutbox) Enqueue(_ context.Context, event *domainoutbox.OutboxEvent) error {
+	o.events = append(o.events, event)
+	return nil
 }
 
 func (s *stubUOW) IGA() domainiga.Repository         { return s.repo }
 func (s *stubUOW) Records() domainrecords.Repository { return s.RecordsOrNoop(nil) }
-func (s *stubUOW) Outbox() domainoutbox.Repository   { return s.OutboxOrNoop(nil) }
+func (s *stubUOW) Outbox() domainoutbox.Repository {
+	return s.OutboxOrNoop(s.outbox)
+}
 func (s *stubUOW) WithinTransaction(ctx context.Context, fn func(context.Context, appuow.UnitOfWork) error) error {
 	s.transactionScopes = append(s.transactionScopes, tenantctx.TenantScopeFromContext(ctx))
 	return fn(context.WithValue(ctx, workerTransactionContextKey{}, true), s)
@@ -153,7 +166,7 @@ func runUntilCompleted(t *testing.T, worker iga.ExpireWorker, repo *mockIGARepo,
 func TestExpireWorker_ReclaimsResidualWithoutBinding(t *testing.T) {
 	item := expiredLifecycle("lc-residual", "org-a")
 	repo := &mockIGARepo{lifetimes: map[string]*domainiga.AccessLifecycle{item.ID: item}, completedSignal: make(chan struct{}, 2)}
-	uow := &stubUOW{repo: repo}
+	uow := &stubUOW{repo: repo, outbox: &workerOutbox{}}
 	worker := iga.NewExpireWorker(uow, time.Hour, 100, func() time.Time {
 		return time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC)
 	}, []string{"org-a"})
@@ -170,12 +183,23 @@ func TestExpireWorker_ReclaimsResidualWithoutBinding(t *testing.T) {
 	for _, scope := range uow.transactionScopes {
 		assert.Equal(t, tenantctx.TenantFilterSystem, scope.Mode)
 	}
+	require.Len(t, uow.outbox.events, 2)
+	var projections int
+	for _, event := range uow.outbox.events {
+		if event.AggregateType != "user_role_projection" {
+			continue
+		}
+		projections++
+		assert.Equal(t, "user.role_bindings.projection_requested", event.EventType)
+		assert.Equal(t, "user-1", event.AggregateID)
+	}
+	assert.Equal(t, 1, projections)
 }
 
 func TestExpireWorker_RepeatedScanHasNoDuplicateSideEffects(t *testing.T) {
 	item := expiredLifecycle("lc-idempotent", "org-a")
 	repo := &mockIGARepo{lifetimes: map[string]*domainiga.AccessLifecycle{item.ID: item}, completedSignal: make(chan struct{}, 2)}
-	uow := &stubUOW{repo: repo}
+	uow := &stubUOW{repo: repo, outbox: &workerOutbox{}}
 	now := func() time.Time { return time.Date(2026, 1, 3, 0, 0, 0, 0, time.UTC) }
 	runUntilCompleted(t, iga.NewExpireWorker(uow, time.Hour, 100, now, []string{"org-a"}), repo, 1)
 
@@ -189,6 +213,13 @@ func TestExpireWorker_RepeatedScanHasNoDuplicateSideEffects(t *testing.T) {
 	assert.Equal(t, 1, repo.revokeCalls)
 	assert.Equal(t, 1, repo.sessionRevokes)
 	assert.Equal(t, 1, repo.completeCalls)
+	var projections int
+	for _, event := range uow.outbox.events {
+		if event.AggregateType == "user_role_projection" {
+			projections++
+		}
+	}
+	assert.Equal(t, 1, projections, "terminal lifecycle must enqueue exactly one reconciliation")
 }
 
 func TestExpireWorker_FailureIsRecordedAndRetried(t *testing.T) {

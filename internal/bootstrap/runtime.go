@@ -494,6 +494,10 @@ func NewRuntime(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, driver
 	// ── 领域 service 装配（wire_domains.go）──
 	// 返回完整 AppServices；clock/uuid 在本函数构造并供后续 wire_*.go 复用
 	services, infraDeps = wireDomains(mysqlDB, driver, pool, unitOfWork, outboxRepo, workersCtx, sessionCache, casbinManager)
+	// Outbox was wired before domain services; connect the worker's derived
+	// permission-cache invalidation to the same auth service used by HTTP.
+	outbox.RoleProjectionHandler.PermissionCacheInvalidator = &services.AuthService
+	services.UserService.PermissionCacheInvalidator = &services.AuthService
 	storageProvider := infraDeps.Storage
 	principalResolver := infraDeps.PrincipalResolver
 	scopeAuthorizer := infraDeps.ScopeAuthorizer

@@ -41,6 +41,7 @@ func (s *Service) mutateUserLinksWithUser(
 	auditAction string,
 	mutate func(*userdomain.User) bool,
 	replace func(context.Context, appuow.UnitOfWork, *userdomain.User) error,
+	beforeMutate ...func(context.Context, appuow.UnitOfWork, *userdomain.User) error,
 ) (*userdomain.User, error) {
 	if err := requireOrganizationID(organizationID); err != nil {
 		return nil, err
@@ -58,6 +59,14 @@ func (s *Service) mutateUserLinksWithUser(
 			return err
 		}
 		authorizedUser = user
+		for _, guard := range beforeMutate {
+			if guard == nil {
+				continue
+			}
+			if err := guard(ctx, tx, user); err != nil {
+				return err
+			}
+		}
 
 		if !mutate(user) {
 			return errUserLinkNotFound

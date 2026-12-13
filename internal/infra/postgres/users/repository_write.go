@@ -396,12 +396,15 @@ func (r Repository) ReplaceMfaMethods(ctx context.Context, userID string, method
 func (r Repository) ReplaceRoleBindings(ctx context.Context, userID string, bindings []domain.UserRoleBinding) error {
 	// DELETE + INSERT must be atomic to prevent data loss under concurrent access.
 	return r.withinTransaction(ctx, func(ctx context.Context, tx shared.DBTX) error {
-		if _, err := tx.Exec(ctx, queryDeleteUserRoleBindings, userID); err != nil {
+		// Ordinary role replacement owns administrator/provisioning rows only.
+		// IGA JIT rows carry source/lifecycle expiry and must survive a role
+		// editor save until their access lifecycle reclaims them.
+		if _, err := tx.Exec(ctx, queryDeleteOrdinaryUserRoleBindings, userID); err != nil {
 			return err
 		}
 
 		for _, binding := range bindings {
-			if _, err := tx.Exec(ctx, queryInsertUserRoleBinding, userID, binding.RoleID); err != nil {
+			if _, err := tx.Exec(ctx, queryInsertOrdinaryUserRoleBinding, userID, binding.RoleID); err != nil {
 				return err
 			}
 		}

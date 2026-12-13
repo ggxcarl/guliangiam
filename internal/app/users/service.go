@@ -26,6 +26,9 @@ type Service struct {
 	// RolePolicies projects user_role_bindings into Casbin `g` rows. Nil keeps
 	// legacy behaviour for callers that do not wire a policy store (tests).
 	RolePolicies RolePolicyManager
+	// PermissionCacheInvalidator clears the auth permission-set cache after
+	// Casbin grouping changes. Nil keeps standalone tests/legacy wiring valid.
+	PermissionCacheInvalidator PermissionCacheInvalidator
 	// IdentityVerification initiates a real third-party identity check. Nil
 	// means no provider is wired and verification is refused rather than
 	// self-attested.

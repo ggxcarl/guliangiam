@@ -390,6 +390,12 @@ func (u UnitOfWork) Users() users.Repository {
 	return userrepo.NewRepository(u.db)
 }
 
+// LockUserRoleBindings serializes ordinary role replacement and IGA JIT
+// grant/reclaim on the same user aggregate row inside the active transaction.
+func (u UnitOfWork) LockUserRoleBindings(ctx context.Context, userID string) error {
+	return userrepo.NewRepository(u.db).LockByID(ctx, userID)
+}
+
 func (u UnitOfWork) Records() records.Repository {
 	return recordsrepo.NewRepository(u.db)
 }

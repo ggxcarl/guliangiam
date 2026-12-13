@@ -325,12 +325,15 @@ ON CONFLICT (user_id) DO UPDATE SET
 	queryDeleteUserMfaMethods = `DELETE FROM guliangiam.user_mfa_methods WHERE user_id = $1::uuid`
 	queryInsertUserMfaMethod  = `INSERT INTO guliangiam.user_mfa_methods (id, user_id, method_type, enabled, verified, display_name, last_used_at) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7)`
 
-	queryDeleteUserRoleBindings = `DELETE FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid`
-	queryInsertUserRoleBinding  = `INSERT INTO guliangiam.user_role_bindings (user_id, role_id) VALUES ($1::uuid, $2::uuid)`
+	queryDeleteUserRoleBindings         = `DELETE FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid`
+	queryDeleteOrdinaryUserRoleBindings = `DELETE FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid AND COALESCE(source, 'manual') <> 'iga_jit'`
+	queryInsertUserRoleBinding          = `INSERT INTO guliangiam.user_role_bindings (user_id, role_id) VALUES ($1::uuid, $2::uuid)`
+	queryInsertOrdinaryUserRoleBinding  = `INSERT INTO guliangiam.user_role_bindings (user_id, role_id) VALUES ($1::uuid, $2::uuid) ON CONFLICT (user_id, role_id) DO NOTHING`
 
 	queryInsertUserRoleBindingIgnore = `INSERT INTO guliangiam.user_role_bindings (user_id, role_id) VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING`
-	queryDeleteSingleUserRoleBinding = `DELETE FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid AND role_id = $2::uuid`
+	queryDeleteSingleUserRoleBinding = `DELETE FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid AND role_id = $2::uuid AND COALESCE(source, 'manual') <> 'iga_jit'`
 	queryListRoleBindingsByUser      = `SELECT user_id, role_id FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid`
+	queryListJITRoleBindingIDs       = `SELECT role_id::text FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid AND source = 'iga_jit' ORDER BY role_id`
 	queryListActiveUserIDsByRole     = `
 SELECT ur.user_id::text
 FROM guliangiam.user_role_bindings ur
@@ -357,6 +360,7 @@ SELECT r.name
 FROM guliangiam.user_role_bindings ur
 JOIN guliangiam.roles r ON ur.role_id = r.id
 WHERE ur.user_id = $1::uuid AND r.is_enabled = true
+  AND COALESCE(ur.source, 'manual') <> 'iga_jit'
 ORDER BY r.name`
 
 	queryListGroupMembershipsByUserIDs = `SELECT user_id, group_id FROM guliangiam.user_group_memberships WHERE user_id = ANY($1::uuid[])`

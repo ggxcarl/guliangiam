@@ -311,6 +311,12 @@ func (u UnitOfWork) Webhooks() webhooks.Repository {
 
 func (u UnitOfWork) Users() users.Repository { return mysqlusers.NewRepository(u.db) }
 
+// LockUserRoleBindings serializes ordinary role replacement and IGA JIT
+// grant/reclaim on the same user aggregate row inside the active transaction.
+func (u UnitOfWork) LockUserRoleBindings(ctx context.Context, userID string) error {
+	return mysqlusers.NewRepository(u.db).LockByID(ctx, userID)
+}
+
 // TrustedDevices 与 Postgres 版一致：只暴露在具体 UoW 上，app 层用窄类型断言访问，
 // 不向共享 domain UoW 接口扩散可选仓储。
 func (u UnitOfWork) TrustedDevices() trusteddevices.Repository {

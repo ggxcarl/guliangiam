@@ -41,6 +41,47 @@ func (s *Service) DeleteUserRoleBinding(ctx context.Context, organizationID, use
 			// The binding replacement and its durable projection request must
 			// commit or roll back together.
 			return s.enqueueRoleProjection(ctx, tx, user.OrganizationID, user.ID)
+		},
+		func(ctx context.Context, tx appuow.UnitOfWork, user *userdomain.User) error {
+			if locker, ok := tx.Users().(interface {
+				LockByID(context.Context, string) error
+			}); ok {
+				if err := locker.LockByID(ctx, userID); err != nil {
+					return err
+				}
+				fresh, err := tx.Users().GetByIDForOrganization(ctx, userID, organizationID)
+				if err != nil {
+					return err
+				}
+				*user = *fresh
+				if binder, ok := tx.Users().(interface {
+					ListRoleBindingsByUser(context.Context, string) ([]userdomain.UserRoleBinding, error)
+				}); ok {
+					bindings, err := binder.ListRoleBindingsByUser(ctx, userID)
+					if err != nil {
+						return err
+					}
+					user.RoleBindings = bindings
+				}
+			}
+			// MySQL aggregates do not eager-load role bindings, so check the
+			// source row before the generic collection filter returns 404.
+			reader, ok := tx.Users().(interface {
+				ListJITRoleBindingIDs(context.Context, string) ([]string, error)
+			})
+			if !ok {
+				return nil
+			}
+			jitRoleIDs, err := reader.ListJITRoleBindingIDs(ctx, userID)
+			if err != nil {
+				return err
+			}
+			for _, jitRoleID := range jitRoleIDs {
+				if jitRoleID == roleID {
+					return apperrors.NewConflict("role binding is a time-boxed JIT grant; revoke its access lifecycle instead")
+				}
+			}
+			return nil
 		})
 	if err != nil {
 		// The database deletion and audit may already have committed before a

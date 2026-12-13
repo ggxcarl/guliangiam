@@ -168,6 +168,35 @@ func (r Repository) ListActiveUserIDsByRole(ctx context.Context, roleID string) 
 	return ids, rows.Err()
 }
 
+// ListRoleBindingsByUser returns the user's current binding set for write
+// paths that lock the user row before computing lifecycle diffs.
+func (r Repository) ListRoleBindingsByUser(ctx context.Context, userID string) ([]domain.UserRoleBinding, error) {
+	byUser, err := r.ListRoleBindingsByUserIDs(ctx, []string{userID})
+	if err != nil {
+		return nil, err
+	}
+	return byUser[userID], nil
+}
+
+// ListJITRoleBindingIDs lists lifecycle-owned grants protected from ordinary
+// role-editor replacement. It is intentionally a narrow optional interface.
+func (r Repository) ListJITRoleBindingIDs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, queryListJITRoleBindingIDs, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (r Repository) ListRoleBindingsByUserIDs(ctx context.Context, userIDs []string) (map[string][]domain.UserRoleBinding, error) {
 	if len(userIDs) == 0 {
 		return map[string][]domain.UserRoleBinding{}, nil

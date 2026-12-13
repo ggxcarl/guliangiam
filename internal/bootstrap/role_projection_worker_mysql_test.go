@@ -32,16 +32,18 @@ func TestRoleProjectionWorkerMySQLRetry(t *testing.T) {
 	}
 
 	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:10]
-	orgID, enforcerID, roleID, userID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	orgID, enforcerID, roleID, jitRoleID, userID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	orgSlug := "projection-" + suffix
 	username := "projection-user-" + suffix
 	roleName := "projection-role-" + suffix
+	jitRoleName := "projection-jit-role-" + suffix
 	eventID := uuid.NewString()
 	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO organizations (id, slug, display_name, status) VALUES (?, ?, 'Projection Verify', 'active')`, orgID, orgSlug)
 	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO enforcers (id, organization_id, name, display_name, is_enabled) VALUES (?, ?, ?, 'Projection Enforcer', true)`, enforcerID, orgID, "enforcer-"+suffix)
 	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO users (id, organization_id, username, user_type, status) VALUES (?, ?, ?, 'human', 'active')`, userID, orgID, username)
-	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO roles (id, organization_id, name, display_name, is_enabled) VALUES (?, ?, ?, ?, true)`, roleID, orgID, roleName, roleName)
-	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO user_role_bindings (user_id, role_id) VALUES (?, ?)`, userID, roleID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO roles (id, organization_id, name, display_name, is_enabled) VALUES (?, ?, ?, ?, true), (?, ?, ?, ?, true)`, roleID, orgID, roleName, roleName, jitRoleID, orgID, jitRoleName, jitRoleName)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO user_role_bindings (user_id, role_id, source) VALUES (?, ?, 'manual'), (?, ?, 'iga_jit')`, userID, roleID, userID, jitRoleID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO casbin_rules (id, enforcer_id, ptype, v0, v1, v2) VALUES (?, ?, 'g', ?, ?, ?)`, uuid.NewString(), enforcerID, username, jitRoleName, orgSlug)
 
 	var worker *platformoutbox.Worker
 	t.Cleanup(func() {
@@ -58,6 +60,7 @@ func TestRoleProjectionWorkerMySQLRetry(t *testing.T) {
 			{`DELETE FROM casbin_rules WHERE enforcer_id = ?`, []any{enforcerID}},
 			{`DELETE FROM user_role_bindings WHERE user_id = ?`, []any{userID}},
 			{`DELETE FROM roles WHERE id = ?`, []any{roleID}},
+			{`DELETE FROM roles WHERE id = ?`, []any{jitRoleID}},
 			{`DELETE FROM users WHERE id = ?`, []any{userID}},
 			{`DELETE FROM enforcers WHERE id = ?`, []any{enforcerID}},
 			{`DELETE FROM organizations WHERE id = ?`, []any{orgID}},
@@ -115,7 +118,10 @@ VALUES (?, ?, ?, ?, 'user.role_bindings.projection_requested', 1, ?, '{}', 'pend
 	roles := append([]string(nil), manager.roles...)
 	manager.mu.Unlock()
 	require.Equal(t, 2, calls)
-	require.Equal(t, []string{roleName}, roles)
+	require.Equal(t, []string{roleName}, roles, "JIT binding must not enter ordinary Casbin role names")
+	var staleJITEdges int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM casbin_rules WHERE enforcer_id = ? AND ptype = 'g' AND v0 = ? AND v1 = ?`, enforcerID, username, jitRoleName).Scan(&staleJITEdges))
+	require.Zero(t, staleJITEdges, "worker must remove legacy JIT inheritance edges")
 
 	item := &platformoutbox.OutboxItem{ID: eventID, OrganizationID: &orgID, Payload: projectionPayload}
 	require.NoError(t, handler.Handle(ctx, item))

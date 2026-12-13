@@ -119,6 +119,8 @@ type svcMockUserRepo struct {
 	replaceMfaMethodsFn                func(ctx context.Context, userID string, methods []userdomain.UserMfaMethod) error
 	replaceRoleBindingsFn              func(ctx context.Context, userID string, bindings []userdomain.UserRoleBinding) error
 	listRoleNamesFn                    func(ctx context.Context, userID string) ([]string, error)
+	jitRoleIDs                         []string
+	listJITErr                         error
 	replaceGroupMembershipsFn          func(ctx context.Context, userID string, memberships []userdomain.UserGroupMembership) error
 	deleteFn                           func(ctx context.Context, id, organizationID string) error
 	countFn                            func(ctx context.Context, organizationID string) (int64, error)
@@ -256,6 +258,10 @@ func (r *svcMockUserRepo) ListRoleNames(ctx context.Context, userID string) ([]s
 		return r.listRoleNamesFn(ctx, userID)
 	}
 	return nil, nil
+}
+
+func (r *svcMockUserRepo) ListJITRoleBindingIDs(context.Context, string) ([]string, error) {
+	return append([]string(nil), r.jitRoleIDs...), r.listJITErr
 }
 
 func (r *svcMockUserRepo) ReplaceGroupMemberships(ctx context.Context, userID string, memberships []userdomain.UserGroupMembership) error {

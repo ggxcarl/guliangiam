@@ -51,11 +51,12 @@ import (
 
 // outboxDeps 聚合 Outbox/幂等/Webhook 投递与审计链 Worker。
 type outboxDeps struct {
-	OutboxWorker     *platformoutbox.Worker
-	Idempotency      domainidem.Repository
-	OutboxRepo       domainoutbox.Repository
-	SSFSigner        *ssfoutbound.SignerHolder
-	AuditChainWorker *auditprovider.ChainWorker
+	OutboxWorker          *platformoutbox.Worker
+	RoleProjectionHandler *appusers.RoleProjectionOutboxHandler
+	Idempotency           domainidem.Repository
+	OutboxRepo            domainoutbox.Repository
+	SSFSigner             *ssfoutbound.SignerHolder
+	AuditChainWorker      *auditprovider.ChainWorker
 }
 
 // wireOutboxDeps 构造 Outbox/幂等/Webhook/审计链依赖，聚合为 outboxDeps。
@@ -103,11 +104,11 @@ func wireOutboxDeps(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, dr
 	ssfSignerHolder := ssfoutbound.NewSignerHolder()
 	roleProjectionHandler := appusers.NewRoleProjectionOutboxHandler(unitOfWork, casbinManager)
 	outboxRegistry := platformoutbox.MapRegistry{
-		appauth.PushMfaOutboxAggregateType:     appauth.NewPushMfaOutboxHandler(unitOfWork, pushNotifierSource{load: pushNotifier}, platformclock.SystemClock{}, slog.Default()),
-		appproviders.ConsistencyAggregateType:  appproviders.NewConsistencyOutboxHandler(slog.Default()),
-		appusers.RoleProjectionAggregateType:   roleProjectionHandler,
-		appusers.RoleLifecycleAggregateType:    roleProjectionHandler,
-		"webhook":                              appwebhooks.NewDeliveryOutboxHandler(unitOfWork, webhookDeliverySender, slog.Default()),
+		appauth.PushMfaOutboxAggregateType:    appauth.NewPushMfaOutboxHandler(unitOfWork, pushNotifierSource{load: pushNotifier}, platformclock.SystemClock{}, slog.Default()),
+		appproviders.ConsistencyAggregateType: appproviders.NewConsistencyOutboxHandler(slog.Default()),
+		appusers.RoleProjectionAggregateType:  roleProjectionHandler,
+		appusers.RoleLifecycleAggregateType:   roleProjectionHandler,
+		"webhook":                             appwebhooks.NewDeliveryOutboxHandler(unitOfWork, webhookDeliverySender, slog.Default()),
 	}
 	// 提供方登出（S-12）：登出请求只做本地吊销 + 入队；外部 POST 由本 Handler 在
 	// Worker 内执行，重试/退避/死信沿用既有 Outbox 配置。无 KEK 时不会有携带
@@ -191,11 +192,12 @@ func wireOutboxDeps(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, dr
 	}
 
 	return outboxDeps{
-		OutboxWorker:     outboxWorker,
-		Idempotency:      idempotency,
-		OutboxRepo:       outboxRepo,
-		SSFSigner:        ssfSignerHolder,
-		AuditChainWorker: auditChainWorker,
+		OutboxWorker:          outboxWorker,
+		RoleProjectionHandler: roleProjectionHandler,
+		Idempotency:           idempotency,
+		OutboxRepo:            outboxRepo,
+		SSFSigner:             ssfSignerHolder,
+		AuditChainWorker:      auditChainWorker,
 	}
 }
 
