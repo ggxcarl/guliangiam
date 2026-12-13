@@ -12,18 +12,28 @@ import (
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
+// DialFunc opens the raw TCP connection used by the SMTP client. Implementations
+// may add SSRF/egress policy without changing SMTP/TLS behavior.
+type DialFunc func(ctx context.Context, network, address string) (net.Conn, error)
+
 // DialContext opens an SMTP client using implicit TLS on port 465 and STARTTLS
 // on port 587. A nil TLS config uses the secure platform default.
 func DialContext(ctx context.Context, host string, port int, config *tls.Config) (*smtp.Client, error) {
-	return dialContext(ctx, host, port, config, port == 465, port == 587)
+	return dialContext(ctx, host, port, config, nil, port == 465, port == 587)
+}
+
+// DialContextWithDialer is DialContext with an explicit network dialer for
+// egress controls. Hostname verification and TLS settings remain unchanged.
+func DialContextWithDialer(ctx context.Context, host string, port int, config *tls.Config, dial DialFunc) (*smtp.Client, error) {
+	return dialContext(ctx, host, port, config, dial, port == 465, port == 587)
 }
 
 // DialImplicitTLSContext supports implicit TLS on a non-standard SMTP port.
 func DialImplicitTLSContext(ctx context.Context, host string, port int, config *tls.Config) (*smtp.Client, error) {
-	return dialContext(ctx, host, port, config, true, false)
+	return dialContext(ctx, host, port, config, nil, true, false)
 }
 
-func dialContext(ctx context.Context, host string, port int, config *tls.Config, implicitTLS, startTLS bool) (*smtp.Client, error) {
+func dialContext(ctx context.Context, host string, port int, config *tls.Config, dial DialFunc, implicitTLS, startTLS bool) (*smtp.Client, error) {
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return nil, apperrors.NewInvalidArgument("smtp host is required")
@@ -48,8 +58,11 @@ func dialContext(ctx context.Context, host string, port int, config *tls.Config,
 	}
 
 	addr := net.JoinHostPort(host, strconv.Itoa(port))
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	conn, err := dialer.DialContext(ctx, "tcp", addr)
+	if dial == nil {
+		dialer := &net.Dialer{Timeout: 10 * time.Second}
+		dial = dialer.DialContext
+	}
+	conn, err := dial(ctx, "tcp", addr)
 	if err != nil {
 		return nil, apperrors.WrapUnavailablef(err, "smtp: connect to %s", addr)
 	}

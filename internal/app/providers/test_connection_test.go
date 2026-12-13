@@ -18,7 +18,76 @@ import (
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/providers"
 	"github.com/guliangiam/guliangiam/internal/platform/smtpclient"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestDialProviderSMTPBlocksUnsafeTargets(t *testing.T) {
+	for _, host := range []string{"169.254.169.254", "0.0.0.0", "::ffff:169.254.169.254"} {
+		t.Run(host, func(t *testing.T) {
+			client, err := dialProviderSMTP(context.Background(), host, 25, &tls.Config{MinVersion: tls.VersionTLS12})
+			if client != nil {
+				_ = client.Close()
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "blocked target")
+		})
+	}
+}
+
+func TestDialProviderSMTPAllowsPrivateRelay(t *testing.T) {
+	// 127.0.0.0/8 is explicitly allowed for provider probes. There is no
+	// listener on this port, so reaching connection refusal proves the address
+	// passed SSRF validation without performing an SMTP handshake.
+	client, err := dialProviderSMTP(context.Background(), "127.0.0.1", 1, nil)
+	if client != nil {
+		_ = client.Close()
+	}
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "blocked target")
+}
+
+func TestEmailConnectionViaSafeDialer(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		conn, acceptErr := listener.Accept()
+		if acceptErr != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+		_, _ = conn.Write([]byte("220 localhost ESMTP\r\n"))
+		buf := make([]byte, 128)
+		for {
+			n, readErr := conn.Read(buf)
+			if readErr != nil {
+				return
+			}
+			if strings.HasPrefix(string(buf[:n]), "QUIT") {
+				_, _ = conn.Write([]byte("221 bye\r\n"))
+				return
+			}
+		}
+	}()
+	host, rawPort, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	port, err := strconv.Atoi(rawPort)
+	require.NoError(t, err)
+
+	result, err := testEmailConnection(context.Background(), &domain.Provider{Host: host, Port: port})
+	require.NoError(t, err)
+	assert.True(t, result.Connected, result.Error)
+	_ = listener.Close()
+	select {
+	case <-serverDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SMTP test server did not finish")
+	}
+}
 
 func TestEmailConnectionImplicitTLS(t *testing.T) {
 	httpServer := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))

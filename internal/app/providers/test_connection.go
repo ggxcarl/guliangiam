@@ -2,14 +2,30 @@ package providers
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
+	"net"
 	"net/smtp"
+	"time"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/providers"
 	"github.com/guliangiam/guliangiam/internal/platform/smtpclient"
+	platformssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
-var dialSMTPContext = smtpclient.DialContext
+var dialSMTPContext = dialProviderSMTP
+
+func dialProviderSMTP(ctx context.Context, host string, port int, config *tls.Config) (*smtp.Client, error) {
+	// Provider SMTP hosts are commonly private intranet mail relays. Keep the
+	// same private-network exception as provider HTTP probes, but validate all
+	// resolved addresses and block metadata/link-local targets. This policy is
+	// scoped to the administrator-triggered connection test; mail sending is
+	// unchanged.
+	dialer := func(ctx context.Context, network, address string) (net.Conn, error) {
+		return platformssrf.SafeDialContext(ctx, network, address, 10*time.Second, probeAllowlist)
+	}
+	return smtpclient.DialContextWithDialer(ctx, host, port, config, dialer)
+}
 
 // TestConnectionResult contains the result of a provider connection test.
 type TestConnectionResult struct {
