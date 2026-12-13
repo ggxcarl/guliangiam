@@ -57,6 +57,8 @@ const (
 	mysqlVerifyJITLegacyGID = "01a0ea76-0c00-7000-8000-00000000f02c"
 	mysqlVerifyJITEventID   = "01a0ea76-0c00-7000-8000-00000000f02d"
 	mysqlVerifyJITRevokeKey = "01a0ea76-0c00-7000-8000-00000000f02e"
+	mysqlVerifyProvider1ID  = "01a0ea76-0c00-7000-8000-00000000f05a"
+	mysqlVerifyProvider2ID  = "01a0ea76-0c00-7000-8000-00000000f05b"
 	mysqlVerifyPassword     = "MySQL-Verify-2026!"
 )
 
@@ -258,6 +260,16 @@ func TestMySQLHTTPPlatformAdminGovernanceAllScopeAndSelfProtection(t *testing.T)
 	ctx := context.Background()
 	cleanupMySQLVerifyAdmin(t, db)
 	seedMySQLVerifyAdmin(t, ctx, db)
+	insertProvider := func(id, org, name string) {
+		execMySQLVerifyFixture(t, ctx, db, `INSERT INTO providers
+			(id, organization_id, name, display_name, category, provider_type, client_secret, client_secret2, password, app_secret)
+			VALUES (?, ?, ?, ?, 'oauth', 'oidc', '', '', '', '')`, id, org, name, name)
+	}
+	insertProvider(mysqlVerifyProvider1ID, mysqlVerifyOrgID, "global-scope-own")
+	insertProvider(mysqlVerifyProvider2ID, mysqlVerifyOrg2ID, "global-scope-other")
+	t.Cleanup(func() {
+		execMySQLVerifyFixture(t, context.Background(), db, `DELETE FROM providers WHERE id IN (?,?)`, mysqlVerifyProvider1ID, mysqlVerifyProvider2ID)
+	})
 	t.Cleanup(func() { cleanupMySQLVerifyAdmin(t, db) })
 
 	t.Setenv("DB_DRIVER", "mysql")
@@ -344,6 +356,14 @@ func TestMySQLHTTPPlatformAdminGovernanceAllScopeAndSelfProtection(t *testing.T)
 		status, _ := request(http.MethodGet, "/api/v1/platform-admins", "", nil)
 		return status == http.StatusForbidden
 	}, 10*time.Second, 100*time.Millisecond)
+	for _, path := range []string{"/api/v1/global/users", "/api/v1/global/providers"} {
+		status, body = request(http.MethodGet, path+"?organizationId="+mysqlVerifyOrg2ID, "", nil)
+		require.Equal(t, http.StatusForbidden, status, "%s must deny an unauthorized explicit target: %s", path, body)
+		status, body = request(http.MethodGet, path, "", nil)
+		require.Equal(t, http.StatusOK, status, "%s: %s", path, body)
+		require.NotContains(t, body, mysqlVerifyOrg2ID, "%s leaked another tenant without an explicit target", path)
+		require.Contains(t, body, mysqlVerifyOrgID, "%s lost the session tenant filter", path)
+	}
 	routeCases := []struct {
 		method string
 		path   string
