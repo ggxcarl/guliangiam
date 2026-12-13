@@ -265,6 +265,18 @@ func (s *UnifiedService) loadNativeDetail(ctx context.Context, source any, provi
 		if err != nil {
 			return err
 		}
+		if organizationID != "" {
+			// The registry row and DetailID anchor are already tenant-scoped;
+			// this assertion keeps a divergent AI repository or corrupt anchor
+			// from returning another tenant's native detail on MySQL.
+			if ownership, ok := port.(interface {
+				DetailOrganizationID(any) (string, bool)
+			}); ok {
+				if orgID, known := ownership.DetailOrganizationID(detail); known && orgID != organizationID {
+					return apperrors.NewNotFound("ai provider not found")
+				}
+			}
+		}
 		provider.Detail = detail
 	case domain.FamilyPayment:
 		repo, err := paymentChannelConfigs(source)

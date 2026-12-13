@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/guliangiam/guliangiam/internal/app/uow"
+	appusers "github.com/guliangiam/guliangiam/internal/app/users"
 )
 
 // UserPermissionSet represents the permission set for the current user
@@ -371,7 +372,7 @@ func (s *Service) GetCurrentUserPermissions(ctx context.Context, username, orgSl
 		isAdmin = user.IsAdmin
 
 		if !isAdmin {
-			roleSlugs, err = tx.Users().ListRoleNames(ctx, user.ID)
+			roleSlugs, err = appusers.ResolveEffectiveRoleNames(ctx, tx.Roles(), tx.Users(), orgID, user.ID)
 			if err != nil {
 				return err
 			}

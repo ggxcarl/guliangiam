@@ -11,6 +11,7 @@ import (
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
+	roledomain "github.com/guliangiam/guliangiam/internal/domain/roles"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	platformoutbox "github.com/guliangiam/guliangiam/internal/platform/outbox"
@@ -29,9 +30,17 @@ type recordedRoleCleanup struct {
 	roleName string
 }
 
+type recordedGraphSync struct {
+	orgID         string
+	orgSlug       string
+	edges         [][2]string
+	legacyRoleIDs []string
+}
+
 type recordingRolePolicyManager struct {
 	calls        []recordedRoleSync
 	cleanupCalls []recordedRoleCleanup
+	graphCalls   []recordedGraphSync
 	err          error
 }
 
@@ -41,6 +50,14 @@ func (c *countingPermissionCacheInvalidator) InvalidateAllPermissionCaches() { c
 
 func (m *recordingRolePolicyManager) SyncUserRoles(_ context.Context, orgID, orgSlug, username string, roleNames []string) error {
 	m.calls = append(m.calls, recordedRoleSync{orgID: orgID, orgSlug: orgSlug, username: username, roles: append([]string(nil), roleNames...)})
+	return m.err
+}
+
+func (m *recordingRolePolicyManager) SyncRoleInheritance(_ context.Context, orgID, orgSlug string, edges [][2]string, legacyRoleIDs []string) error {
+	m.graphCalls = append(m.graphCalls, recordedGraphSync{
+		orgID: orgID, orgSlug: orgSlug,
+		edges: append([][2]string(nil), edges...), legacyRoleIDs: append([]string(nil), legacyRoleIDs...),
+	})
 	return m.err
 }
 
@@ -404,6 +421,33 @@ func TestRoleLifecycleOutboxHandler_CleanupFailureIsRetryable(t *testing.T) {
 	if len(manager.cleanupCalls) != 2 {
 		t.Fatalf("cleanup calls = %d, want failure + retry", len(manager.cleanupCalls))
 	}
+}
+
+func TestRoleLifecycleOutboxHandler_GraphChangeRetriesAndReloadsCurrentGraph(t *testing.T) {
+	manager := &recordingRolePolicyManager{err: apperrors.NewUnavailable("casbin unavailable")}
+	svc := roleSyncFixture(t, manager)
+	uow := svc.UOW.(*svcTestUnitOfWork)
+	uow.roles = svcAnyRoleRepo{roles: []*roledomain.Role{
+		{ID: "parent-id", OrganizationID: "org-1", Name: "parent", IsEnabled: true},
+		{ID: "child-id", OrganizationID: "org-1", Name: "child", IsEnabled: true, RoleIDs: []string{"parent-id"}},
+	}}
+	handler := NewRoleProjectionOutboxHandler(uow, manager)
+	orgID := "org-1"
+	item := &platformoutbox.OutboxItem{
+		AggregateType:  RoleLifecycleAggregateType,
+		OrganizationID: &orgID,
+		Payload:        []byte(`{"roleId":"child-id","action":"graph_changed"}`),
+	}
+	err := handler.Handle(context.Background(), item)
+	require.Error(t, err)
+	require.False(t, platformoutbox.IsPermanent(err))
+	manager.err = nil
+	require.NoError(t, handler.Handle(context.Background(), item))
+	require.Len(t, manager.graphCalls, 2)
+	call := manager.graphCalls[1]
+	require.Equal(t, "built-in", call.orgSlug)
+	require.Equal(t, [][2]string{{"child", "parent"}}, call.edges)
+	require.ElementsMatch(t, []string{"parent-id", "child-id"}, call.legacyRoleIDs)
 }
 
 func TestRoleProjectionOutboxHandler_InvalidRoleLifecycleIsPermanent(t *testing.T) {

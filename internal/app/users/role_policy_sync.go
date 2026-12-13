@@ -7,6 +7,7 @@ import (
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	roleprojection "github.com/guliangiam/guliangiam/internal/app/users/roleprojection"
+	roledomain "github.com/guliangiam/guliangiam/internal/domain/roles"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	platformoutbox "github.com/guliangiam/guliangiam/internal/platform/outbox"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
@@ -22,6 +23,12 @@ import (
 type RolePolicyManager interface {
 	SyncUserRoles(ctx context.Context, orgID, orgSlug, username string, roleNames []string) error
 	CleanupDeletedRole(ctx context.Context, orgID, roleID, roleName string, includeRoleName bool) error
+}
+
+// RoleInheritancePolicyManager is implemented by the production Casbin
+// manager. It rewrites role→role name edges independently of user rows.
+type RoleInheritancePolicyManager interface {
+	SyncRoleInheritance(ctx context.Context, orgID, orgSlug string, edges [][2]string, legacyRoleIDs []string) error
 }
 
 // PermissionCacheInvalidator is satisfied by app/auth.Service without making
@@ -170,13 +177,6 @@ func (s *Service) resyncUserRoles(ctx context.Context, userID string) error {
 		if err := tx.Users().LockByID(ctx, userID); err != nil {
 			return err
 		}
-		if locker, ok := tx.Users().(interface {
-			LockRoleBindingsByUser(context.Context, string) error
-		}); ok {
-			if err := locker.LockRoleBindingsByUser(ctx, userID); err != nil {
-				return err
-			}
-		}
 		user, err := tx.Users().GetByID(ctx, userID)
 		if err != nil {
 			return err
@@ -191,8 +191,24 @@ func (s *Service) resyncUserRoles(ctx context.Context, userID string) error {
 		if organization == nil || organization.Slug == "" {
 			return apperrors.NewInternal("organization slug missing for casbin role sync")
 		}
+		// Lock order must match role mutations: organization graph lock first,
+		// then individual role rows. Taking role SHARE locks before the
+		// organization FOR SHARE could deadlock against update/delete holding
+		// the organization exclusive lock and waiting for the role row.
+		if graphStore, ok := tx.Roles().(roledomain.GraphRepository); ok {
+			if err := graphStore.LockRoleGraphForOrganization(ctx, organizationID); err != nil {
+				return err
+			}
+		}
+		if locker, ok := tx.Users().(interface {
+			LockRoleBindingsByUser(context.Context, string) error
+		}); ok {
+			if err := locker.LockRoleBindingsByUser(ctx, userID); err != nil {
+				return err
+			}
+		}
 
-		roleNames, err := tx.Users().ListRoleNames(ctx, userID)
+		roleNames, err := ResolveDirectRoleNames(ctx, tx.Roles(), tx.Users(), organizationID, userID)
 		if err != nil {
 			return err
 		}

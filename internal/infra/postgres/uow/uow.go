@@ -482,7 +482,7 @@ func (u UnitOfWork) LockOrganizationForRoleMutations(ctx context.Context, organi
 // lifecycle row before its JIT policy and privileged sessions are reclaimed.
 func (u UnitOfWork) CountActiveJITGrantsForRole(ctx context.Context, organizationID, roleID string) (int64, error) {
 	var count int64
-	err := u.db.QueryRow(ctx, `SELECT count(*) FROM guliangiam.access_lifecycle WHERE organization_id=$1::uuid AND role_id=$2::uuid AND status='active'`).Scan(&count)
+	err := u.db.QueryRow(ctx, `SELECT count(*) FROM guliangiam.access_lifecycle WHERE organization_id=$1::uuid AND role_id=$2::uuid AND status='active'`, organizationID, roleID).Scan(&count)
 	return count, err
 }
 

@@ -12,7 +12,7 @@ const (
 	qDeleteRule = "DELETE FROM `casbin_rules` WHERE enforcer_id = ? AND ptype = ? AND v0 = ? AND v1 = ? " +
 		"AND (? = '' OR v2 = ?) AND (? = '' OR v3 = ?) AND (? = '' OR v4 = ?) AND (? = '' OR v5 = ?)"
 
-	qDeleteGroupingsForUser = "DELETE FROM `casbin_rules` WHERE enforcer_id = ? AND ptype = 'g' AND v0 = ?"
+	qDeleteGroupingsForUser = "DELETE FROM `casbin_rules` WHERE enforcer_id = ? AND ptype = 'g' AND v0 = ? AND v3 = ''"
 
 	// qDeleteAllRules 用于 SavePolicy 的全量重写。
 	qDeleteAllRules = "DELETE FROM `casbin_rules` WHERE enforcer_id = ?"

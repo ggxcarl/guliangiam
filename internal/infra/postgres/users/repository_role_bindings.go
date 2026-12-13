@@ -64,6 +64,29 @@ func (r Repository) ListActiveUserIDsByRole(ctx context.Context, roleID string) 
 	return ids, rows.Err()
 }
 
+// ListActiveUserIDsByRoleIDs returns distinct non-deleted users directly
+// bound to any of roleIDs. Role-change fan-out first computes the affected
+// descendant set in app and then asks for direct subjects of those roles.
+func (r Repository) ListActiveUserIDsByRoleIDs(ctx context.Context, roleIDs []string) ([]string, error) {
+	if len(roleIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := r.db.Query(ctx, queryListActiveUserIDsByRoleIDs, roleIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 // ListJITRoleBindingIDs returns role grants owned by IGA lifecycles. Ordinary
 // role replacement must preserve them and must not report them as removed.
 func (r Repository) ListJITRoleBindingIDs(ctx context.Context, userID string) ([]string, error) {

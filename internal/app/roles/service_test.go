@@ -2,10 +2,12 @@ package roles
 
 import (
 	"context"
-	audituow "github.com/guliangiam/guliangiam/internal/app/uow/mock"
-	"github.com/guliangiam/guliangiam/internal/platform/clock"
+	"encoding/json"
 	"testing"
 	"time"
+
+	audituow "github.com/guliangiam/guliangiam/internal/app/uow/mock"
+	"github.com/guliangiam/guliangiam/internal/platform/clock"
 
 	crosstenantops "github.com/guliangiam/guliangiam/internal/domain/cross_tenant_operations"
 	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
@@ -134,6 +136,20 @@ func (r *mockRoleRepo) LockByIDForOrganization(context.Context, string, string) 
 	return nil
 }
 
+func (r *mockRoleRepo) ListAllForOrganization(_ context.Context, organizationID string) ([]*roledomain.Role, error) {
+	items := make([]*roledomain.Role, 0, len(r.roles))
+	for _, role := range r.roles {
+		if role.OrganizationID == organizationID {
+			items = append(items, role)
+		}
+	}
+	return items, nil
+}
+
+func (r *mockRoleRepo) LockRoleGraphForOrganization(context.Context, string) error {
+	return nil
+}
+
 func (r *mockRoleRepo) GetByIDForOrganization(ctx context.Context, id, organizationID string) (*roledomain.Role, error) {
 	for _, rl := range r.roles {
 		if rl.ID == id && rl.OrganizationID == organizationID {
@@ -183,6 +199,10 @@ type roleMutationUserRepo struct {
 }
 
 func (r *roleMutationUserRepo) ListActiveUserIDsByRole(context.Context, string) ([]string, error) {
+	return append([]string(nil), r.userIDs...), nil
+}
+
+func (r *roleMutationUserRepo) ListActiveUserIDsByRoleIDs(context.Context, []string) ([]string, error) {
 	return append([]string(nil), r.userIDs...), nil
 }
 
@@ -486,7 +506,7 @@ func TestDeleteRole_EnqueuesTerminalCleanup(t *testing.T) {
 	}}
 	outbox := &capturingRoleOutbox{}
 	policy := &deleteRolePolicyStub{}
-	uow := &testUnitOfWork{roleRepo: repo, outbox: outbox}
+	uow := &testUnitOfWork{roleRepo: repo, outbox: outbox, userRepo: &roleMutationUserRepo{}}
 	svc := Service{
 		Clock: fakeClock{fixedTime: time.Now()}, UUID: &fakeUUIDGenerator{fixedID: "event-1"},
 		UOW: uow, CasbinManager: policy,
@@ -495,14 +515,24 @@ func TestDeleteRole_EnqueuesTerminalCleanup(t *testing.T) {
 	if err := svc.DeleteRole(context.Background(), "org-1", "role-1"); err != nil {
 		t.Fatalf("DeleteRole() error = %v", err)
 	}
-	var lifecycleEvents int
+	var deletedEvents, graphEvents int
 	for _, event := range outbox.events {
-		if event.AggregateType == "role_lifecycle_projection" {
-			lifecycleEvents++
+		if event.AggregateType != "role_lifecycle_projection" {
+			continue
+		}
+		var payload struct{ Action string }
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatalf("decode lifecycle payload: %v", err)
+		}
+		switch payload.Action {
+		case "deleted":
+			deletedEvents++
+		case "graph_changed":
+			graphEvents++
 		}
 	}
-	if lifecycleEvents != 1 {
-		t.Fatalf("role lifecycle events = %d, want 1 (all: %d)", lifecycleEvents, len(outbox.events))
+	if deletedEvents != 1 || graphEvents != 1 {
+		t.Fatalf("deleted events = %d, graph events = %d; want 1/1 (all: %d)", deletedEvents, graphEvents, len(outbox.events))
 	}
 	if policy.cleanupCalls != 1 {
 		t.Fatalf("immediate cleanup calls = %d, want 1", policy.cleanupCalls)

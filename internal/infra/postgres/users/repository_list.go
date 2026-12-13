@@ -104,6 +104,25 @@ func isAdminArg(isAdmin *bool) any {
 	return *isAdmin
 }
 
+// ListOrdinaryRoleIDs returns direct non-JIT binding IDs for graph expansion.
+// Disabled roles are included: the graph must know which branch to cut.
+func (r Repository) ListOrdinaryRoleIDs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := r.db.Query(ctx, queryListOrdinaryRoleIDsForUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (r Repository) ListRoleNames(ctx context.Context, userID string) ([]string, error) {
 	rows, err := r.db.Query(ctx, queryListRoleNamesForUser, userID)
 	if err != nil {

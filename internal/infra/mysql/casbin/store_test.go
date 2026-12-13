@@ -73,9 +73,9 @@ func TestStore_RemoveDeletedRoleGroupings(t *testing.T) {
 	store, mock, db := newMockStore(t)
 	defer db.Close()
 
-	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM `casbin_rules` WHERE enforcer_id = ? AND ptype = 'g' AND v1 = ?")).
+	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM `casbin_rules` WHERE enforcer_id = ? AND ptype = 'g' AND v1 = ? AND v3 = ''")).
 		WithArgs("enf-1", "editor").WillReturnResult(sqlmock.NewResult(0, 2))
-	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM `casbin_rules` WHERE enforcer_id = ? AND ptype = 'g' AND (v0 = ? OR v1 = ?)")).
+	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM `casbin_rules` WHERE enforcer_id = ? AND ptype = 'g' AND v2 = '' AND (v0 = ? OR v1 = ?)")).
 		WithArgs("enf-1", "role-1", "role-1").WillReturnResult(sqlmock.NewResult(0, 1))
 
 	require.NoError(t, store.RemoveDeletedRoleGroupings(context.Background(), "enf-1", "role-1", "editor"))

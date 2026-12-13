@@ -299,6 +299,20 @@ JOIN ` + "`roles`" + ` r ON ur.role_id = r.id
 WHERE ur.user_id = ? AND r.is_enabled = 1
   AND COALESCE(ur.source, 'manual') <> 'iga_jit'
 ORDER BY r.name`
+
+	queryListOrdinaryRoleIDsForUser = `
+SELECT ur.role_id
+FROM ` + "`user_role_bindings`" + ` ur
+WHERE ur.user_id = ?
+  AND COALESCE(ur.source, 'manual') <> 'iga_jit'
+ORDER BY ur.role_id`
+
+	queryListActiveUserIDsByRoleIDs = `
+SELECT DISTINCT ur.user_id
+FROM ` + "`user_role_bindings`" + ` ur
+JOIN ` + "`users`" + ` u ON u.id = ur.user_id
+WHERE ur.role_id IN (PLACEHOLDER_IDS) AND u.deleted_at IS NULL
+ORDER BY ur.user_id`
 	queryLockRoleBindingsForUser = `
 SELECT r.id
 FROM ` + "`user_role_bindings`" + ` ur

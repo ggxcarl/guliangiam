@@ -68,6 +68,46 @@ func (r Repository) List(ctx context.Context, query domain.ListQuery) ([]*domain
 	return items, total, nil
 }
 
+// ListAllForOrganization returns every role in the trusted tenant, including
+// disabled roles, so inheritance validation can distinguish a missing parent
+// from a disabled one and expansion can stop at disabled nodes.
+func (r Repository) ListAllForOrganization(ctx context.Context, organizationID string) ([]*domain.Role, error) {
+	rows, err := r.db.Query(ctx, queryListAllRolesForOrganization, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]*domain.Role, 0)
+	for rows.Next() {
+		var row roleRow
+		if err := rows.Scan(&row.ID, &row.OrganizationID, &row.Name, &row.DisplayName, &row.Description, &row.Users, &row.GroupIDs, &row.RoleIDs, &row.Domains, &row.IsEnabled, &row.CreatedAt, &row.UpdatedAt, &row.Revision); err != nil {
+			return nil, err
+		}
+		role, err := toRole(row)
+		if err != nil {
+			return nil, apperrors.NewInternal("decode role")
+		}
+		items = append(items, role)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// LockRoleGraphForOrganization holds a shared organization lock until commit.
+// Role create/update/delete uses the same organization row FOR UPDATE.
+func (r Repository) LockRoleGraphForOrganization(ctx context.Context, organizationID string) error {
+	var id string
+	if err := r.db.QueryRow(ctx, queryLockRoleGraphForOrganization, organizationID).Scan(&id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperrors.NewNotFound("organization not found")
+		}
+		return err
+	}
+	return nil
+}
+
 func (r Repository) Create(ctx context.Context, role *domain.Role) error {
 	users, err := shared.MarshalJSON(role.Users)
 	if err != nil {

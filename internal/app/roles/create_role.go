@@ -5,6 +5,7 @@ import (
 	"log/slog"
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	appusers "github.com/guliangiam/guliangiam/internal/app/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
@@ -21,10 +22,17 @@ func (s *Service) CreateRole(ctx context.Context, command CreateRoleCommand) err
 	}
 
 	err = (s.UOW.(appuow.TxRunner)).WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
-		if locker, ok := tx.Roles().(interface {
-			LockOrganizationForRoleMutations(context.Context, string) error
-		}); ok {
-			if err := locker.LockOrganizationForRoleMutations(ctx, role.OrganizationID); err != nil {
+		if err := lockRoleMutation(ctx, tx, role.OrganizationID); err != nil {
+			return err
+		}
+		if len(role.RoleIDs) > 0 {
+			graph, _, graphAvailable, err := loadRoleGraph(ctx, tx, role.OrganizationID)
+			if err != nil {
+				return err
+			}
+			// The new ID is not persisted yet, so cycle detection from it is a
+			// no-op; parent ownership and tenant membership are still enforced.
+			if err := validateParentIDs(graph, role.ID, role.RoleIDs, graphAvailable); err != nil {
 				return err
 			}
 		}
@@ -53,6 +61,16 @@ func (s *Service) CreateRole(ctx context.Context, command CreateRoleCommand) err
 		}
 		if err := tx.Roles().Create(ctx, role); err != nil {
 			return err
+		}
+		if s.CasbinManager != nil && (len(role.RoleIDs) > 0 || len(role.Users) > 0) {
+			// Creating a parent edge changes the graph even before any user is
+			// bound. Legacy role.Users are not authoritative bindings, but the
+			// graph event is harmless and keeps compatibility behavior.
+			if err := appusers.EnqueueRoleLifecycleProjection(ctx, tx, s.UUID, role.OrganizationID, appusers.RoleLifecyclePayload{
+				RoleID: role.ID, Action: appusers.RoleLifecycleGraphChanged,
+			}); err != nil {
+				return err
+			}
 		}
 		if err := s.embedAuditEvent(
 			tx, ctx,

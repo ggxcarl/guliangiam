@@ -49,6 +49,17 @@ WHERE (? = '' OR organization_id = ?)
   AND (? = '' OR name LIKE CONCAT('%', ?, '%') OR display_name LIKE CONCAT('%', ?, '%') OR description LIKE CONCAT('%', ?, '%'))
   AND (? IS NULL OR is_enabled = ?)`
 
+	queryListAllRolesForOrganization = `
+SELECT id, organization_id, name, display_name, description, COALESCE(users, '[]') AS users, group_ids, role_ids, domains, is_enabled, created_at, updated_at, revision
+FROM ` + btRoles + `
+WHERE organization_id = ?
+ORDER BY id`
+
+	queryLockRoleGraphForOrganization = `
+SELECT id FROM ` + "`organizations`" + `
+WHERE id = ?
+FOR SHARE`
+
 	// queryInsertRole 插入 role。
 	// 参数：id, organization_id, name, display_name, description, users, group_ids, role_ids, domains, is_enabled, created_at, updated_at, revision（共 13 个）
 	queryInsertRole = `
@@ -81,7 +92,7 @@ FOR UPDATE`
 	queryDeleteStaleRoleNameGroupings = `
 DELETE cr FROM ` + "`casbin_rules`" + ` cr
 JOIN ` + "`enforcers`" + ` e ON e.id = cr.enforcer_id
-WHERE e.organization_id = ? AND cr.ptype = 'g' AND cr.v1 = ?`
+WHERE e.organization_id = ? AND cr.ptype = 'g' AND cr.v1 = ? AND cr.v3 = ''`
 
 	queryRoleExistsByName = `
 SELECT EXISTS(

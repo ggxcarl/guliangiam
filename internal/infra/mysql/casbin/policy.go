@@ -138,7 +138,7 @@ func (s Store) RemoveDeletedRoleGroupings(ctx context.Context, enforcerID, roleI
 			query string
 			args  []any
 		}{
-			`DELETE FROM ` + "`casbin_rules`" + ` WHERE enforcer_id = ? AND ptype = 'g' AND v1 = ?`,
+			`DELETE FROM ` + "`casbin_rules`" + ` WHERE enforcer_id = ? AND ptype = 'g' AND v1 = ? AND v3 = ''`,
 			[]any{enforcerID, roleName},
 		})
 	}
@@ -146,7 +146,7 @@ func (s Store) RemoveDeletedRoleGroupings(ctx context.Context, enforcerID, roleI
 		query string
 		args  []any
 	}{
-		`DELETE FROM ` + "`casbin_rules`" + ` WHERE enforcer_id = ? AND ptype = 'g' AND (v0 = ? OR v1 = ?)`,
+		`DELETE FROM ` + "`casbin_rules`" + ` WHERE enforcer_id = ? AND ptype = 'g' AND v2 = '' AND (v0 = ? OR v1 = ?)`,
 		[]any{enforcerID, roleID, roleID},
 	})
 	for _, statement := range statements {

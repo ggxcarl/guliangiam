@@ -376,6 +376,15 @@ type svcAnyRoleRepo struct {
 	roledomain.Repository
 	nameExists bool
 	lockErr    error
+	roles      []*roledomain.Role
+}
+
+func (r svcAnyRoleRepo) ListAllForOrganization(context.Context, string) ([]*roledomain.Role, error) {
+	return r.roles, nil
+}
+
+func (r svcAnyRoleRepo) LockRoleGraphForOrganization(context.Context, string) error {
+	return nil
 }
 
 func (r svcAnyRoleRepo) LockOrganizationForRoleMutations(context.Context, string) error {

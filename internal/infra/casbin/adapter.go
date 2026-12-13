@@ -294,7 +294,7 @@ func (a Adapter) ReplaceUserGroupings(ctx context.Context, username, orgSlug str
 
 	if _, err := tx.Exec(ctx, `
 		DELETE FROM "guliangiam".casbin_rules
-		WHERE enforcer_id = $1 AND ptype = 'g' AND v0 = $2`, a.enforcerID, username); err != nil {
+		WHERE enforcer_id = $1 AND ptype = 'g' AND v0 = $2 AND v3 = ''`, a.enforcerID, username); err != nil {
 		return apperrors.WrapInternal(err, "delete casbin groupings")
 	}
 
@@ -318,6 +318,59 @@ func (a Adapter) ReplaceUserGroupings(ctx context.Context, username, orgSlug str
 	return nil
 }
 
+// RoleInheritanceMarker is stored in v3 for role→role edges. The request model
+// has three g fields and ignores the extra storage column, while replacement
+// SQL can distinguish these edges from user→role rows even when a username
+// equals a role name or a same-named user has direct p policies.
+const RoleInheritanceMarker = "role-inheritance:v1"
+
+// ReplaceRoleInheritance atomically replaces only marked role→parent name
+// edges for the enforcer. It never deletes user g rows or p policies.
+func (a Adapter) ReplaceRoleInheritance(ctx context.Context, orgSlug string, edges [][2]string, legacyRoleIDs []string) error {
+	if a.pool == nil || a.enforcerID == "" || strings.TrimSpace(orgSlug) == "" {
+		return nil
+	}
+	tx, err := a.pool.Begin(ctx)
+	if err != nil {
+		return apperrors.WrapInternal(err, "begin role inheritance transaction")
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM "guliangiam".casbin_rules
+		WHERE enforcer_id = $1 AND ptype = 'g' AND v3 = $2`, a.enforcerID, RoleInheritanceMarker); err != nil {
+		return apperrors.WrapInternal(err, "delete role inheritance edges")
+	}
+	// Remove legacy role-ID edges written by old SyncRole. They have no domain
+	// (v2=''), unlike every request-time user/role-name edge. Do not delete by
+	// bare v0/v1 without this predicate: a UUID-shaped username could otherwise
+	// lose legitimate direct memberships.
+	if len(legacyRoleIDs) > 0 {
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM "guliangiam".casbin_rules
+			WHERE enforcer_id = $1 AND ptype = 'g' AND v2 = '' AND (v0 = ANY($2::text[]) OR v1 = ANY($2::text[]))`,
+			a.enforcerID, legacyRoleIDs); err != nil {
+			return apperrors.WrapInternal(err, "delete legacy role-id inheritance edges")
+		}
+	}
+	for _, edge := range edges {
+		child, parent := strings.TrimSpace(edge[0]), strings.TrimSpace(edge[1])
+		if child == "" || parent == "" {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO "guliangiam".casbin_rules (id, enforcer_id, ptype, v0, v1, v2, v3)
+			VALUES (gen_random_uuid(), $1, 'g', $2, $3, $4, $5)
+			ON CONFLICT (enforcer_id, ptype, v0, v1, v2, v3, v4, v5) DO NOTHING`,
+			a.enforcerID, child, parent, orgSlug, RoleInheritanceMarker); err != nil {
+			return apperrors.WrapInternal(err, "insert role inheritance edge")
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return apperrors.WrapInternal(err, "commit role inheritance edges")
+	}
+	return nil
+}
+
 // RemoveDeletedRoleGroupings removes only g rows. User bindings use role name
 // in v1; legacy role inheritance may use role ID in either v0 or v1.
 func (a Adapter) RemoveDeletedRoleGroupings(ctx context.Context, enforcerID, roleID, roleName string) error {
@@ -334,15 +387,18 @@ func (a Adapter) RemoveDeletedRoleGroupings(ctx context.Context, enforcerID, rol
 		arg string
 	}, 0, 2)
 	if roleName != "" {
+		// Only unmarked user→role edges. Marked role→role edges are rebuilt
+		// from the current graph event; deleting them by name here could remove
+		// a recreated role generation's live inheritance edges.
 		statements = append(statements, struct {
 			sql string
 			arg string
-		}{`DELETE FROM "guliangiam".casbin_rules WHERE enforcer_id = $1 AND ptype = 'g' AND v1 = $2`, roleName})
+		}{`DELETE FROM "guliangiam".casbin_rules WHERE enforcer_id = $1 AND ptype = 'g' AND v1 = $2 AND v3 = ''`, roleName})
 	}
 	statements = append(statements, struct {
 		sql string
 		arg string
-	}{`DELETE FROM "guliangiam".casbin_rules WHERE enforcer_id = $1 AND ptype = 'g' AND (v0 = $2 OR v1 = $2)`, roleID})
+	}{`DELETE FROM "guliangiam".casbin_rules WHERE enforcer_id = $1 AND ptype = 'g' AND v2 = '' AND (v0 = $2 OR v1 = $2)`, roleID})
 	for _, statement := range statements {
 		if _, err := tx.Exec(ctx, statement.sql, enforcerID, statement.arg); err != nil {
 			return apperrors.WrapInternal(err, "delete deleted-role groupings")

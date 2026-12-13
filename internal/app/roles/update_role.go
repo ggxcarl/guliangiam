@@ -32,29 +32,46 @@ func (s *Service) PatchRole(ctx context.Context, organizationID string, command 
 	}
 
 	var updatedRole *domain.Role
-	enabledChanged := false
-	_, supportsRoleProjection := s.CasbinManager.(interface {
-		CleanupDeletedRole(context.Context, string, string, string, bool) error
-	})
 
 	err := (s.UOW.(appuow.TxRunner)).WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
+		if err := lockRoleMutation(ctx, tx, organizationID); err != nil {
+			return err
+		}
 		// The scoped lookup decides ownership before any mutation, so a
 		// cross-tenant id leaves no write and no audit record behind.
 		role, err := tx.Roles().GetByIDForOrganization(ctx, command.ID, organizationID)
 		if err != nil {
 			return err
 		}
-		wasEnabled := role.IsEnabled
 		if locker, ok := tx.Roles().(interface {
 			LockByIDForOrganization(context.Context, string, string) error
 		}); ok {
 			if err := locker.LockByIDForOrganization(ctx, role.ID, organizationID); err != nil {
 				return err
 			}
+			// The initial ownership read precedes the organization lock. Re-read
+			// after row locking so a concurrent update cannot be overwritten by
+			// stale collections or a stale revision decision.
+			role, err = tx.Roles().GetByIDForOrganization(ctx, command.ID, organizationID)
+			if err != nil {
+				return err
+			}
 		}
+		wasEnabled := role.IsEnabled
+		oldParentIDs := append([]string(nil), role.RoleIDs...)
 
 		if command.Revision > 0 && role.Revision != command.Revision {
 			return apperrors.NewRevisionMismatch("role", role.Revision)
+		}
+
+		if command.RoleIDs != nil {
+			graph, _, graphAvailable, err := loadRoleGraph(ctx, tx, organizationID)
+			if err != nil {
+				return err
+			}
+			if err := validateParentIDs(graph, role.ID, command.RoleIDs, graphAvailable); err != nil {
+				return err
+			}
 		}
 
 		if command.DisplayName != nil {
@@ -85,19 +102,37 @@ func (s *Service) PatchRole(ctx context.Context, organizationID string, command 
 		if err := tx.Roles().Update(ctx, role); err != nil {
 			return err
 		}
-		if wasEnabled != role.IsEnabled && supportsRoleProjection {
-			lister, ok := tx.Users().(interface {
-				ListActiveUserIDsByRole(context.Context, string) ([]string, error)
-			})
-			if !ok {
-				return apperrors.NewUnavailable("user store does not support role-change projection")
-			}
-			userIDs, err := lister.ListActiveUserIDsByRole(ctx, role.ID)
+		enabledChanged := wasEnabled != role.IsEnabled
+		parentsChanged := command.RoleIDs != nil && !sameStringSet(oldParentIDs, role.RoleIDs)
+		if (enabledChanged || parentsChanged) && s.CasbinManager != nil {
+			// Build the post-update graph so descendants of this role are also
+			// invalidated when a parent edge or enabled state changes.
+			graph, _, graphAvailable, err := loadRoleGraph(ctx, tx, organizationID)
 			if err != nil {
 				return err
 			}
-			for _, userID := range userIDs {
-				if err := appusers.EnqueueUserRoleProjection(ctx, tx, s.UUID, role.OrganizationID, userID); err != nil {
+			if graphAvailable {
+				// The just-updated entity may not be reflected by a test double or
+				// read replica; overlay it explicitly in the in-memory graph.
+				all := graphRolesForOverlay(graph)
+				replaced := false
+				for i, candidate := range all {
+					if candidate != nil && candidate.ID == role.ID {
+						all[i] = role
+						replaced = true
+						break
+					}
+				}
+				if !replaced {
+					all = append(all, role)
+				}
+				graph = domain.NewGraph(all)
+				if err := enqueueAffectedUserProjections(ctx, tx, s.UUID, role.OrganizationID, role.ID, graph); err != nil {
+					return err
+				}
+				if err := appusers.EnqueueRoleLifecycleProjection(ctx, tx, s.UUID, role.OrganizationID, appusers.RoleLifecyclePayload{
+					RoleID: role.ID, Action: appusers.RoleLifecycleGraphChanged,
+				}); err != nil {
 					return err
 				}
 			}
@@ -113,7 +148,6 @@ func (s *Service) PatchRole(ctx context.Context, organizationID string, command 
 		); err != nil {
 			return err
 		}
-		enabledChanged = wasEnabled != role.IsEnabled
 		updatedRole = role
 		return nil
 	})
@@ -121,22 +155,21 @@ func (s *Service) PatchRole(ctx context.Context, organizationID string, command 
 		return err
 	}
 
-	// Re-sync Casbin policies after the role update.
-	// First remove old policies, then add the updated ones.
+	// Enabled and parent-edge changes are projected from the committed role
+	// graph to every directly bound user (including descendants). The durable
+	// outbox event, not the legacy role-ID SyncRole path, is authoritative:
+	// role IDs never were the request-time user grouping subjects. Other
+	// legacy fields keep their existing compatibility synchronization.
 	if updatedRole != nil && s.CasbinManager != nil {
-		legacyPolicyFieldsChanged := command.RoleIDs != nil || command.Users != nil ||
+		legacyPolicyFieldsChanged := command.Users != nil ||
 			command.GroupIDs != nil || command.Domains != nil
-		if supportsRoleProjection && enabledChanged && !legacyPolicyFieldsChanged {
-			// Enabled/disabled transitions were enqueued per bound user. The
-			// worker recomputes the enabled role set and invalidates caches;
-			// legacy RemoveRole(roleID) cannot remove user→role.name edges.
-			return nil
-		}
-		if syncErr := s.CasbinManager.RemoveRole(ctx, updatedRole.OrganizationID, updatedRole.ID); syncErr != nil {
-			return apperrors.WrapInternal(syncErr, "patch role: casbin cleanup failed")
-		}
-		if syncErr := s.CasbinManager.SyncRole(ctx, updatedRole.OrganizationID, updatedRole); syncErr != nil {
-			return apperrors.WrapInternal(syncErr, "patch role: casbin sync failed")
+		if legacyPolicyFieldsChanged {
+			if syncErr := s.CasbinManager.RemoveRole(ctx, updatedRole.OrganizationID, updatedRole.ID); syncErr != nil {
+				return apperrors.WrapInternal(syncErr, "patch role: casbin cleanup failed")
+			}
+			if syncErr := s.CasbinManager.SyncRole(ctx, updatedRole.OrganizationID, updatedRole); syncErr != nil {
+				return apperrors.WrapInternal(syncErr, "patch role: casbin sync failed")
+			}
 		}
 	}
 

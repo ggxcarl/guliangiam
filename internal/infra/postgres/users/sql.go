@@ -363,6 +363,20 @@ WHERE ur.user_id = $1::uuid AND r.is_enabled = true
   AND COALESCE(ur.source, 'manual') <> 'iga_jit'
 ORDER BY r.name`
 
+	queryListOrdinaryRoleIDsForUser = `
+SELECT ur.role_id::text
+FROM guliangiam.user_role_bindings ur
+WHERE ur.user_id = $1::uuid
+  AND COALESCE(ur.source, 'manual') <> 'iga_jit'
+ORDER BY ur.role_id`
+
+	queryListActiveUserIDsByRoleIDs = `
+SELECT DISTINCT ur.user_id::text
+FROM guliangiam.user_role_bindings ur
+JOIN guliangiam.users u ON u.id = ur.user_id
+WHERE ur.role_id = ANY($1::uuid[]) AND u.deleted_at IS NULL
+ORDER BY ur.user_id::text`
+
 	queryListGroupMembershipsByUserIDs = `SELECT user_id, group_id FROM guliangiam.user_group_memberships WHERE user_id = ANY($1::uuid[])`
 
 	queryGetPasswordHistory = `
