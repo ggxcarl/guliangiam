@@ -50,6 +50,7 @@ import (
 	mysqlpayments "github.com/guliangiam/guliangiam/internal/infra/mysql/payments"
 	mysqlpermissions "github.com/guliangiam/guliangiam/internal/infra/mysql/permissions"
 	mysqlplans "github.com/guliangiam/guliangiam/internal/infra/mysql/plans"
+	mysqlplatformadmins "github.com/guliangiam/guliangiam/internal/infra/mysql/platform_admins"
 	mysqlpricings "github.com/guliangiam/guliangiam/internal/infra/mysql/pricings"
 	mysqlproducts "github.com/guliangiam/guliangiam/internal/infra/mysql/products"
 	mysqlproviders "github.com/guliangiam/guliangiam/internal/infra/mysql/providers"
@@ -218,17 +219,12 @@ func (u UnitOfWork) Plans() plans.Repository {
 	return mysqlplans.NewRepository(u.db)
 }
 
-// PlatformAdmins / PlatformAdminScopes / CrossTenantOps — mysql 后端暂不实现。
-// platform_admins + platform_admin_scopes 表依赖 Postgres RLS + SECURITY DEFINER
-// 函数（is_super_admin() / current_platform_admin_scopes()），
-// mysql 后端需要迁移至其他授权机制。返回 notImplemented repo 防止 panic。
-
 func (u UnitOfWork) PlatformAdmins() platformadmins.PlatformAdminRepository {
-	return notImplementedPlatformAdminRepo{}
+	return mysqlplatformadmins.NewRepository(u.db)
 }
 
 func (u UnitOfWork) PlatformAdminScopes() platformadmins.PlatformAdminScopeRepository {
-	return notImplementedPlatformAdminScopeRepo{}
+	return mysqlplatformadmins.NewScopeRepository(u.db)
 }
 
 func (u UnitOfWork) CrossTenantOps() crosstenantops.TicketRepository {
@@ -404,61 +400,6 @@ func (notImplementedTenantsRepo) DecommissionTopologies(ctx context.Context, org
 
 func (notImplementedTenantsRepo) PrimaryRegion(ctx context.Context) (*tenantinstances.Region, error) {
 	return nil, notImplementedTenantsRepo{}.notImpl()
-}
-
-// PlatformAdminRepository — MySQL 无 RLS，平台管理员 CRUD 未实现。
-type notImplementedPlatformAdminRepo struct{}
-
-func (notImplementedPlatformAdminRepo) notImpl() error {
-	return apperrors.NewUnimplemented("PlatformAdminRepository 在 MySQL 驱动上尚未实现（依赖 Postgres RLS）")
-}
-
-func (notImplementedPlatformAdminRepo) GetByID(ctx context.Context, id string) (*platformadmins.PlatformAdmin, error) {
-	return nil, notImplementedPlatformAdminRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminRepo) GetByUserID(ctx context.Context, userID string) (*platformadmins.PlatformAdmin, error) {
-	return nil, notImplementedPlatformAdminRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminRepo) List(ctx context.Context, opts platformadmins.ListOptions) ([]*platformadmins.PlatformAdmin, int64, error) {
-	return nil, 0, notImplementedPlatformAdminRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminRepo) Create(ctx context.Context, admin *platformadmins.PlatformAdmin) error {
-	return notImplementedPlatformAdminRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminRepo) Update(ctx context.Context, admin *platformadmins.PlatformAdmin) error {
-	return notImplementedPlatformAdminRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminRepo) SetActive(ctx context.Context, id string, active bool) error {
-	return notImplementedPlatformAdminRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminRepo) Delete(ctx context.Context, id string) error {
-	return notImplementedPlatformAdminRepo{}.notImpl()
-}
-
-// PlatformAdminScopeRepository — MySQL 无 RLS + SECURITY DEFINER。
-type notImplementedPlatformAdminScopeRepo struct{}
-
-func (notImplementedPlatformAdminScopeRepo) notImpl() error {
-	return apperrors.NewUnimplemented("PlatformAdminScopeRepository 在 MySQL 驱动上尚未实现（依赖 Postgres RLS + SECURITY DEFINER）")
-}
-
-func (notImplementedPlatformAdminScopeRepo) GetByID(ctx context.Context, id string) (*platformadmins.PlatformAdminScope, error) {
-	return nil, notImplementedPlatformAdminScopeRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminScopeRepo) ListByPlatformAdmin(ctx context.Context, adminID string, opts platformadmins.ScopeListOptions) ([]*platformadmins.PlatformAdminScope, error) {
-	return nil, notImplementedPlatformAdminScopeRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminScopeRepo) Create(ctx context.Context, scope *platformadmins.PlatformAdminScope) error {
-	return notImplementedPlatformAdminScopeRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminScopeRepo) Approve(ctx context.Context, scopeID, approverID string) error {
-	return notImplementedPlatformAdminScopeRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminScopeRepo) Delete(ctx context.Context, id string) error {
-	return notImplementedPlatformAdminScopeRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminScopeRepo) HasActiveScopeForTenant(ctx context.Context, adminID, tenantID string) (bool, error) {
-	return false, notImplementedPlatformAdminScopeRepo{}.notImpl()
 }
 
 // TicketRepository — 跨租户操作票依赖 RLS。

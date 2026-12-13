@@ -244,7 +244,16 @@ func TestPGHTTPPlatformAdminGovernanceAllScopeAndSelfProtection(t *testing.T) {
 	require.True(t, otherActive, "targeted denial must not deactivate another admin")
 
 	_, err = pool.Exec(ctx, `UPDATE guliangiam.platform_admin_scopes
-		SET scope_type='all', target_tenants='{}' WHERE id=$1::uuid`, actorScope)
+		SET is_bootstrap=false, approved_by=NULL, approved_at=NULL WHERE id=$1::uuid`, actorScope)
+	require.NoError(t, err)
+	require.Eventually(t, func() bool {
+		status, _ := request(http.MethodGet, "/api/v1/platform-admins", "", nil)
+		return status == http.StatusForbidden
+	}, 10*time.Second, 100*time.Millisecond)
+
+	_, err = pool.Exec(ctx, `UPDATE guliangiam.platform_admin_scopes
+		SET scope_type='all', target_tenants='{}', expires_at=NOW()+INTERVAL '1 hour',
+		    is_bootstrap=true, approved_by=$2::uuid, approved_at=NOW() WHERE id=$1::uuid`, actorScope, actorUser)
 	require.NoError(t, err)
 	require.Eventually(t, func() bool {
 		status, _ := request(http.MethodGet, "/api/v1/platform-admins", "", nil)

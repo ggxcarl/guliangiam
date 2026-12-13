@@ -252,6 +252,145 @@ func mysqlVerifyRequest(t *testing.T, client *http.Client, method, url, csrf, id
 	return resp
 }
 
+func TestMySQLHTTPPlatformAdminGovernanceAllScopeAndSelfProtection(t *testing.T) {
+	db := openMySQLVerifyDB(t)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	cleanupMySQLVerifyAdmin(t, db)
+	seedMySQLVerifyAdmin(t, ctx, db)
+	t.Cleanup(func() { cleanupMySQLVerifyAdmin(t, db) })
+
+	t.Setenv("DB_DRIVER", "mysql")
+	t.Setenv("MYSQL_DSN", os.Getenv("MYSQL_DSN"))
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("AUTO_MIGRATE", "false")
+	t.Setenv("AUTO_SEED", "false")
+	runtime, err := NewRuntimeFromEnv(ctx)
+	require.NoError(t, err)
+	t.Cleanup(runtime.Close)
+	server := httptest.NewServer(NewChiRouter(runtime))
+	defer server.Close()
+
+	jar, err := cookiejar.New(nil)
+	require.NoError(t, err)
+	client := &http.Client{Jar: jar, Timeout: 20 * time.Second}
+	csrfResp := mysqlVerifyRequest(t, client, http.MethodGet, server.URL+"/api/v1/auth/contact", "", "", nil)
+	_, _ = io.Copy(io.Discard, csrfResp.Body)
+	_ = csrfResp.Body.Close()
+	var csrf string
+	for _, cookie := range csrfResp.Cookies() {
+		if cookie.Name == "csrf_token" {
+			csrf = cookie.Value
+		}
+	}
+	require.NotEmpty(t, csrf)
+	loginResp := mysqlVerifyRequest(t, client, http.MethodPost, server.URL+"/api/v1/auth/login", csrf, "", map[string]string{
+		"applicationId": mysqlVerifyAppID, "organizationSlug": "mysql-verify",
+		"username": "mysql-admin", "password": mysqlVerifyPassword,
+	})
+	loginBody, _ := io.ReadAll(loginResp.Body)
+	_ = loginResp.Body.Close()
+	require.Equal(t, http.StatusOK, loginResp.StatusCode, string(loginBody))
+
+	otherJar, err := cookiejar.New(nil)
+	require.NoError(t, err)
+	otherClient := &http.Client{Jar: otherJar, Timeout: 20 * time.Second}
+	otherCSRFResp := mysqlVerifyRequest(t, otherClient, http.MethodGet, server.URL+"/api/v1/auth/contact", "", "", nil)
+	_, _ = io.Copy(io.Discard, otherCSRFResp.Body)
+	_ = otherCSRFResp.Body.Close()
+	var otherCSRF string
+	for _, cookie := range otherCSRFResp.Cookies() {
+		if cookie.Name == "csrf_token" {
+			otherCSRF = cookie.Value
+		}
+	}
+	require.NotEmpty(t, otherCSRF)
+	otherLoginResp := mysqlVerifyRequest(t, otherClient, http.MethodPost, server.URL+"/api/v1/auth/login", otherCSRF, "", map[string]string{
+		"applicationId": mysqlVerifyAppID, "organizationSlug": "mysql-verify",
+		"username": "mysql-approver", "password": mysqlVerifyPassword,
+	})
+	otherLoginBody, _ := io.ReadAll(otherLoginResp.Body)
+	_ = otherLoginResp.Body.Close()
+	require.Equal(t, http.StatusOK, otherLoginResp.StatusCode, string(otherLoginBody))
+
+	request := func(method, path, idempotency string, body any) (int, string) {
+		resp := mysqlVerifyRequest(t, client, method, server.URL+path, csrf, idempotency, body)
+		raw, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		require.NoError(t, readErr)
+		return resp.StatusCode, string(raw)
+	}
+	status, body := request(http.MethodGet, "/api/v1/platform-admins", "", nil)
+	require.Equal(t, http.StatusOK, status, body)
+	status, body = request(http.MethodGet, "/api/v1/platform-admin-scopes/"+mysqlVerifyScopeID, "", nil)
+	require.Equal(t, http.StatusOK, status, body)
+	status, body = request(http.MethodPost, "/api/v1/platform-admins/"+mysqlVerifyAdminID+":set-active",
+		"01a0ea76-0c00-7000-8000-00000000f030", map[string]any{"active": false})
+	require.Equal(t, http.StatusForbidden, status, body)
+	status, body = request(http.MethodDelete, "/api/v1/platform-admins/"+mysqlVerifyAdminID,
+		"01a0ea76-0c00-7000-8000-00000000f031", nil)
+	require.Equal(t, http.StatusForbidden, status, body)
+	var active bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT is_active FROM platform_admins WHERE id=?`, mysqlVerifyAdminID).Scan(&active))
+	require.True(t, active)
+	var activeSessions int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE user_id=? AND revoked_at IS NULL`, mysqlVerifyUserID).Scan(&activeSessions))
+	require.Greater(t, activeSessions, 0)
+
+	execMySQLVerifyFixture(t, ctx, db,
+		`UPDATE platform_admin_scopes SET scope_type='targeted', target_tenants=JSON_ARRAY(?) WHERE id=?`,
+		mysqlVerifyOrgID, mysqlVerifyScopeID)
+	require.Eventually(t, func() bool {
+		status, _ := request(http.MethodGet, "/api/v1/platform-admins", "", nil)
+		return status == http.StatusForbidden
+	}, 10*time.Second, 100*time.Millisecond)
+	routeCases := []struct {
+		method string
+		path   string
+		key    string
+		body   any
+	}{
+		{http.MethodGet, "/api/v1/platform-admins/" + mysqlVerifyAdminID, "", nil},
+		{http.MethodPost, "/api/v1/platform-admins", "01a0ea76-0c00-7000-8000-00000000f032", map[string]any{"userId": mysqlVerifyUser2ID}},
+		{http.MethodPatch, "/api/v1/platform-admins/" + mysqlVerifyAdmin2ID, "01a0ea76-0c00-7000-8000-00000000f033", map[string]any{}},
+		{http.MethodPost, "/api/v1/platform-admins/" + mysqlVerifyAdmin2ID + ":set-active", "01a0ea76-0c00-7000-8000-00000000f034", map[string]any{"active": false}},
+		{http.MethodDelete, "/api/v1/platform-admins/" + mysqlVerifyAdmin2ID, "01a0ea76-0c00-7000-8000-00000000f035", nil},
+		{http.MethodGet, "/api/v1/platform-admins/" + mysqlVerifyAdmin2ID + "/scopes", "", nil},
+		{http.MethodPost, "/api/v1/platform-admins/" + mysqlVerifyAdmin2ID + "/scopes", "01a0ea76-0c00-7000-8000-00000000f036", map[string]any{"scopeType": "targeted", "targetTenants": []string{mysqlVerifyOrgID}, "expiresAt": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}},
+		{http.MethodDelete, "/api/v1/platform-admin-scopes/" + mysqlVerifyScope2ID, "01a0ea76-0c00-7000-8000-00000000f037", nil},
+		{http.MethodPost, "/api/v1/platform-admin-scopes/" + mysqlVerifyScope2ID + ":approve", "01a0ea76-0c00-7000-8000-00000000f038", map[string]any{}},
+	}
+	for _, tc := range routeCases {
+		status, body = request(tc.method, tc.path, tc.key, tc.body)
+		require.Equal(t, http.StatusForbidden, status, "%s %s: %s", tc.method, tc.path, body)
+	}
+	execMySQLVerifyFixture(t, ctx, db, `UPDATE platform_admin_scopes SET is_bootstrap=false WHERE id=?`, mysqlVerifyScopeID)
+	require.Eventually(t, func() bool {
+		status, _ := request(http.MethodGet, "/api/v1/platform-admins", "", nil)
+		return status == http.StatusForbidden
+	}, 10*time.Second, 100*time.Millisecond)
+	execMySQLVerifyFixture(t, ctx, db,
+		`UPDATE platform_admin_scopes SET scope_type='all', target_tenants=JSON_ARRAY(), expires_at=DATE_ADD(NOW(6), INTERVAL 1 HOUR), is_bootstrap=true WHERE id=?`, mysqlVerifyScopeID)
+	require.Eventually(t, func() bool {
+		status, _ := request(http.MethodGet, "/api/v1/platform-admins", "", nil)
+		return status == http.StatusOK
+	}, 10*time.Second, 100*time.Millisecond)
+	status, body = request(http.MethodPost, "/api/v1/platform-admins/"+mysqlVerifyAdmin2ID+":set-active",
+		"01a0ea76-0c00-7000-8000-00000000f039", map[string]any{"active": false})
+	require.Equal(t, http.StatusOK, status, body)
+	accountResp, err := otherClient.Get(server.URL + "/api/v1/auth/account")
+	require.NoError(t, err)
+	_, _ = io.Copy(io.Discard, accountResp.Body)
+	_ = accountResp.Body.Close()
+	require.Equal(t, http.StatusUnauthorized, accountResp.StatusCode)
+	var otherActive bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT is_active FROM platform_admins WHERE id=?`, mysqlVerifyAdmin2ID).Scan(&otherActive))
+	require.False(t, otherActive)
+	var otherActiveSessions int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE user_id=? AND revoked_at IS NULL`, mysqlVerifyUser2ID).Scan(&otherActiveSessions))
+	require.Zero(t, otherActiveSessions)
+}
+
 func TestMySQLHTTPProviderConfigMaskingAndTenantScope(t *testing.T) {
 	db := openMySQLVerifyDB(t)
 	t.Cleanup(func() { _ = db.Close() })
