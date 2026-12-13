@@ -48,6 +48,7 @@ const (
 	mysqlVerifyMfaAccessID  = "01a0ea76-0c00-7000-8000-00000000f023"
 	mysqlVerifyMfaRefreshID = "01a0ea76-0c00-7000-8000-00000000f024"
 	mysqlVerifyMfaDeviceID  = "01a0ea76-0c00-7000-8000-00000000f025"
+	mysqlVerifyContactID    = "01a0ea76-0c00-7000-8000-00000000f026"
 	mysqlVerifyPassword     = "MySQL-Verify-2026!"
 )
 
@@ -193,6 +194,7 @@ func cleanupMySQLVerifyAdmin(t *testing.T, db *sql.DB) {
 		{`DELETE FROM models WHERE id = ?`, []any{mysqlVerifyModelID}},
 		{`DELETE FROM platform_admin_scopes WHERE platform_admin_id IN (?, ?)`, []any{mysqlVerifyAdminID, mysqlVerifyAdmin2ID}},
 		{`DELETE FROM platform_admins WHERE id IN (?, ?)`, []any{mysqlVerifyAdminID, mysqlVerifyAdmin2ID}},
+		{`DELETE FROM verifications WHERE id = ? OR organization_id = ?`, []any{mysqlVerifyContactID, mysqlVerifyOrgID}},
 		{`DELETE FROM trusted_devices WHERE user_id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
 		{`DELETE FROM access_tokens WHERE user_id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
 		{`DELETE FROM refresh_tokens WHERE user_id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
@@ -513,6 +515,11 @@ func TestMySQLHTTPMfaFactorRemovalRevokesTargetSessions(t *testing.T) {
 		VALUES (?, ?, ?, ?, ?, ?, DATE_ADD(NOW(6), INTERVAL 1 DAY))`,
 		mysqlVerifyMfaDeviceID, mysqlVerifyOrgID, mysqlVerifyMfaUserID,
 		strings.Repeat("a", 64), []byte("test-public-key"), strings.Repeat("b", 64))
+	newEmail := "mfa-user-new@example.test"
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO verifications
+		(id, organization_id, type, recipient, code, status, expires_at)
+		VALUES (?, ?, 'email', ?, '123456', 'pending', DATE_ADD(NOW(6), INTERVAL 10 MINUTE))`,
+		mysqlVerifyContactID, mysqlVerifyOrgID, newEmail)
 
 	t.Setenv("DB_DRIVER", "mysql")
 	t.Setenv("MYSQL_DSN", os.Getenv("MYSQL_DSN"))
@@ -565,8 +572,20 @@ func TestMySQLHTTPMfaFactorRemovalRevokesTargetSessions(t *testing.T) {
 	login(userClient, userCSRF, "mysql-mfa-user")
 	assertAccountStatus(userClient, userCSRF, http.StatusOK)
 
-	// Login updates last_signin_at and advances users.revision; use the current
-	// row version just as the detail page would after refreshing.
+	bindResp := mysqlVerifyRequest(t, userClient, http.MethodPatch, server.URL+"/api/v1/auth/account",
+		userCSRF, "", map[string]any{"email": "mfa-user-new@example.test", "verificationCode": "123456"})
+	bindBody, readErr := io.ReadAll(bindResp.Body)
+	_ = bindResp.Body.Close()
+	require.NoError(t, readErr)
+	require.Equal(t, http.StatusOK, bindResp.StatusCode, string(bindBody))
+	var boundEmail string
+	var emailVerified bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT p.email, p.email_verified FROM user_profiles p WHERE p.user_id=?`, mysqlVerifyMfaUserID).Scan(&boundEmail, &emailVerified))
+	require.Equal(t, "mfa-user-new@example.test", boundEmail)
+	require.True(t, emailVerified)
+
+	// Login updates last_signin_at and the account PATCH advances users.revision;
+	// use the current row version just as the detail page would after refreshing.
 	var mfaRevision int64
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT revision FROM users WHERE id=?`, mysqlVerifyMfaUserID).Scan(&mfaRevision))
 	putResp := mysqlVerifyRequest(t, adminClient, http.MethodPut,

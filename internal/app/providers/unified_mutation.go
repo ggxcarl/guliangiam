@@ -76,6 +76,7 @@ func (s *UnifiedService) Patch(ctx context.Context, command PatchProviderCommand
 			secretCommand := *command.Secret
 			secretCommand.ID = provider.Registration.ID
 			secretCommand.Family = string(provider.Registration.Family)
+			secretCommand.OrganizationID = command.OrganizationID
 			if secretCommand.SecretType == "" {
 				secretCommand.SecretType = defaultSecretType(provider.Registration.Family)
 			}
@@ -305,9 +306,14 @@ func (s *UnifiedService) RotateSecret(ctx context.Context, command RotateProvide
 	var result *RotateProviderSecretResult
 	rotatedOrganizationID := ""
 	err := s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
-		provider, err := s.loadProviderTx(ctx, tx, command.ID, command.Family, "")
+		provider, err := s.loadProviderTx(ctx, tx, command.ID, command.Family, command.OrganizationID)
 		if err != nil {
 			return err
+		}
+		if command.OrganizationID != "" {
+			if err := ensureProviderTenantScope(ctx, provider.Registration.OrganizationID, command.OrganizationID); err != nil {
+				return err
+			}
 		}
 		if err := rejectDelegatedIdentityProvider(provider); err != nil {
 			return err

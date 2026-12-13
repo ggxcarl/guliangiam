@@ -105,10 +105,20 @@ func (s *Service) UpdateAccount(ctx context.Context, command UpdateAccountComman
 		}
 		profile.UserID = user.ID
 
+		// UpdateProfile is a full-row upsert. Guard the aggregate with the
+		// revision read at the start of this transaction so a concurrent admin
+		// profile/contact/MFA write cannot be overwritten by this stale snapshot.
+		// The client does not supply a revision: this is a read-then-write CAS
+		// inside the use case, preserving the existing PATCH /auth/account contract.
+		user.Profile = profile
+		user.UpdatedAt = s.Clock.Now()
+		user.Revision++
+		if err := tx.Users().UpdateForOrganization(ctx, user, organization.ID); err != nil {
+			return err
+		}
 		if err := tx.Users().UpdateProfile(ctx, &profile); err != nil {
 			return err
 		}
-		user.Profile = profile
 
 		if err := s.embedAuditOutboxPlain(
 			tx,

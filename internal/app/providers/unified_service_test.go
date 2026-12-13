@@ -370,6 +370,24 @@ func TestUnifiedServiceRotateSecretAdvancesVersionWithoutPlaintextResult(t *test
 	assert.NotContains(t, string(outbox.items[1].Payload), "rotated-secret")
 }
 
+func TestUnifiedRotateSecretRejectsCrossTenantBeforeWrite(t *testing.T) {
+	now := time.Date(2026, 10, 27, 8, 0, 0, 0, time.UTC)
+	svc, repo, records, outbox := newUnifiedTestService(now)
+	_, err := svc.CreateProvider(context.Background(), createIdentityCommand("initial-secret"))
+	require.NoError(t, err)
+	recordsBefore, outboxBefore := len(records.items), len(outbox.items)
+
+	_, err = svc.Unified.RotateSecret(context.Background(), RotateProviderSecretCommand{
+		ID: "provider-1", Family: "identity", OrganizationID: "org-other",
+		Plaintext: "rotated-secret", Revision: 1,
+	})
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeNotFound, apperrors.FromError(err).Code)
+	assert.Len(t, repo.secretStatus, 1)
+	assert.Len(t, records.items, recordsBefore)
+	assert.Len(t, outbox.items, outboxBefore)
+}
+
 func TestUnifiedServicePaymentRotationProviderAnchor(t *testing.T) {
 	now := time.Date(2026, 10, 27, 8, 0, 0, 0, time.UTC)
 	tests := []struct {

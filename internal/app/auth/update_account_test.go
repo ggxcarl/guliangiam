@@ -83,6 +83,28 @@ func TestUpdateAccount_BindsVerifiedEmailAndPreservesOtherFlag(t *testing.T) {
 	assert.True(t, profile.PhoneVerified, "email binding must not clear phone verification")
 }
 
+func TestUpdateAccount_StaleAggregateDoesNotOverwriteConcurrentProfile(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	user := newTestUser()
+	users := newQRTestUserRepository(user)
+	users.updateForOrganizationErr = apperrors.NewRevisionMismatch("user", 2)
+	verifRepo := verifmock.NewMockRepository(ctrl)
+	svc := newTestService(&loginTestUnitOfWork{
+		orgRepo:   newQRTestOrgRepository(newTestOrg()),
+		userRepo:  users,
+		verifRepo: verifRepo,
+	})
+
+	displayName := "stale overwrite"
+	_, err := svc.UpdateAccount(context.Background(), UpdateAccountCommand{
+		OrganizationSlug: testOrgSlug,
+		Username:         testUsername,
+		DisplayName:      &displayName,
+	})
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodePreconditionFailed, apperrors.FromError(err).Code)
+}
+
 func TestUpdateAccount_RequiresVerificationCodeForContactBinding(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	user := newTestUser()

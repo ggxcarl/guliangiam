@@ -327,8 +327,9 @@ type loginTestUserRepository struct {
 	callLog            *loginTestCallLog
 	// revisionGuard 打开后，Update 复刻生产仓储的乐观锁约定：入参 revision
 	// 必须等于载入时的 revision+1（SQL 用 Revision-1 作为 WHERE 值）。
-	revisionGuard   bool
-	loadedRevisions map[string]int64
+	revisionGuard            bool
+	loadedRevisions          map[string]int64
+	updateForOrganizationErr error
 }
 
 func (r *loginTestUserRepository) recordLoadedRevision(user *userdomain.User) {
@@ -450,6 +451,9 @@ func (r *loginTestUserRepository) Update(ctx context.Context, user *userdomain.U
 	return nil
 }
 func (r *loginTestUserRepository) UpdateForOrganization(ctx context.Context, user *userdomain.User, organizationID string) error {
+	if r.updateForOrganizationErr != nil {
+		return r.updateForOrganizationErr
+	}
 	return r.Update(ctx, user)
 }
 func (r *loginTestUserRepository) UpdateProfile(ctx context.Context, profile *userdomain.UserProfile) error {
