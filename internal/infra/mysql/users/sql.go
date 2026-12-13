@@ -220,7 +220,7 @@ ON DUPLICATE KEY UPDATE
 UPDATE ` + "`user_profiles`" + ` p
 JOIN ` + "`users`" + ` u ON u.id = p.user_id
 SET p.email_verified = TRUE, p.updated_at = NOW(6)
-WHERE p.user_id = ? AND u.organization_id = ? AND p.email = ? AND u.deleted_at IS NULL`
+WHERE p.user_id = ? AND u.organization_id = ? AND LOWER(p.email) = LOWER(?) AND u.deleted_at IS NULL`
 	queryMarkPhoneContactVerified = `
 UPDATE ` + "`user_profiles`" + ` p
 JOIN ` + "`users`" + ` u ON u.id = p.user_id
@@ -233,7 +233,7 @@ WHERE p.user_id = ? AND u.organization_id = ? AND p.phone = ? AND u.deleted_at I
 SELECT 1
 FROM ` + "`user_profiles`" + ` p
 JOIN ` + "`users`" + ` u ON u.id = p.user_id
-WHERE p.user_id = ? AND u.organization_id = ? AND p.email = ? AND u.deleted_at IS NULL`
+WHERE p.user_id = ? AND u.organization_id = ? AND LOWER(p.email) = LOWER(?) AND u.deleted_at IS NULL`
 	queryPhoneContactForVerification = `
 SELECT 1
 FROM ` + "`user_profiles`" + ` p

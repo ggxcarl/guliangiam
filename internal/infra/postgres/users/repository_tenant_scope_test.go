@@ -40,7 +40,7 @@ func TestUsers_MarkContactVerified_GuardsTenantAndCurrentRecipient(t *testing.T)
 		otherCheck    string
 		untouchedFlag string
 	}{
-		{channel: "email", column: "email_verified = TRUE", otherCheck: "AND email = $3", untouchedFlag: "phone_verified"},
+		{channel: "email", column: "email_verified = TRUE", otherCheck: "AND LOWER(email) = LOWER($3)", untouchedFlag: "phone_verified"},
 		{channel: "phone", column: "phone_verified = TRUE", otherCheck: "AND phone = $3", untouchedFlag: "email_verified"},
 	}
 	for _, tt := range tests {

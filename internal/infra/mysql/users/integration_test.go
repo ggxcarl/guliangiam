@@ -67,7 +67,7 @@ func TestIntegration_ContactVerificationGuardsCurrentRecipient(t *testing.T) {
 	}
 
 	orgID, userID := uuid.NewString(), uuid.NewString()
-	email := "contact-" + userID[:8] + "@example.test"
+	email := "Contact-" + userID[:8] + "@Example.test"
 	phone := "+86139" + userID[:8]
 	tx, err := db.BeginTx(ctx, nil)
 	require.NoError(t, err)
@@ -80,7 +80,7 @@ func TestIntegration_ContactVerificationGuardsCurrentRecipient(t *testing.T) {
 	require.NoError(t, err)
 
 	repo := NewRepository(tx)
-	require.NoError(t, repo.MarkContactVerifiedForOrganization(ctx, userID, orgID, "email", email))
+	require.NoError(t, repo.MarkContactVerifiedForOrganization(ctx, userID, orgID, "email", strings.ToLower(email)))
 	var emailVerified, phoneVerified bool
 	require.NoError(t, tx.QueryRowContext(ctx, "SELECT email_verified, phone_verified FROM `user_profiles` WHERE user_id = ?", userID).Scan(&emailVerified, &phoneVerified))
 	require.True(t, emailVerified)
@@ -88,7 +88,7 @@ func TestIntegration_ContactVerificationGuardsCurrentRecipient(t *testing.T) {
 
 	// Repeating the same already-verified update affects zero rows in MySQL;
 	// the guarded lookup must still treat it as success.
-	require.NoError(t, repo.MarkContactVerifiedForOrganization(ctx, userID, orgID, "email", email))
+	require.NoError(t, repo.MarkContactVerifiedForOrganization(ctx, userID, orgID, "email", strings.ToLower(email)))
 
 	err = repo.MarkContactVerifiedForOrganization(ctx, userID, orgID, "email", "stale-"+email)
 	var appErr *apperrors.Error

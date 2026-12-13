@@ -212,7 +212,7 @@ DO UPDATE SET
 	queryMarkEmailContactVerified = `UPDATE guliangiam.user_profiles
 SET email_verified = TRUE, updated_at = now()
 WHERE user_id = $1::uuid
-  AND email = $3
+  AND LOWER(email) = LOWER($3)
   AND EXISTS (
       SELECT 1 FROM guliangiam.users
       WHERE id = $1::uuid AND organization_id = guliangiam.resolve_org_id($2) AND deleted_at IS NULL

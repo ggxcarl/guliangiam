@@ -46,7 +46,7 @@ func TestUserContactVerification_RealRLS(t *testing.T) {
 	}
 
 	orgID, userID := uuid.NewString(), uuid.NewString()
-	email := "contact-" + userID[:8] + "@example.test"
+	email := "Contact-" + userID[:8] + "@Example.test"
 	phone := "+86139" + userID[:8]
 	tx, err := pool.Begin(ctx)
 	require.NoError(t, err)
@@ -61,7 +61,7 @@ func TestUserContactVerification_RealRLS(t *testing.T) {
 	require.NoError(t, err)
 
 	repo := NewRepository(tx)
-	require.NoError(t, repo.MarkContactVerifiedForOrganization(ctx, userID, orgID, "email", email))
+	require.NoError(t, repo.MarkContactVerifiedForOrganization(ctx, userID, orgID, "email", strings.ToLower(email)))
 	var emailVerified, phoneVerified bool
 	require.NoError(t, tx.QueryRow(ctx, `SELECT email_verified, phone_verified FROM guliangiam.user_profiles WHERE user_id = $1`, userID).Scan(&emailVerified, &phoneVerified))
 	require.True(t, emailVerified)
