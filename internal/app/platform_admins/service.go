@@ -37,10 +37,15 @@ type (
 	SetActiveCommand struct {
 		ID     string
 		Active bool
+		// ActorUserID is the trusted session user id. When present, a verified
+		// all-scope operator cannot deactivate their own platform-admin identity.
+		ActorUserID string
 	}
 
 	DeletePlatformAdminCommand struct {
 		ID string
+		// ActorUserID is the trusted session user id; see SetActiveCommand.
+		ActorUserID string
 	}
 
 	ListPlatformAdminsQuery struct {
@@ -215,6 +220,9 @@ func (s *Service) SetActive(ctx context.Context, cmd SetActiveCommand) error {
 			return err
 		}
 		userID = admin.UserID
+		if !cmd.Active && cmd.ActorUserID != "" && admin.UserID == cmd.ActorUserID {
+			return platformerrors.NewForbidden("platform administrators cannot deactivate their own admin identity")
+		}
 		if err := tx.PlatformAdmins().SetActive(ctx, cmd.ID, cmd.Active); err != nil {
 			return err
 		}
@@ -266,6 +274,9 @@ func (s *Service) DeletePlatformAdmin(ctx context.Context, cmd DeletePlatformAdm
 			return err
 		}
 		userID = admin.UserID
+		if cmd.ActorUserID != "" && admin.UserID == cmd.ActorUserID {
+			return platformerrors.NewForbidden("platform administrators cannot delete their own admin identity")
+		}
 		if err := tx.PlatformAdmins().Delete(ctx, cmd.ID); err != nil {
 			return err
 		}

@@ -5,6 +5,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	appplatformadmins "github.com/guliangiam/guliangiam/internal/app/platform_admins"
+	authtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/auth"
 	"github.com/guliangiam/guliangiam/internal/transport/http/presenter"
 	"github.com/guliangiam/guliangiam/internal/transport/http/route"
 )
@@ -12,6 +13,13 @@ import (
 // RegisterChiRoutes 注册平台管理员管理面路由（管理面分组，PEP + ScopeAuthorizer
 // 已在上游 middleware 链生效；未授权角色默认拒绝）。
 func RegisterChiRoutes(router chi.Router, handler Handler) {
+	router.Group(func(protected chi.Router) {
+		protected.Use(authtransport.RequireAllScopePlatformAdmin)
+		registerChiRoutes(protected, handler)
+	})
+}
+
+func registerChiRoutes(router chi.Router, handler Handler) {
 	router.Get("/api/v1/platform-admins", func(w http.ResponseWriter, r *http.Request) {
 		response, err := handler.List(r.Context(), listQuery(r))
 		if err != nil {

@@ -39,6 +39,30 @@ func RequirePlatformAdmin(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// RequireAllScopePlatformAdmin guards instance-level platform administration
+// surfaces. Unlike RequirePlatformAdmin, principal membership is not enough:
+// the request-time AdminScope must be explicitly all. targeted/none/unknown
+// and requests that bypassed scope classification are rejected fail-closed.
+func RequireAllScopePlatformAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		session, ok := SessionContextFromContext(r.Context())
+		if !ok || strings.TrimSpace(session.UserID) == "" {
+			route.WriteError(w, r, apperrors.NewUnauthorized("authentication required"))
+			return
+		}
+		if session.PrincipalType != string(scopeauthorizer.PrincipalPlatformAdmin) {
+			route.WriteError(w, r, apperrors.NewForbidden("platform administrator privileges required"))
+			return
+		}
+		scope, classified := scopeauthorizer.AdminScopeFromContext(r.Context())
+		if !classified || !scope.GrantsAllTenants() {
+			route.WriteError(w, r, apperrors.NewForbidden("all-scope platform administrator required"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // GlobalListOrganizationFilter returns the only organization filter a
 // /api/v1/global/* list may use. Empty string means cross-tenant listing and is
 // returned only for a verified all-scope administrator or an already elevated

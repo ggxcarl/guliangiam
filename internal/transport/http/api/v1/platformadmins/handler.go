@@ -202,7 +202,11 @@ func (h Handler) SetActive(ctx context.Context, id string, active *bool) error {
 	if active == nil {
 		return apperrors.NewInvalidArgument("active is required")
 	}
-	return h.Service.SetActive(ctx, appplatformadmins.SetActiveCommand{ID: id, Active: *active})
+	actorUserID, err := operatorUserID(ctx)
+	if err != nil {
+		return err
+	}
+	return h.Service.SetActive(ctx, appplatformadmins.SetActiveCommand{ID: id, Active: *active, ActorUserID: actorUserID})
 }
 
 // Delete 硬删除平台管理员（不可逆；app 层同事务吊销会话）。
@@ -213,7 +217,11 @@ func (h Handler) Delete(ctx context.Context, id string) error {
 	if err := validateID(id); err != nil {
 		return err
 	}
-	return h.Service.DeletePlatformAdmin(ctx, appplatformadmins.DeletePlatformAdminCommand{ID: id})
+	actorUserID, err := operatorUserID(ctx)
+	if err != nil {
+		return err
+	}
+	return h.Service.DeletePlatformAdmin(ctx, appplatformadmins.DeletePlatformAdminCommand{ID: id, ActorUserID: actorUserID})
 }
 
 // ListScopes 列出指定平台管理员的作用域。
