@@ -2,6 +2,7 @@ package payments
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -394,6 +395,12 @@ func (r *RefundOrchestrator) Execute(ctx context.Context, paymentID, organizatio
 	refund.UpdatedAt = r.Clock.Now()
 	changed, err := r.Refunds.TransitionStateFrom(ctx, refund, domain.RefundStateRequested)
 	if err != nil {
+		// Keep typed 404/412 from the conditional repository write; wrapping
+		// every error as internal turns a lost race into a 500.
+		var appErr *apperrors.Error
+		if errors.As(err, &appErr) {
+			return nil, err
+		}
 		return nil, apperrors.WrapInternalf(err, "update refund after channel call")
 	}
 	if !changed {

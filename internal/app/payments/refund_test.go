@@ -240,6 +240,32 @@ func TestRefundOrchestrator_StaleResultReturnsCurrentRefund(t *testing.T) {
 	assert.Same(t, current, refund, "lost transition must not return the stale channel result")
 }
 
+func TestRefundOrchestrator_TransitionTypedErrorPreservesStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code apperrors.Code
+	}{
+		{name: "revision conflict", err: apperrors.NewRevisionMismatch("refund", 4), code: apperrors.CodePreconditionFailed},
+		{name: "cross tenant or missing", err: apperrors.NewNotFound("refund not found"), code: apperrors.CodeNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refs := &stubRefundsRepo{updateErr: tc.err}
+			reg := NewGatewayRegistry()
+			reg.Register("stripe", &stubGateway{})
+			o := &RefundOrchestrator{
+				UUID: uuid.V7Generator{}, Clock: clock.SystemClock{},
+				Payments: refundOrgPayments("org-1"), Refunds: refs, Registry: reg,
+				LockPayment: func(ctx context.Context, paymentID string) (*domain.LockedPayment, error) {
+					return &domain.LockedPayment{Price: 100, Status: domain.StateSucceeded, Provider: "stripe"}, nil
+				},
+			}
+			_, err := o.Execute(context.Background(), "pay-1", "org-1", 20, "")
+			assert.Equal(t, tc.code, apperrors.FromError(err).Code)
+		})
+	}
+}
+
 func TestRefundOrchestrator_ChannelFailureMarksRefundFailed(t *testing.T) {
 	refs := &stubRefundsRepo{}
 	reg := NewGatewayRegistry()
