@@ -56,6 +56,7 @@ const (
 	mysqlVerifyJITRolePolID = "01a0ea76-0c00-7000-8000-00000000f02b"
 	mysqlVerifyJITLegacyGID = "01a0ea76-0c00-7000-8000-00000000f02c"
 	mysqlVerifyJITEventID   = "01a0ea76-0c00-7000-8000-00000000f02d"
+	mysqlVerifyJITRevokeKey = "01a0ea76-0c00-7000-8000-00000000f02e"
 	mysqlVerifyPassword     = "MySQL-Verify-2026!"
 )
 
@@ -693,26 +694,35 @@ func TestMySQLHTTPJITRoleDoesNotGrantOrdinaryInheritance(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM casbin_rules WHERE id=? AND ptype='g'`, mysqlVerifyJITLegacyGID).Scan(&legacyEdges))
 	require.Zero(t, legacyEdges)
 
-	jar, err := cookiejar.New(nil)
-	require.NoError(t, err)
-	client := &http.Client{Jar: jar, Timeout: 20 * time.Second}
-	csrfResp := mysqlVerifyRequest(t, client, http.MethodGet, server.URL+"/api/v1/auth/contact", "", "", nil)
-	_, _ = io.Copy(io.Discard, csrfResp.Body)
-	_ = csrfResp.Body.Close()
-	var csrf string
-	for _, cookie := range csrfResp.Cookies() {
-		if cookie.Name == "csrf_token" {
-			csrf = cookie.Value
+	newClientAndCSRF := func() (*http.Client, string) {
+		jar, jarErr := cookiejar.New(nil)
+		require.NoError(t, jarErr)
+		client := &http.Client{Jar: jar, Timeout: 20 * time.Second}
+		csrfResp := mysqlVerifyRequest(t, client, http.MethodGet, server.URL+"/api/v1/auth/contact", "", "", nil)
+		_, _ = io.Copy(io.Discard, csrfResp.Body)
+		_ = csrfResp.Body.Close()
+		var csrf string
+		for _, cookie := range csrfResp.Cookies() {
+			if cookie.Name == "csrf_token" {
+				csrf = cookie.Value
+			}
 		}
+		require.NotEmpty(t, csrf)
+		return client, csrf
 	}
-	require.NotEmpty(t, csrf)
-	loginResp := mysqlVerifyRequest(t, client, http.MethodPost, server.URL+"/api/v1/auth/login", csrf, "", map[string]string{
-		"applicationId": mysqlVerifyAppID, "organizationSlug": "mysql-verify",
-		"username": "mysql-jit-user", "password": mysqlVerifyPassword,
-	})
-	loginBody, _ := io.ReadAll(loginResp.Body)
-	_ = loginResp.Body.Close()
-	require.Equal(t, http.StatusOK, loginResp.StatusCode, string(loginBody))
+	login := func(client *http.Client, csrf, username string) {
+		loginResp := mysqlVerifyRequest(t, client, http.MethodPost, server.URL+"/api/v1/auth/login", csrf, "", map[string]string{
+			"applicationId": mysqlVerifyAppID, "organizationSlug": "mysql-verify",
+			"username": username, "password": mysqlVerifyPassword,
+		})
+		loginBody, _ := io.ReadAll(loginResp.Body)
+		_ = loginResp.Body.Close()
+		require.Equal(t, http.StatusOK, loginResp.StatusCode, string(loginBody))
+	}
+	client, csrf := newClientAndCSRF()
+	login(client, csrf, "mysql-jit-user")
+	adminClient, adminCSRF := newClientAndCSRF()
+	login(adminClient, adminCSRF, "mysql-admin")
 
 	getStatus := func(path string) int {
 		resp := mysqlVerifyRequest(t, client, http.MethodGet, server.URL+path, csrf, "", nil)
@@ -730,6 +740,23 @@ func TestMySQLHTTPJITRoleDoesNotGrantOrdinaryInheritance(t *testing.T) {
 		"matching privileged lifecycle and declared users:read policy must allow")
 	require.Equal(t, http.StatusForbidden, getStatus("/api/v1/roles?organizationId="+mysqlVerifyOrgID),
 		"JIT grant must not expand beyond its declared resource/action")
+
+	revokeResp := mysqlVerifyRequest(t, adminClient, http.MethodPatch,
+		server.URL+"/api/v1/iga/access-lifecycle/"+mysqlVerifyJITLifeID+"/status?organizationId="+mysqlVerifyOrgID,
+		adminCSRF, mysqlVerifyJITRevokeKey, map[string]any{"status": "revoked"})
+	revokeBody, _ := io.ReadAll(revokeResp.Body)
+	_ = revokeResp.Body.Close()
+	require.Equal(t, http.StatusOK, revokeResp.StatusCode, string(revokeBody))
+	require.Eventually(t, func() bool {
+		return getStatus("/api/v1/auth/account") == http.StatusUnauthorized
+	}, 10*time.Second, 50*time.Millisecond, "privileged session must be revoked by lifecycle reclaim")
+	var remainingBindings, remainingPolicies, revokedSessions int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM user_role_bindings WHERE lifecycle_id=?`, mysqlVerifyJITLifeID).Scan(&remainingBindings))
+	require.Zero(t, remainingBindings)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM casbin_rules WHERE id=? AND ptype='p'`, mysqlVerifyJITPolicyID).Scan(&remainingPolicies))
+	require.Zero(t, remainingPolicies)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM sessions WHERE id=? AND revoked_at IS NOT NULL AND is_privileged=false`, sessionID).Scan(&revokedSessions))
+	require.Equal(t, 1, revokedSessions)
 }
 
 func TestMySQLHTTPLoginManagementReadAndPaymentConfig(t *testing.T) {
