@@ -44,6 +44,26 @@ func (r Repository) LockRoleBindingsByUser(ctx context.Context, userID string) e
 	return rows.Err()
 }
 
+// ListActiveUserIDsByRole returns direct, non-deleted binding subjects for
+// role enable/disable fan-out. The projection itself reloads each user's
+// current enabled role set, so no role list is embedded in the event.
+func (r Repository) ListActiveUserIDsByRole(ctx context.Context, roleID string) ([]string, error) {
+	rows, err := r.db.Query(ctx, queryListActiveUserIDsByRole, roleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (r Repository) ListRoleBindingsByUser(ctx context.Context, userID string) ([]domain.UserRoleBinding, error) {
 	rows, err := r.db.Query(ctx, queryListRoleBindingsByUser, userID)
 	if err != nil {

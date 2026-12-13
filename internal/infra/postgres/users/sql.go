@@ -331,6 +331,12 @@ ON CONFLICT (user_id) DO UPDATE SET
 	queryInsertUserRoleBindingIgnore = `INSERT INTO guliangiam.user_role_bindings (user_id, role_id) VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING`
 	queryDeleteSingleUserRoleBinding = `DELETE FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid AND role_id = $2::uuid`
 	queryListRoleBindingsByUser      = `SELECT user_id, role_id FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid`
+	queryListActiveUserIDsByRole     = `
+SELECT ur.user_id::text
+FROM guliangiam.user_role_bindings ur
+JOIN guliangiam.users u ON u.id = ur.user_id
+WHERE ur.role_id = $1::uuid AND u.deleted_at IS NULL
+ORDER BY ur.user_id`
 	queryLockRoleBindingsForUser = `
 SELECT r.id::text
 FROM guliangiam.user_role_bindings ur

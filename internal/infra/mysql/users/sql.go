@@ -283,7 +283,13 @@ ON DUPLICATE KEY UPDATE
 	queryDeleteUser = `UPDATE ` + "`users`" + ` SET deleted_at = NOW(), is_deleted = true, updated_at = NOW() WHERE id = ? AND organization_id = ? AND deleted_at IS NULL`
 
 	queryListRoleBindingsByUserIDs = `SELECT user_id, role_id FROM ` + "`user_role_bindings`" + ` WHERE user_id IN (PLACEHOLDER_IDS)`
-	queryListRoleNamesForUser      = `
+	queryListActiveUserIDsByRole   = `
+SELECT ur.user_id
+FROM ` + "`user_role_bindings`" + ` ur
+JOIN ` + "`users`" + ` u ON u.id = ur.user_id
+WHERE ur.role_id = ? AND u.deleted_at IS NULL
+ORDER BY ur.user_id`
+	queryListRoleNamesForUser = `
 SELECT r.name
 FROM ` + "`user_role_bindings`" + ` ur
 JOIN ` + "`roles`" + ` r ON ur.role_id = r.id

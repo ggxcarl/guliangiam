@@ -149,6 +149,25 @@ func (r Repository) LockRoleBindingsByUser(ctx context.Context, userID string) e
 	return rows.Err()
 }
 
+// ListActiveUserIDsByRole lists non-deleted direct binding subjects for role
+// enable/disable projection fan-out.
+func (r Repository) ListActiveUserIDsByRole(ctx context.Context, roleID string) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, queryListActiveUserIDsByRole, roleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (r Repository) ListRoleBindingsByUserIDs(ctx context.Context, userIDs []string) (map[string][]domain.UserRoleBinding, error) {
 	if len(userIDs) == 0 {
 		return map[string][]domain.UserRoleBinding{}, nil

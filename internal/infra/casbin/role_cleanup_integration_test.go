@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	roleinfra "github.com/guliangiam/guliangiam/internal/infra/postgres/roles"
+	userinfra "github.com/guliangiam/guliangiam/internal/infra/postgres/users"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
@@ -128,4 +129,44 @@ VALUES ($1, $2, $3, 'reuse-check', true)`, reusedRoleID, orgID, roleName)
 	require.NoError(t, roleRepo.DeleteStaleRoleNameGroupings(ctx, orgID, roleName))
 	require.NoError(t, pool.QueryRow(ctx, `SELECT COUNT(*) FROM guliangiam.casbin_rules WHERE enforcer_id=$1 AND ptype='g' AND v1=$2`, enforcerID, roleName).Scan(&remainingUserRole))
 	require.Zero(t, remainingUserRole)
+
+	// Exercise the same read/replace sequence as the enable/disable outbox
+	// worker against real role enabled predicates and Casbin enforcement.
+	userID := uuid.NewString()
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.users (id, organization_id, username) VALUES ($1,$2,$3)`, userID, orgID, username)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.roles (id, organization_id, name, display_name, is_enabled) VALUES ($1,$2,$3,'toggle',true)`, roleID, orgID, roleName)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.user_role_bindings (user_id, role_id) VALUES ($1,$2)`, userID, roleID)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM guliangiam.user_role_bindings WHERE user_id=$1 AND role_id=$2`, userID, roleID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM guliangiam.roles WHERE id=$1`, roleID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM guliangiam.users WHERE id=$1`, userID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM guliangiam.casbin_rules WHERE enforcer_id=$1 AND ptype='g' AND v0=$2`, enforcerID, username)
+	})
+	users := userinfra.NewRepository(pool)
+	syncRoles := func() {
+		names, listErr := users.ListRoleNames(ctx, userID)
+		require.NoError(t, listErr)
+		require.NoError(t, store.ReplaceUserGroupings(ctx, username, orgSlug, names))
+		mgr.Invalidate(enforcerID)
+		mgr.InvalidateAll()
+	}
+	syncRoles()
+	allowed, err = mgr.Enforce(ctx, enforcerID, roleCleanupTestModel, username, orgSlug, resource, "read")
+	require.NoError(t, err)
+	require.True(t, allowed, "enabled binding must grant before disable")
+	_, err = pool.Exec(ctx, `UPDATE guliangiam.roles SET is_enabled=false WHERE id=$1`, roleID)
+	require.NoError(t, err)
+	syncRoles()
+	allowed, err = mgr.Enforce(ctx, enforcerID, roleCleanupTestModel, username, orgSlug, resource, "read")
+	require.NoError(t, err)
+	require.False(t, allowed, "disabled role must be removed by projection")
+	_, err = pool.Exec(ctx, `UPDATE guliangiam.roles SET is_enabled=true WHERE id=$1`, roleID)
+	require.NoError(t, err)
+	syncRoles()
+	allowed, err = mgr.Enforce(ctx, enforcerID, roleCleanupTestModel, username, orgSlug, resource, "read")
+	require.NoError(t, err)
+	require.True(t, allowed, "re-enabled role must restore the binding projection")
 }

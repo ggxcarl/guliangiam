@@ -220,6 +220,35 @@ func TestResyncUserRoles_LocksUserBeforeReadingBindings(t *testing.T) {
 	}
 }
 
+func TestRoleProjectionOutboxHandler_EnableDisableRecomputesRoles(t *testing.T) {
+	manager := &recordingRolePolicyManager{}
+	svc := roleSyncFixture(t, manager)
+	uow := svc.UOW.(*svcTestUnitOfWork)
+	enabled := false
+	uow.users.listRoleNamesFn = func(context.Context, string) ([]string, error) {
+		if enabled {
+			return []string{"editor"}, nil
+		}
+		return nil, nil
+	}
+	handler := NewRoleProjectionOutboxHandler(uow, manager)
+	item := &platformoutbox.OutboxItem{Payload: []byte(`{"userId":"user-1"}`)}
+
+	if err := handler.Handle(context.Background(), item); err != nil {
+		t.Fatalf("disabled Handle() error = %v", err)
+	}
+	if got := manager.calls[0].roles; len(got) != 0 {
+		t.Fatalf("disabled roles = %v, want none", got)
+	}
+	enabled = true
+	if err := handler.Handle(context.Background(), item); err != nil {
+		t.Fatalf("enabled Handle() error = %v", err)
+	}
+	if got := manager.calls[1].roles; len(got) != 1 || got[0] != "editor" {
+		t.Fatalf("enabled roles = %v, want [editor]", got)
+	}
+}
+
 func TestRoleProjectionOutboxHandler_ReconcilesLatestRoles(t *testing.T) {
 	manager := &recordingRolePolicyManager{}
 	svc := roleSyncFixture(t, manager)

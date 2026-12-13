@@ -175,9 +175,19 @@ func (r *mockRoleRepo) Delete(ctx context.Context, id, organizationID string) er
 // Test UOW
 // ---------------------------------------------------------------------------
 
+type roleMutationUserRepo struct {
+	userdomain.Repository
+	userIDs []string
+}
+
+func (r *roleMutationUserRepo) ListActiveUserIDsByRole(context.Context, string) ([]string, error) {
+	return append([]string(nil), r.userIDs...), nil
+}
+
 type testUnitOfWork struct {
 	audituow.AuditUOW
 	roleRepo *mockRoleRepo
+	userRepo *roleMutationUserRepo
 	records  recordsdomain.Repository
 	outbox   domainoutbox.Repository
 }
@@ -234,22 +244,27 @@ func (u testUnitOfWork) Subscriptions() subscriptiondomain.Repository           
 func (u testUnitOfWork) Tickets() ticketdomain.Repository                                 { return nil }
 func (u testUnitOfWork) Tokens() tokendomain.Repository                                   { return nil }
 func (u testUnitOfWork) Webhooks() webhookdomain.Repository                               { return nil }
-func (u testUnitOfWork) Users() userdomain.Repository                                     { return nil }
-func (u testUnitOfWork) Coupons() coupondomain.Repository                                 { return nil }
-func (u testUnitOfWork) CouponUsages() coupondomain.CouponUsageRepository                 { return nil }
-func (u testUnitOfWork) Entries() entrydomain.Repository                                  { return nil }
-func (u testUnitOfWork) McpServers() mcpserverdomain.Repository                           { return nil }
-func (u testUnitOfWork) RadiusAccountings() radiusaccountingdomain.Repository             { return nil }
-func (u testUnitOfWork) Verifications() verificationsdomain.Repository                    { return nil }
-func (u testUnitOfWork) WebAuthnCredentials() webauthndomain.Repository                   { return nil }
-func (u testUnitOfWork) FaceIdProviders() faceidproviderdomain.Repository                 { return nil }
-func (u testUnitOfWork) RadiusConfigs() radiusconfigdomain.Repository                     { return nil }
-func (u testUnitOfWork) Rules() ruledomain.Repository                                     { return nil }
-func (u testUnitOfWork) Transactions() transactiondomain.Repository                       { return nil }
-func (u testUnitOfWork) WebhookEvents() webhookeventdomain.Repository                     { return nil }
-func (u testUnitOfWork) Keys() keysdomain.Repository                                      { return nil }
-func (u testUnitOfWork) QRCodeSessions() qrcodesessions.Repository                        { return nil }
-func (u testUnitOfWork) DeviceAuthCodes() deviceauthcodes.Repository                      { return nil }
+func (u testUnitOfWork) Users() userdomain.Repository {
+	if u.userRepo == nil {
+		return nil
+	}
+	return u.userRepo
+}
+func (u testUnitOfWork) Coupons() coupondomain.Repository                     { return nil }
+func (u testUnitOfWork) CouponUsages() coupondomain.CouponUsageRepository     { return nil }
+func (u testUnitOfWork) Entries() entrydomain.Repository                      { return nil }
+func (u testUnitOfWork) McpServers() mcpserverdomain.Repository               { return nil }
+func (u testUnitOfWork) RadiusAccountings() radiusaccountingdomain.Repository { return nil }
+func (u testUnitOfWork) Verifications() verificationsdomain.Repository        { return nil }
+func (u testUnitOfWork) WebAuthnCredentials() webauthndomain.Repository       { return nil }
+func (u testUnitOfWork) FaceIdProviders() faceidproviderdomain.Repository     { return nil }
+func (u testUnitOfWork) RadiusConfigs() radiusconfigdomain.Repository         { return nil }
+func (u testUnitOfWork) Rules() ruledomain.Repository                         { return nil }
+func (u testUnitOfWork) Transactions() transactiondomain.Repository           { return nil }
+func (u testUnitOfWork) WebhookEvents() webhookeventdomain.Repository         { return nil }
+func (u testUnitOfWork) Keys() keysdomain.Repository                          { return nil }
+func (u testUnitOfWork) QRCodeSessions() qrcodesessions.Repository            { return nil }
+func (u testUnitOfWork) DeviceAuthCodes() deviceauthcodes.Repository          { return nil }
 
 func (u testUnitOfWork) Web3Identities() web3identity.Repository     { return nil }
 func (u testUnitOfWork) FaceIDSessions() faceidsessions.Repository   { return nil }
@@ -642,6 +657,50 @@ func TestService_PatchRole_DisableRole(t *testing.T) {
 	}
 	if repo.roles[0].IsEnabled {
 		t.Error("IsEnabled = true, want false")
+	}
+}
+
+func TestPatchRole_EnabledChangeEnqueuesBoundUserProjections(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		name       string
+		initial    bool
+		target     bool
+		wantEvents int
+	}{
+		{name: "disable", initial: true, target: false, wantEvents: 2},
+		{name: "enable", initial: false, target: true, wantEvents: 2},
+		{name: "unchanged", initial: true, target: true, wantEvents: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &mockRoleRepo{roles: []*roledomain.Role{
+				{ID: "role-1", OrganizationID: "org-1", Name: "editor", IsEnabled: tc.initial, Revision: 1},
+			}}
+			outbox := &capturingRoleOutbox{}
+			policy := &deleteRolePolicyStub{}
+			uow := &testUnitOfWork{
+				roleRepo: repo, outbox: outbox,
+				userRepo: &roleMutationUserRepo{userIDs: []string{"user-1", "user-2"}},
+			}
+			svc := Service{
+				Clock: fakeClock{fixedTime: now}, UUID: &fakeUUIDGenerator{fixedID: "event-1"},
+				UOW: uow, CasbinManager: policy,
+			}
+			if err := svc.PatchRole(context.Background(), "org-1", PatchRoleCommand{
+				ID: "role-1", IsEnabled: &tc.target, Revision: 1,
+			}); err != nil {
+				t.Fatalf("PatchRole() error = %v", err)
+			}
+			var projectionEvents int
+			for _, event := range outbox.events {
+				if event.AggregateType == "user_role_projection" {
+					projectionEvents++
+				}
+			}
+			if projectionEvents != tc.wantEvents {
+				t.Fatalf("projection events = %d, want %d", projectionEvents, tc.wantEvents)
+			}
+		})
 	}
 }
 
