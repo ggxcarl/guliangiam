@@ -22,28 +22,33 @@ import (
 )
 
 const (
-	mysqlVerifyOrgID       = "01a0ea76-0c00-7000-8000-00000000f001"
-	mysqlVerifyAppID       = "01a0ea76-0c00-7000-8000-00000000f002"
-	mysqlVerifyUserID      = "01a0ea76-0c00-7000-8000-00000000f003"
-	mysqlVerifyAdminID     = "01a0ea76-0c00-7000-8000-00000000f004"
-	mysqlVerifyScopeID     = "01a0ea76-0c00-7000-8000-00000000f005"
-	mysqlVerifyModelID     = "01a0ea76-0c00-7000-8000-00000000f006"
-	mysqlVerifyEnforcerID  = "01a0ea76-0c00-7000-8000-00000000f007"
-	mysqlVerifyRuleID      = "01a0ea76-0c00-7000-8000-00000000f008"
-	mysqlVerifyChannelID   = "01a0ea76-0c00-7000-8000-00000000f009"
-	mysqlVerifyIdempotency = "01a0ea76-0c00-7000-8000-00000000f00a"
-	mysqlVerifyUser2ID     = "01a0ea76-0c00-7000-8000-00000000f00b"
-	mysqlVerifyAdmin2ID    = "01a0ea76-0c00-7000-8000-00000000f00c"
-	mysqlVerifyScope2ID    = "01a0ea76-0c00-7000-8000-00000000f00d"
-	mysqlVerifyPaymentID   = "01a0ea76-0c00-7000-8000-00000000f00e"
-	mysqlVerifyBatchID     = "01a0ea76-0c00-7000-8000-00000000f00f"
-	mysqlVerifyItemID      = "01a0ea76-0c00-7000-8000-00000000f010"
-	mysqlVerifyOrg2ID      = "01a0ea76-0c00-7000-8000-00000000f015"
-	mysqlVerifyPayment2ID  = "01a0ea76-0c00-7000-8000-00000000f016"
-	mysqlVerifyBatch2ID    = "01a0ea76-0c00-7000-8000-00000000f017"
-	mysqlVerifyItem2ID     = "01a0ea76-0c00-7000-8000-00000000f018"
-	mysqlVerifyDisabledID  = "01a0ea76-0c00-7000-8000-00000000f019"
-	mysqlVerifyPassword    = "MySQL-Verify-2026!"
+	mysqlVerifyOrgID        = "01a0ea76-0c00-7000-8000-00000000f001"
+	mysqlVerifyAppID        = "01a0ea76-0c00-7000-8000-00000000f002"
+	mysqlVerifyUserID       = "01a0ea76-0c00-7000-8000-00000000f003"
+	mysqlVerifyAdminID      = "01a0ea76-0c00-7000-8000-00000000f004"
+	mysqlVerifyScopeID      = "01a0ea76-0c00-7000-8000-00000000f005"
+	mysqlVerifyModelID      = "01a0ea76-0c00-7000-8000-00000000f006"
+	mysqlVerifyEnforcerID   = "01a0ea76-0c00-7000-8000-00000000f007"
+	mysqlVerifyRuleID       = "01a0ea76-0c00-7000-8000-00000000f008"
+	mysqlVerifyChannelID    = "01a0ea76-0c00-7000-8000-00000000f009"
+	mysqlVerifyIdempotency  = "01a0ea76-0c00-7000-8000-00000000f00a"
+	mysqlVerifyUser2ID      = "01a0ea76-0c00-7000-8000-00000000f00b"
+	mysqlVerifyAdmin2ID     = "01a0ea76-0c00-7000-8000-00000000f00c"
+	mysqlVerifyScope2ID     = "01a0ea76-0c00-7000-8000-00000000f00d"
+	mysqlVerifyPaymentID    = "01a0ea76-0c00-7000-8000-00000000f00e"
+	mysqlVerifyBatchID      = "01a0ea76-0c00-7000-8000-00000000f00f"
+	mysqlVerifyItemID       = "01a0ea76-0c00-7000-8000-00000000f010"
+	mysqlVerifyOrg2ID       = "01a0ea76-0c00-7000-8000-00000000f015"
+	mysqlVerifyPayment2ID   = "01a0ea76-0c00-7000-8000-00000000f016"
+	mysqlVerifyBatch2ID     = "01a0ea76-0c00-7000-8000-00000000f017"
+	mysqlVerifyItem2ID      = "01a0ea76-0c00-7000-8000-00000000f018"
+	mysqlVerifyDisabledID   = "01a0ea76-0c00-7000-8000-00000000f019"
+	mysqlVerifyMfaUserID    = "01a0ea76-0c00-7000-8000-00000000f021"
+	mysqlVerifyMfaMethodID  = "01a0ea76-0c00-7000-8000-00000000f022"
+	mysqlVerifyMfaAccessID  = "01a0ea76-0c00-7000-8000-00000000f023"
+	mysqlVerifyMfaRefreshID = "01a0ea76-0c00-7000-8000-00000000f024"
+	mysqlVerifyMfaDeviceID  = "01a0ea76-0c00-7000-8000-00000000f025"
+	mysqlVerifyPassword     = "MySQL-Verify-2026!"
 )
 
 func openMySQLVerifyDB(t *testing.T) *sql.DB {
@@ -188,9 +193,12 @@ func cleanupMySQLVerifyAdmin(t *testing.T, db *sql.DB) {
 		{`DELETE FROM models WHERE id = ?`, []any{mysqlVerifyModelID}},
 		{`DELETE FROM platform_admin_scopes WHERE platform_admin_id IN (?, ?)`, []any{mysqlVerifyAdminID, mysqlVerifyAdmin2ID}},
 		{`DELETE FROM platform_admins WHERE id IN (?, ?)`, []any{mysqlVerifyAdminID, mysqlVerifyAdmin2ID}},
-		{`DELETE FROM sessions WHERE user_id IN (?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID}},
-		{`DELETE FROM user_credentials WHERE user_id IN (?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID}},
-		{`DELETE FROM user_profiles WHERE user_id IN (?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID}},
+		{`DELETE FROM trusted_devices WHERE user_id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
+		{`DELETE FROM access_tokens WHERE user_id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
+		{`DELETE FROM refresh_tokens WHERE user_id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
+		{`DELETE FROM sessions WHERE user_id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
+		{`DELETE FROM user_credentials WHERE user_id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
+		{`DELETE FROM user_profiles WHERE user_id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
 		{`DELETE FROM records WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM outbox WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM authorization_audit_records WHERE source_tenant IN (?, ?) OR target_tenant IN (?, ?)`, []any{mysqlVerifyOrgID, mysqlVerifyOrg2ID, mysqlVerifyOrgID, mysqlVerifyOrg2ID}},
@@ -198,7 +206,7 @@ func cleanupMySQLVerifyAdmin(t *testing.T, db *sql.DB) {
 		{`DELETE FROM provider_secrets WHERE provider_id IN (SELECT id FROM providers WHERE organization_id = ?)`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM provider_configs WHERE provider_id IN (SELECT id FROM providers WHERE organization_id = ?)`, []any{mysqlVerifyOrgID}},
 		{`DELETE FROM providers WHERE organization_id = ?`, []any{mysqlVerifyOrgID}},
-		{`DELETE FROM users WHERE id IN (?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID}},
+		{`DELETE FROM users WHERE id IN (?, ?, ?, ?)`, []any{mysqlVerifyUserID, mysqlVerifyUser2ID, mysqlVerifyDisabledID, mysqlVerifyMfaUserID}},
 		{`DELETE FROM applications WHERE id = ?`, []any{mysqlVerifyAppID}},
 		{`DELETE FROM organizations WHERE id IN (?, ?)`, []any{mysqlVerifyOrgID, mysqlVerifyOrg2ID}},
 	}
@@ -469,6 +477,121 @@ func TestMySQLHTTPDisabledUserSessionRevocation(t *testing.T) {
 		`SELECT COUNT(*) FROM sessions WHERE user_id=? AND revoked_at IS NULL AND session_state='active'`,
 		mysqlVerifyDisabledID).Scan(&activeSessions))
 	require.Zero(t, activeSessions, "deactivating write must revoke existing sessions in MySQL")
+}
+
+func TestMySQLHTTPMfaFactorRemovalRevokesTargetSessions(t *testing.T) {
+	db := openMySQLVerifyDB(t)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	cleanupMySQLVerifyAdmin(t, db)
+	seedMySQLVerifyAdmin(t, ctx, db)
+	t.Cleanup(func() { cleanupMySQLVerifyAdmin(t, db) })
+
+	hash, err := cred.NewArgon2idProvider().Hash(mysqlVerifyPassword)
+	require.NoError(t, err)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO users
+		(id, organization_id, username, user_type, status, is_admin, is_verified, revision)
+		VALUES (?, ?, 'mysql-mfa-user', 'human', 'active', false, true, 1)`, mysqlVerifyMfaUserID, mysqlVerifyOrgID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO user_credentials
+		(user_id, password_hash, password_algo, password_updated_at, need_update_password)
+		VALUES (?, ?, 'argon2id', NOW(6), false)`, mysqlVerifyMfaUserID, hash)
+	// Keep the factor disabled so password login creates the session directly;
+	// deleting the stored factor row is still the access-revocation event under test.
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO user_mfa_methods
+		(id, user_id, method_type, enabled, verified, display_name, revision)
+		VALUES (?, ?, 'totp', false, true, 'Test TOTP', 1)`, mysqlVerifyMfaMethodID, mysqlVerifyMfaUserID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO access_tokens
+		(id, user_id, application_id, token_hash, token_prefix, expires_at)
+		VALUES (?, ?, ?, ?, 'mfa-at-', DATE_ADD(NOW(6), INTERVAL 1 HOUR))`,
+		mysqlVerifyMfaAccessID, mysqlVerifyMfaUserID, mysqlVerifyAppID, "mfa-access-hash-"+mysqlVerifyMfaAccessID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO refresh_tokens
+		(id, user_id, application_id, token_hash, token_prefix, expires_at)
+		VALUES (?, ?, ?, ?, 'mfa-rt-', DATE_ADD(NOW(6), INTERVAL 1 HOUR))`,
+		mysqlVerifyMfaRefreshID, mysqlVerifyMfaUserID, mysqlVerifyAppID, "mfa-refresh-hash-"+mysqlVerifyMfaRefreshID)
+	execMySQLVerifyFixture(t, ctx, db, `INSERT INTO trusted_devices
+		(id, organization_id, user_id, device_credential_id, device_public_key, ua_hash, expires_at)
+		VALUES (?, ?, ?, ?, ?, ?, DATE_ADD(NOW(6), INTERVAL 1 DAY))`,
+		mysqlVerifyMfaDeviceID, mysqlVerifyOrgID, mysqlVerifyMfaUserID,
+		strings.Repeat("a", 64), []byte("test-public-key"), strings.Repeat("b", 64))
+
+	t.Setenv("DB_DRIVER", "mysql")
+	t.Setenv("MYSQL_DSN", os.Getenv("MYSQL_DSN"))
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("AUTO_MIGRATE", "false")
+	t.Setenv("AUTO_SEED", "false")
+	runtime, err := NewRuntimeFromEnv(ctx)
+	require.NoError(t, err)
+	t.Cleanup(runtime.Close)
+	server := httptest.NewServer(NewChiRouter(runtime))
+	defer server.Close()
+
+	newClientAndCSRF := func() (*http.Client, string) {
+		jar, jarErr := cookiejar.New(nil)
+		require.NoError(t, jarErr)
+		client := &http.Client{Jar: jar, Timeout: 20 * time.Second}
+		resp := mysqlVerifyRequest(t, client, http.MethodGet, server.URL+"/api/v1/auth/contact", "", "", nil)
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		var csrf string
+		for _, cookie := range resp.Cookies() {
+			if cookie.Name == "csrf_token" {
+				csrf = cookie.Value
+			}
+		}
+		require.NotEmpty(t, csrf)
+		return client, csrf
+	}
+	login := func(client *http.Client, csrf, username string) {
+		resp := mysqlVerifyRequest(t, client, http.MethodPost, server.URL+"/api/v1/auth/login", csrf, "", map[string]string{
+			"applicationId": mysqlVerifyAppID, "organizationSlug": "mysql-verify",
+			"username": username, "password": mysqlVerifyPassword,
+		})
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		require.NoError(t, readErr)
+		require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	}
+	assertAccountStatus := func(client *http.Client, csrf string, want int) {
+		resp := mysqlVerifyRequest(t, client, http.MethodGet, server.URL+"/api/v1/auth/account", csrf, "", nil)
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		require.NoError(t, readErr)
+		require.Equal(t, want, resp.StatusCode, string(body))
+	}
+
+	adminClient, adminCSRF := newClientAndCSRF()
+	login(adminClient, adminCSRF, "mysql-admin")
+	userClient, userCSRF := newClientAndCSRF()
+	login(userClient, userCSRF, "mysql-mfa-user")
+	assertAccountStatus(userClient, userCSRF, http.StatusOK)
+
+	// Login updates last_signin_at and advances users.revision; use the current
+	// row version just as the detail page would after refreshing.
+	var mfaRevision int64
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT revision FROM users WHERE id=?`, mysqlVerifyMfaUserID).Scan(&mfaRevision))
+	putResp := mysqlVerifyRequest(t, adminClient, http.MethodPut,
+		server.URL+"/api/v1/users/"+mysqlVerifyMfaUserID+"/mfa-methods?organizationId="+mysqlVerifyOrgID,
+		adminCSRF, "", map[string]any{"revision": mfaRevision, "items": []any{}})
+	putBody, readErr := io.ReadAll(putResp.Body)
+	_ = putResp.Body.Close()
+	require.NoError(t, readErr)
+	require.Equal(t, http.StatusOK, putResp.StatusCode, string(putBody))
+
+	assertAccountStatus(userClient, userCSRF, http.StatusUnauthorized)
+	assertAccountStatus(adminClient, adminCSRF, http.StatusOK)
+	var activeSessions int
+	require.NoError(t, db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sessions WHERE user_id=? AND revoked_at IS NULL AND session_state='active'`,
+		mysqlVerifyMfaUserID).Scan(&activeSessions))
+	require.Zero(t, activeSessions)
+	var revokedAccess, revokedRefresh *time.Time
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT revoked_at FROM access_tokens WHERE id=?`, mysqlVerifyMfaAccessID).Scan(&revokedAccess))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT revoked_at FROM refresh_tokens WHERE id=?`, mysqlVerifyMfaRefreshID).Scan(&revokedRefresh))
+	require.NotNil(t, revokedAccess, "factor removal must revoke standalone access tokens")
+	require.NotNil(t, revokedRefresh, "factor removal must revoke refresh tokens")
+	var revokedDevice *time.Time
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT revoked_at FROM trusted_devices WHERE id=?`, mysqlVerifyMfaDeviceID).Scan(&revokedDevice))
+	require.NotNil(t, revokedDevice, "factor removal must revoke trusted-device MFA substitutes")
 }
 
 func TestMySQLHTTPLoginManagementReadAndPaymentConfig(t *testing.T) {

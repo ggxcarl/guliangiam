@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,48 @@ func cleanupIntegrationOrg(t *testing.T, db *sql.DB, orgID string) {
 	require.NoError(t, err)
 	_, err = db.Exec("DELETE FROM `organizations` WHERE id = ?", orgID)
 	require.NoError(t, err)
+}
+
+func TestIntegration_ContactVerificationGuardsCurrentRecipient(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx := context.Background()
+	var database string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database))
+	if database == "guliangiam" || (!strings.Contains(database, "verify") && !strings.Contains(database, "integration")) {
+		t.Fatalf("refusing non-isolated database %q; use a dedicated *_verify or *_integration database", database)
+	}
+
+	orgID, userID := uuid.NewString(), uuid.NewString()
+	email := "contact-" + userID[:8] + "@example.test"
+	phone := "+86139" + userID[:8]
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, "INSERT INTO `organizations` (id, slug, display_name, status) VALUES (?, ?, ?, 'active')", orgID, "contact-"+userID[:8], "Contact Verify")
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, "INSERT INTO `users` (id, organization_id, username) VALUES (?, ?, ?)", userID, orgID, "contact-"+userID[:8])
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, "INSERT INTO `user_profiles` (user_id, email, email_verified, phone, phone_verified) VALUES (?, ?, FALSE, ?, TRUE)", userID, email, phone)
+	require.NoError(t, err)
+
+	repo := NewRepository(tx)
+	require.NoError(t, repo.MarkContactVerifiedForOrganization(ctx, userID, orgID, "email", email))
+	var emailVerified, phoneVerified bool
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT email_verified, phone_verified FROM `user_profiles` WHERE user_id = ?", userID).Scan(&emailVerified, &phoneVerified))
+	require.True(t, emailVerified)
+	require.True(t, phoneVerified)
+
+	// Repeating the same already-verified update affects zero rows in MySQL;
+	// the guarded lookup must still treat it as success.
+	require.NoError(t, repo.MarkContactVerifiedForOrganization(ctx, userID, orgID, "email", email))
+
+	err = repo.MarkContactVerifiedForOrganization(ctx, userID, orgID, "email", "stale-"+email)
+	var appErr *apperrors.Error
+	require.True(t, errors.As(err, &appErr))
+	require.Equal(t, apperrors.CodeNotFound, appErr.Code)
+	err = repo.MarkContactVerifiedForOrganization(ctx, userID, uuid.NewString(), "email", email)
+	require.True(t, errors.As(err, &appErr))
+	require.Equal(t, apperrors.CodeNotFound, appErr.Code)
 }
 
 func TestIntegration_UsersAggregateRoundTrip(t *testing.T) {

@@ -5,13 +5,78 @@ package users
 import (
 	"context"
 	"errors"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	domain "github.com/guliangiam/guliangiam/internal/domain/users"
 	"github.com/guliangiam/guliangiam/internal/infra/postgres/testutil"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
 )
+
+// TestUserContactVerification_RealRLS exercises the guarded single-channel
+// UPDATE with a non-superuser role and the ordinary tenant GUC. It creates and
+// removes only its own organization/user; the database must be an isolated
+// integration/verify database because the package's legacy test setup replays
+// V1 and truncates tables.
+func TestUserContactVerification_RealRLS(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("POSTGRES_TEST_DSN"))
+	if dsn == "" {
+		t.Skip("POSTGRES_TEST_DSN is required for real PostgreSQL contact verification evidence")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+	require.NoError(t, pool.Ping(ctx))
+	var database string
+	require.NoError(t, pool.QueryRow(ctx, "SELECT current_database()").Scan(&database))
+	if database == "guliangiam" || (!strings.Contains(database, "integration") && !strings.Contains(database, "verify")) {
+		t.Fatalf("refusing non-isolated database %q; use a dedicated *_integration or *_verify database", database)
+	}
+	var superuser, bypassRLS bool
+	require.NoError(t, pool.QueryRow(ctx, "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user").Scan(&superuser, &bypassRLS))
+	if superuser || bypassRLS {
+		t.Fatal("contact RLS evidence requires a non-superuser, non-BYPASSRLS role")
+	}
+
+	orgID, userID := uuid.NewString(), uuid.NewString()
+	email := "contact-" + userID[:8] + "@example.test"
+	phone := "+86139" + userID[:8]
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, err = tx.Exec(ctx, "SELECT set_config('app.current_organization_id', $1, true)", orgID)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `INSERT INTO guliangiam.organizations (id, slug, display_name) VALUES ($1, $2, $3)`, orgID, "contact-"+userID[:8], "Contact Verify")
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `INSERT INTO guliangiam.users (id, organization_id, username) VALUES ($1, $2, $3)`, userID, orgID, "contact-"+userID[:8])
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `INSERT INTO guliangiam.user_profiles (user_id, email, email_verified, phone, phone_verified) VALUES ($1, $2, FALSE, $3, TRUE)`, userID, email, phone)
+	require.NoError(t, err)
+
+	repo := NewRepository(tx)
+	require.NoError(t, repo.MarkContactVerifiedForOrganization(ctx, userID, orgID, "email", email))
+	var emailVerified, phoneVerified bool
+	require.NoError(t, tx.QueryRow(ctx, `SELECT email_verified, phone_verified FROM guliangiam.user_profiles WHERE user_id = $1`, userID).Scan(&emailVerified, &phoneVerified))
+	require.True(t, emailVerified)
+	require.True(t, phoneVerified, "email verification must preserve the other channel")
+
+	err = repo.MarkContactVerifiedForOrganization(ctx, userID, orgID, "email", "stale-"+email)
+	var appErr *apperrors.Error
+	require.True(t, errors.As(err, &appErr))
+	require.Equal(t, apperrors.CodeNotFound, appErr.Code)
+
+	otherOrg := uuid.NewString()
+	err = repo.MarkContactVerifiedForOrganization(ctx, userID, otherOrg, "email", email)
+	require.True(t, errors.As(err, &appErr))
+	require.Equal(t, apperrors.CodeNotFound, appErr.Code)
+}
 
 func TestUserRepository_Integration(t *testing.T) {
 	if testing.Short() {

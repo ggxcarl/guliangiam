@@ -61,7 +61,7 @@ func (s *stubUsersRepo) UpdateForOrganization(context.Context, *users.User, stri
 	return nil
 }
 func (s *stubUsersRepo) UpdateProfile(context.Context, *users.UserProfile) error { return nil }
-func (s *stubUsersRepo) SetContactVerifiedForOrganization(context.Context, string, string, bool, bool) error {
+func (s *stubUsersRepo) MarkContactVerifiedForOrganization(context.Context, string, string, string, string) error {
 	return nil
 }
 func (s *stubUsersRepo) UpdateCollectionsForOrganization(context.Context, string, string, users.UserCollections) error {

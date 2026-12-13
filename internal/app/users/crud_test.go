@@ -107,6 +107,7 @@ type mockUserRepo struct {
 	updateFn                      func(ctx context.Context, user *userdomain.User) error
 	updateForOrganizationFn       func(ctx context.Context, user *userdomain.User, organizationID string) error
 	updateProfileFn               func(ctx context.Context, profile *userdomain.UserProfile) error
+	markContactVerifiedFn         func(ctx context.Context, userID, organizationID, channel, recipient string) error
 	updateCredentialsFn           func(ctx context.Context, credentials *userdomain.UserCredentials) error
 	updatePasswordCredentialFn    func(ctx context.Context, credentials *userdomain.UserCredentials) error
 	replaceIdentitiesFn           func(ctx context.Context, userID string, identities []userdomain.UserIdentity) error
@@ -189,7 +190,10 @@ func (r *mockUserRepo) UpdateProfile(ctx context.Context, profile *userdomain.Us
 	return nil
 }
 
-func (r *mockUserRepo) SetContactVerifiedForOrganization(context.Context, string, string, bool, bool) error {
+func (r *mockUserRepo) MarkContactVerifiedForOrganization(ctx context.Context, userID, organizationID, channel, recipient string) error {
+	if r.markContactVerifiedFn != nil {
+		return r.markContactVerifiedFn(ctx, userID, organizationID, channel, recipient)
+	}
 	return nil
 }
 

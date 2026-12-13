@@ -75,7 +75,7 @@ func (r *historyUserRepo) UpdateCredentials(_ context.Context, credentials *user
 	return nil
 }
 
-func (r *historyUserRepo) SetContactVerifiedForOrganization(context.Context, string, string, bool, bool) error {
+func (r *historyUserRepo) MarkContactVerifiedForOrganization(context.Context, string, string, string, string) error {
 	return nil
 }
 

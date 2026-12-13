@@ -459,13 +459,23 @@ func (r *loginTestUserRepository) UpdateProfile(ctx context.Context, profile *us
 	return nil
 }
 
-func (r *loginTestUserRepository) SetContactVerifiedForOrganization(ctx context.Context, userID, organizationID string, emailVerified, phoneVerified bool) error {
+func (r *loginTestUserRepository) MarkContactVerifiedForOrganization(ctx context.Context, userID, organizationID, channel, recipient string) error {
 	user, ok := r.users[userID]
 	if !ok || user.OrganizationID != organizationID {
 		return apperrors.NewNotFound("user not found")
 	}
-	user.Profile.EmailVerified = emailVerified
-	user.Profile.PhoneVerified = phoneVerified
+	switch channel {
+	case "email":
+		if user.Profile.Email != recipient {
+			return apperrors.NewNotFound("contact no longer matches")
+		}
+		user.Profile.EmailVerified = true
+	case "phone":
+		if user.Profile.Phone != recipient {
+			return apperrors.NewNotFound("contact no longer matches")
+		}
+		user.Profile.PhoneVerified = true
+	}
 	return nil
 }
 

@@ -75,6 +75,10 @@ func (s *Service) UpdateAccount(ctx context.Context, command UpdateAccountComman
 				return err
 			}
 			profile.Email = email
+			// The code was sent to and consumed for this exact new address.
+			// Without setting the flag here the account would bind a verified
+			// contact but continue to expose emailVerified=false.
+			profile.EmailVerified = true
 		}
 
 		if command.Phone != nil {
@@ -86,6 +90,7 @@ func (s *Service) UpdateAccount(ctx context.Context, command UpdateAccountComman
 				return err
 			}
 			profile.Phone = phone
+			profile.PhoneVerified = true
 		}
 
 		if command.DisplayName != nil {

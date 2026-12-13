@@ -88,9 +88,12 @@ type Repository interface {
 	// user that belongs to organizationID. Zero affected rows is reported as
 	// not found so a caller-supplied id cannot cross tenants.
 	UpdateCollectionsForOrganization(ctx context.Context, userID, organizationID string, collections UserCollections) error
-	// SetContactVerifiedForOrganization flips the verified flags of a profile
-	// only when the user still belongs to organizationID.
-	SetContactVerifiedForOrganization(ctx context.Context, userID, organizationID string, emailVerified, phoneVerified bool) error
+	// MarkContactVerifiedForOrganization atomically marks one contact channel
+	// verified only while the stored recipient still equals the address that
+	// completed verification and the user belongs to organizationID. It never
+	// touches the other channel's flag, so concurrent email/phone verification
+	// cannot overwrite each other and a stale code cannot verify a new address.
+	MarkContactVerifiedForOrganization(ctx context.Context, userID, organizationID, channel, recipient string) error
 	ReplaceIdentities(ctx context.Context, userID string, identities []UserIdentity) error
 	CreateIdentity(ctx context.Context, identity *UserIdentity) error
 	DeleteIdentity(ctx context.Context, userID string, identityID string) error

@@ -205,16 +205,26 @@ func marshalUserCollectionsJSON(collections domain.UserCollections) (addresses, 
 	return addresses, managedAccounts, faceIds, cart, mfaItems, mfaAccounts, applicationScopes, nil
 }
 
-// SetContactVerifiedForOrganization flips contact verification flags without
-// touching any other profile field. The tenant predicate lives in SQL so a
-// cross-tenant id is indistinguishable from a missing profile.
-func (r Repository) SetContactVerifiedForOrganization(ctx context.Context, userID, organizationID string, emailVerified, phoneVerified bool) error {
-	tag, err := r.db.Exec(ctx, queryUpdateUserContactVerified, userID, organizationID, emailVerified, phoneVerified)
-	if err != nil {
-		return err
+// MarkContactVerifiedForOrganization flips exactly one contact channel without
+// touching the other flag or profile fields. The recipient predicate is part
+// of the UPDATE so a verification code consumed for an old address cannot mark
+// a concurrently replaced address as verified. The tenant predicate lives in
+// SQL so a cross-tenant id and a changed recipient both collapse to NotFound.
+func (r Repository) MarkContactVerifiedForOrganization(ctx context.Context, userID, organizationID, channel, recipient string) error {
+	query := queryMarkEmailContactVerified
+	switch channel {
+	case "email":
+	case "phone":
+		query = queryMarkPhoneContactVerified
+	default:
+		return apperrors.NewInvalidArgument("unsupported contact channel")
 	}
-	if tag.RowsAffected() == 0 {
-		return apperrors.NewNotFound("user profile not found")
+	var verified bool
+	if err := r.db.QueryRow(ctx, query, userID, organizationID, recipient).Scan(&verified); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperrors.NewNotFound("user profile or contact no longer matches verification")
+		}
+		return err
 	}
 	return nil
 }

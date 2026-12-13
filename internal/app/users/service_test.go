@@ -56,6 +56,7 @@ import (
 	radiusconfigdomain "github.com/guliangiam/guliangiam/internal/domain/radiusconfigs"
 	rebac "github.com/guliangiam/guliangiam/internal/domain/rebac"
 	recordsdomain "github.com/guliangiam/guliangiam/internal/domain/records"
+	remembermedomain "github.com/guliangiam/guliangiam/internal/domain/rememberme"
 	resourcedomain "github.com/guliangiam/guliangiam/internal/domain/resources"
 	riskdomain "github.com/guliangiam/guliangiam/internal/domain/risk"
 	roledomain "github.com/guliangiam/guliangiam/internal/domain/roles"
@@ -66,6 +67,7 @@ import (
 	ticketdomain "github.com/guliangiam/guliangiam/internal/domain/tickets"
 	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	transactiondomain "github.com/guliangiam/guliangiam/internal/domain/transactions"
+	trusteddevicesdomain "github.com/guliangiam/guliangiam/internal/domain/trusteddevices"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	"github.com/guliangiam/guliangiam/internal/domain/web3identity"
@@ -186,7 +188,7 @@ func (r *svcMockUserRepo) UpdateProfile(ctx context.Context, profile *userdomain
 	return nil
 }
 
-func (r *svcMockUserRepo) SetContactVerifiedForOrganization(context.Context, string, string, bool, bool) error {
+func (r *svcMockUserRepo) MarkContactVerifiedForOrganization(context.Context, string, string, string, string) error {
 	return nil
 }
 
@@ -368,7 +370,14 @@ type svcTestUnitOfWork struct {
 	groups        groupsdomain.Repository
 	records       recordsdomain.Repository
 	providers     providerdomain.Repository
+	sessions      *mockSessionRepo
+	tokens        *mockTokenRepo
+	trusted       trusteddevicesdomain.Repository
+	rememberMe    remembermedomain.Repository
 }
+
+func (u svcTestUnitOfWork) TrustedDevices() trusteddevicesdomain.Repository { return u.trusted }
+func (u svcTestUnitOfWork) RememberMe() remembermedomain.Repository         { return u.rememberMe }
 
 func (u *svcTestUnitOfWork) Outbox() domainoutbox.Repository                       { return u.OutboxOrNoop(nil) }
 func (u svcTestUnitOfWork) Applications() applications.Repository                  { return nil }
@@ -422,9 +431,19 @@ func (u svcTestUnitOfWork) Organizations() orgdomain.Repository {
 func (u svcTestUnitOfWork) Permissions() permissiondomain.Repository { return nil }
 func (u svcTestUnitOfWork) Providers() providerdomain.Repository     { return u.providers }
 func (u svcTestUnitOfWork) Roles() roledomain.Repository             { return u.roles }
-func (u svcTestUnitOfWork) Sessions() sessiondomain.Repository       { return nil }
-func (u svcTestUnitOfWork) Tokens() tokendomain.Repository           { return nil }
-func (u svcTestUnitOfWork) Users() userdomain.Repository             { return u.users }
+func (u svcTestUnitOfWork) Sessions() sessiondomain.Repository {
+	if u.sessions != nil {
+		return u.sessions
+	}
+	return &mockSessionRepo{}
+}
+func (u svcTestUnitOfWork) Tokens() tokendomain.Repository {
+	if u.tokens != nil {
+		return u.tokens
+	}
+	return &mockTokenRepo{}
+}
+func (u svcTestUnitOfWork) Users() userdomain.Repository { return u.users }
 func (u *svcTestUnitOfWork) Records() recordsdomain.Repository {
 	return u.RecordsOrNoop(u.records)
 }

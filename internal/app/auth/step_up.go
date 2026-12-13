@@ -237,7 +237,21 @@ func (s *Service) FinishStepUp(ctx context.Context, command StepUpFinishCommand)
 
 		factor := mfaTypeTotp
 		if passcode != "" {
-			if strings.TrimSpace(user.TotpSecret) == "" {
+			var totpMethod *userdomain.UserMfaMethod
+			for index := range user.MfaMethods {
+				switch strings.ToLower(strings.TrimSpace(user.MfaMethods[index].MethodType)) {
+				case mfaTypeTotp, keyApp:
+					totpMethod = &user.MfaMethods[index]
+				}
+				if totpMethod != nil {
+					break
+				}
+			}
+			// Step-up must accept exactly the factor login accepts. A retained
+			// secret on a disabled/unverified/removed TOTP row must not become a
+			// hidden AAL2 bypass after an administrator disables the factor.
+			if strings.TrimSpace(user.TotpSecret) == "" || totpMethod == nil ||
+				!totpMethod.Enabled || !totpMethod.Verified {
 				return apperrors.NewUnprocessableEntity("totp is not configured")
 			}
 

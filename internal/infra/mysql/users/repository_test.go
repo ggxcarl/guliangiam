@@ -229,6 +229,34 @@ func TestGetUserByLoginIdentifierSQLDoesNotDuplicateProfileJoin(t *testing.T) {
 	assert.Contains(t, normalized, "LOWER(p.email) = LOWER(?)")
 }
 
+func TestRepository_MarkContactVerified_UpdateArgs(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+	mock.ExpectExec("UPDATE `user_profiles`").
+		WithArgs("user-1", "org-1", "current@example.com").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	r := NewRepository(db)
+	require.NoError(t, r.MarkContactVerifiedForOrganization(context.Background(), "user-1", "org-1", "email", "current@example.com"))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_MarkContactVerified_ZeroRowsChecksCurrentRecipient(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+	mock.ExpectExec("UPDATE `user_profiles`").
+		WithArgs("user-1", "org-1", "old@example.com").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("SELECT 1").
+		WithArgs("user-1", "org-1", "old@example.com").
+		WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	r := NewRepository(db)
+	err := r.MarkContactVerifiedForOrganization(context.Background(), "user-1", "org-1", "email", "old@example.com")
+	var appErr *apperrors.Error
+	require.True(t, errors.As(err, &appErr))
+	assert.Equal(t, apperrors.CodeNotFound, appErr.Code)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestRepository_GetByID_NotFound(t *testing.T) {
 	db, mock := newMockDB(t)
 	defer db.Close()

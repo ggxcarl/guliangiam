@@ -348,7 +348,7 @@ func (r *mockUserRepo) UpdateForOrganization(ctx context.Context, user *userdoma
 func (r *mockUserRepo) UpdateProfile(ctx context.Context, profile *userdomain.UserProfile) error {
 	return nil
 }
-func (r *mockUserRepo) SetContactVerifiedForOrganization(context.Context, string, string, bool, bool) error {
+func (r *mockUserRepo) MarkContactVerifiedForOrganization(context.Context, string, string, string, string) error {
 	return nil
 }
 func (r *mockUserRepo) UpdateCollectionsForOrganization(context.Context, string, string, userdomain.UserCollections) error {

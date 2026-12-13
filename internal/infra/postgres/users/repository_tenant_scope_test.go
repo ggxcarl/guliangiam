@@ -33,6 +33,51 @@ func TestUsers_GetByIDForOrganization_ScopesQuery(t *testing.T) {
 	assert.Equal(t, apperrors.CodeNotFound, appErr.Code)
 }
 
+func TestUsers_MarkContactVerified_GuardsTenantAndCurrentRecipient(t *testing.T) {
+	tests := []struct {
+		channel       string
+		column        string
+		otherCheck    string
+		untouchedFlag string
+	}{
+		{channel: "email", column: "email_verified = TRUE", otherCheck: "AND email = $3", untouchedFlag: "phone_verified"},
+		{channel: "phone", column: "phone_verified = TRUE", otherCheck: "AND phone = $3", untouchedFlag: "email_verified"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.channel, func(t *testing.T) {
+			db := &shared.MockDBTX{
+				QueryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
+					assert.Contains(t, sql, tt.column)
+					assert.Contains(t, sql, tt.otherCheck)
+					assert.Contains(t, sql, "organization_id = guliangiam.resolve_org_id($2)")
+					assert.NotContains(t, sql, tt.untouchedFlag+" =")
+					require.Len(t, args, 3)
+					assert.Equal(t, "user-id", args[0])
+					assert.Equal(t, "org-id", args[1])
+					assert.Equal(t, "current@example.com", args[2])
+					return shared.NewMockRow([]any{true}, nil)
+				},
+			}
+			repo := NewRepository(db)
+			err := repo.MarkContactVerifiedForOrganization(context.Background(), "user-id", "org-id", tt.channel, "current@example.com")
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestUsers_MarkContactVerified_ChangedRecipientIsNotFound(t *testing.T) {
+	db := &shared.MockDBTX{
+		QueryRowFn: func(context.Context, string, ...any) pgx.Row {
+			return shared.NewMockRow(nil, pgx.ErrNoRows)
+		},
+	}
+	repo := NewRepository(db)
+	err := repo.MarkContactVerifiedForOrganization(context.Background(), "user-id", "org-id", "email", "old@example.com")
+	var appErr *apperrors.Error
+	require.True(t, errors.As(err, &appErr))
+	assert.Equal(t, apperrors.CodeNotFound, appErr.Code)
+}
+
 func TestUsers_UpdateForOrganization_ScopesQuery(t *testing.T) {
 	calls := 0
 	db := &shared.MockDBTX{

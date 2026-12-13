@@ -80,19 +80,11 @@ func (s *Service) VerifyUserContactVerification(ctx context.Context, organizatio
 		return err
 	}
 
-	user, err := s.UOW.Users().GetByIDForOrganization(ctx, userID, organizationID)
-	if err != nil {
-		return err
-	}
-	emailVerified := user.Profile.EmailVerified
-	phoneVerified := user.Profile.PhoneVerified
-	switch normalized {
-	case string(ContactChannelEmail):
-		emailVerified = true
-	case string(ContactChannelPhone):
-		phoneVerified = true
-	}
-	return s.UOW.Users().SetContactVerifiedForOrganization(ctx, userID, organizationID, emailVerified, phoneVerified)
+	// Re-check the stored recipient in the same UPDATE that flips the flag.
+	// Reading the profile again and writing both flags would allow a concurrent
+	// contact change to inherit verification or an email verification to
+	// overwrite a concurrent phone verification.
+	return s.UOW.Users().MarkContactVerifiedForOrganization(ctx, userID, organizationID, normalized, recipient)
 }
 
 func (s *Service) resolveContactRecipient(ctx context.Context, organizationID, userID, channel string) (string, string, error) {

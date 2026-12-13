@@ -44,7 +44,43 @@ func TestUpdateAccount_BindsVerifiedContact(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, account)
 	assert.Equal(t, phone, users.users[user.ID].Profile.Phone)
+	assert.True(t, users.users[user.ID].Profile.PhoneVerified, "consumed contact code must mark the new phone verified")
 	assert.Equal(t, displayName, users.users[user.ID].Profile.DisplayName)
+}
+
+func TestUpdateAccount_BindsVerifiedEmailAndPreservesOtherFlag(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	user := newTestUser()
+	user.Profile.Email = "old@example.com"
+	user.Profile.EmailVerified = true
+	user.Profile.Phone = "+8613800000000"
+	user.Profile.PhoneVerified = true
+	users := newQRTestUserRepository(user)
+	verifRepo := verifmock.NewMockRepository(ctrl)
+	verifRepo.EXPECT().
+		GetActiveByRecipientAndCode(gomock.Any(), "new@example.com", "654321", "email").
+		Return(&verificationsdomain.Verification{ID: "verification-2", OrganizationID: testOrgID}, nil)
+	verifRepo.EXPECT().UpdateStatus(gomock.Any(), "verification-2", "consumed").Return(nil)
+
+	svc := newTestService(&loginTestUnitOfWork{
+		orgRepo:   newQRTestOrgRepository(newTestOrg()),
+		userRepo:  users,
+		verifRepo: verifRepo,
+	})
+
+	email := "new@example.com"
+	_, err := svc.UpdateAccount(context.Background(), UpdateAccountCommand{
+		OrganizationSlug: testOrgSlug,
+		Username:         testUsername,
+		Email:            &email,
+		VerificationCode: "654321",
+	})
+	require.NoError(t, err)
+	profile := users.users[user.ID].Profile
+	assert.Equal(t, email, profile.Email)
+	assert.True(t, profile.EmailVerified)
+	assert.Equal(t, user.Profile.Phone, profile.Phone)
+	assert.True(t, profile.PhoneVerified, "email binding must not clear phone verification")
 }
 
 func TestUpdateAccount_RequiresVerificationCodeForContactBinding(t *testing.T) {

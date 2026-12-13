@@ -8,6 +8,7 @@ import (
 	"time"
 
 	recordsdomain "github.com/guliangiam/guliangiam/internal/domain/records"
+	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
@@ -168,9 +169,26 @@ func TestService_AdminRebindTOTP_Success(t *testing.T) {
 	}
 
 	recordsRepo := &adminRebindRecordsRepo{searchTotal: 0}
+	sessions := &mockSessionRepo{}
+	tokens := &mockTokenRepo{}
+	var revokedUser, excludedSession string
+	sessions.revokeByUserExceptFn = func(_ context.Context, userID, excludeSessionID string, _ time.Time) (int64, error) {
+		revokedUser, excludedSession = userID, excludeSessionID
+		return 2, nil
+	}
+	var refreshUser string
+	tokens.revokeRefreshByUserFn = func(_ context.Context, userID string, _ time.Time) (int64, error) {
+		refreshUser = userID
+		return 1, nil
+	}
+	accessUser := ""
+	tokens.revokeByQueryFn = func(_ context.Context, query tokendomain.RevokeQuery, _ time.Time) (int64, error) {
+		accessUser = query.UserID
+		return 3, nil
+	}
 	svc := Service{
 		Clock: svcFakeClock{fixedTime: now},
-		UOW:   &svcTestUnitOfWork{users: userRepo, records: recordsRepo},
+		UOW:   &svcTestUnitOfWork{users: userRepo, records: recordsRepo, sessions: sessions, tokens: tokens},
 	}
 
 	err := svc.AdminRebindTOTP(context.Background(), AdminRebindTOTPCommand{
@@ -179,6 +197,7 @@ func TestService_AdminRebindTOTP_Success(t *testing.T) {
 		TargetUserID:       "target-user-1",
 		Reason:             "device compromised",
 		Confirm:            true,
+		PreviousSessionID:  "admin-session",
 	})
 	if err != nil {
 		t.Fatalf("AdminRebindTOTP() error = %v", err)
@@ -201,6 +220,12 @@ func TestService_AdminRebindTOTP_Success(t *testing.T) {
 	}
 	if len(replacedMethods) != 1 || replacedMethods[0].MethodType != "email" {
 		t.Errorf("ReplaceMfaMethods = %+v, want the email method only", replacedMethods)
+	}
+	if revokedUser != "target-user-1" || excludedSession != "admin-session" {
+		t.Errorf("session revocation = (%q except %q), want target-user-1 except admin-session", revokedUser, excludedSession)
+	}
+	if refreshUser != "target-user-1" || accessUser != "target-user-1" {
+		t.Errorf("token revocation users = refresh %q access %q, want target-user-1", refreshUser, accessUser)
 	}
 
 	if len(recordsRepo.searchCalls) != 1 {

@@ -30,6 +30,10 @@ type AdminRebindTOTPCommand struct {
 	TargetUserID       string
 	Reason             string
 	Confirm            bool
+	// PreviousSessionID is the trusted internal session of the platform admin.
+	// It preserves the admin's own login when an admin resets their own TOTP;
+	// for the normal admin→other-user path it cannot match a target session.
+	PreviousSessionID string
 }
 
 // AdminRebindTOTP clears the target user's TOTP secret and recovery codes,
@@ -69,8 +73,22 @@ func (s *Service) AdminRebindTOTP(ctx context.Context, command AdminRebindTOTPCo
 			}
 		}
 
+		// Recovery hashes are an independently accepted second factor and are
+		// cleared below, so their presence also makes this an access-revocation
+		// event even when the TOTP row/secret was already absent.
+		hadTOTPFactor := user.TotpSecret != "" || len(user.RecoveryCodeHashes) > 0
+		for _, method := range user.MfaMethods {
+			if normalizeExistingUserMfaMethodType(method.MethodType) == mfaMethodTOTP {
+				hadTOTPFactor = true
+				break
+			}
+		}
+
 		user.TotpSecret = ""
 		user.RecoveryCodeHashes = nil
+		if hadTOTPFactor {
+			user.MfaRememberDeadline = nil
+		}
 		user.MfaMethods = removeTOTPMfaMethod(user.MfaMethods)
 
 		// Server-owned mirror: the cleared TOTP factor must disappear from the
@@ -87,6 +105,16 @@ func (s *Service) AdminRebindTOTP(ctx context.Context, command AdminRebindTOTPCo
 		}
 		if err := tx.Users().ReplaceMfaMethods(ctx, user.ID, user.MfaMethods); err != nil {
 			return err
+		}
+
+		// Removing a second factor must invalidate existing target sessions and
+		// tokens, matching PUT /users/{id}/mfa-methods and AC-USER-003. Failures
+		// roll back the factor clear, so the reset never reports success while
+		// old sessions remain valid due to a revocation-store error.
+		if hadTOTPFactor {
+			if err := revokeMfaDerivedAccess(ctx, tx, user.ID, user.OrganizationID, command.PreviousSessionID, now); err != nil {
+				return err
+			}
 		}
 
 		return s.embedAuditEvent(

@@ -4695,13 +4695,23 @@ func (r *fakeUserRepository) UpdateProfile(ctx context.Context, profile *userdom
 	return nil
 }
 
-func (r *fakeUserRepository) SetContactVerifiedForOrganization(ctx context.Context, userID, organizationID string, emailVerified, phoneVerified bool) error {
+func (r *fakeUserRepository) MarkContactVerifiedForOrganization(ctx context.Context, userID, organizationID, channel, recipient string) error {
 	user, err := r.GetByIDForOrganization(ctx, userID, organizationID)
 	if err != nil {
 		return err
 	}
-	user.Profile.EmailVerified = emailVerified
-	user.Profile.PhoneVerified = phoneVerified
+	switch channel {
+	case "email":
+		if user.Profile.Email != recipient {
+			return apperrors.NewNotFound("contact no longer matches")
+		}
+		user.Profile.EmailVerified = true
+	case "phone":
+		if user.Profile.Phone != recipient {
+			return apperrors.NewNotFound("contact no longer matches")
+		}
+		user.Profile.PhoneVerified = true
+	}
 	return nil
 }
 

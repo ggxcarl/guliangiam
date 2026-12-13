@@ -416,18 +416,18 @@ func (mr *MockRepositoryMockRecorder) UpdateProfile(ctx, profile any) *gomock.Ca
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateProfile", reflect.TypeOf((*MockRepository)(nil).UpdateProfile), ctx, profile)
 }
 
-// SetContactVerifiedForOrganization mocks base method.
-func (m *MockRepository) SetContactVerifiedForOrganization(ctx context.Context, userID, organizationID string, emailVerified, phoneVerified bool) error {
+// MarkContactVerifiedForOrganization mocks base method.
+func (m *MockRepository) MarkContactVerifiedForOrganization(ctx context.Context, userID, organizationID, channel, recipient string) error {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "SetContactVerifiedForOrganization", ctx, userID, organizationID, emailVerified, phoneVerified)
+	ret := m.ctrl.Call(m, "MarkContactVerifiedForOrganization", ctx, userID, organizationID, channel, recipient)
 	ret0, _ := ret[0].(error)
 	return ret0
 }
 
-// SetContactVerifiedForOrganization indicates an expected call of SetContactVerifiedForOrganization.
-func (mr *MockRepositoryMockRecorder) SetContactVerifiedForOrganization(ctx, userID, organizationID, emailVerified, phoneVerified any) *gomock.Call {
+// MarkContactVerifiedForOrganization indicates an expected call of MarkContactVerifiedForOrganization.
+func (mr *MockRepositoryMockRecorder) MarkContactVerifiedForOrganization(ctx, userID, organizationID, channel, recipient any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "SetContactVerifiedForOrganization", reflect.TypeOf((*MockRepository)(nil).SetContactVerifiedForOrganization), ctx, userID, organizationID, emailVerified, phoneVerified)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "MarkContactVerifiedForOrganization", reflect.TypeOf((*MockRepository)(nil).MarkContactVerifiedForOrganization), ctx, userID, organizationID, channel, recipient)
 }
 
 // UpdateCollectionsForOrganization mocks base method.

@@ -288,6 +288,48 @@ func TestFinishStepUpRejectsMissingTotp(t *testing.T) {
 	assert.Equal(t, "totp is not configured", appErr.Message)
 }
 
+func TestFinishStepUpRejectsDisabledOrUnverifiedTotp(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		methods []userdomain.UserMfaMethod
+	}{
+		{name: "method row missing", methods: nil},
+		{name: "disabled", methods: []userdomain.UserMfaMethod{{MethodType: mfaTypeTotp, Enabled: false, Verified: true}}},
+		{name: "unverified", methods: []userdomain.UserMfaMethod{{MethodType: mfaTypeTotp, Enabled: true, Verified: false}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			challengeRepo := &loginTestChallengeRepository{items: map[string]*mfachallengedomain.Challenge{
+				"challenge-1": {
+					ID: "challenge-1", OrganizationID: "org-1", UserID: "user-1",
+					State: mfachallengedomain.StatePending, MethodType: StepUpMethodType,
+					Metadata: map[string]any{
+						StepUpMetadataSessionID: "sess-1", StepUpMetadataOperationScope: "sessions:write",
+					},
+					ExpiresAt: stepUpTestNow.Add(StepUpChallengeTTL),
+				},
+			}}
+			userRepo := &loginTestUserRepository{users: map[string]*userdomain.User{
+				"user-1": {
+					ID: "user-1", OrganizationID: "org-1", Revision: 1,
+					TotpSecret: "JBSWY3DPEHPK3PXP", MfaMethods: tc.methods,
+				},
+			}}
+			uow := &stepUpTestUnitOfWork{loginTestUnitOfWork: &loginTestUnitOfWork{userRepo: userRepo, challengeRepo: challengeRepo}}
+			service := newStepUpTestService(uow)
+			_, err := service.FinishStepUp(context.Background(), StepUpFinishCommand{
+				OrganizationID: "org-1", UserID: "user-1", SessionID: "sess-1",
+				ChallengeID: "challenge-1", OperationScope: "sessions:write", Passcode: "123456",
+			})
+			require.Error(t, err)
+			var appErr *apperrors.Error
+			require.True(t, errors.As(err, &appErr))
+			assert.Equal(t, apperrors.CodeUnprocessableEntity, appErr.Code)
+			assert.Equal(t, "totp is not configured", appErr.Message)
+			assert.Equal(t, mfachallengedomain.StatePending, challengeRepo.items["challenge-1"].State)
+		})
+	}
+}
+
 func TestFinishStepUpElevatesOnlyCurrentSession(t *testing.T) {
 	const secret = "JBSWY3DPEHPK3PXP"
 	passcode, err := totp.GenerateCode(secret, stepUpTestNow)

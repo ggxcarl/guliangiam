@@ -3,6 +3,7 @@ package users
 import (
 	"context"
 	"database/sql"
+	"errors"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/users"
 	mysqlshared "github.com/guliangiam/guliangiam/internal/infra/mysql/shared"
@@ -300,8 +301,18 @@ func (r Repository) Delete(ctx context.Context, id, organizationID string) error
 	return nil
 }
 
-func (r Repository) SetContactVerifiedForOrganization(ctx context.Context, userID, organizationID string, emailVerified, phoneVerified bool) error {
-	result, err := r.db.ExecContext(ctx, queryUpdateUserContactVerified, userID, organizationID, emailVerified, phoneVerified)
+func (r Repository) MarkContactVerifiedForOrganization(ctx context.Context, userID, organizationID, channel, recipient string) error {
+	updateQuery := queryMarkEmailContactVerified
+	lookupQuery := queryEmailContactForVerification
+	switch channel {
+	case "email":
+	case "phone":
+		updateQuery = queryMarkPhoneContactVerified
+		lookupQuery = queryPhoneContactForVerification
+	default:
+		return apperrors.NewInvalidArgument("unsupported contact channel")
+	}
+	result, err := r.db.ExecContext(ctx, updateQuery, userID, organizationID, recipient)
 	if err != nil {
 		return err
 	}
@@ -309,8 +320,18 @@ func (r Repository) SetContactVerifiedForOrganization(ctx context.Context, userI
 	if err != nil {
 		return err
 	}
-	if affected == 0 {
-		return apperrors.NewNotFound("user profile not found")
+	if affected > 0 {
+		return nil
+	}
+	// A zero change may simply mean this channel was already verified. Confirm
+	// that the tenant and recipient predicates still match; otherwise this is
+	// the same not-found result as a cross-tenant or concurrently changed contact.
+	var one int
+	if err := r.db.QueryRowContext(ctx, lookupQuery, userID, organizationID, recipient).Scan(&one); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return apperrors.NewNotFound("user profile or contact no longer matches verification")
+		}
+		return err
 	}
 	return nil
 }

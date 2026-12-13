@@ -209,13 +209,24 @@ DO UPDATE SET
     mfa_items = EXCLUDED.mfa_items,
     mfa_accounts = EXCLUDED.mfa_accounts,
     application_scopes = EXCLUDED.application_scopes`
-	queryUpdateUserContactVerified = `UPDATE guliangiam.user_profiles
-SET email_verified = $3, phone_verified = $4, updated_at = now()
+	queryMarkEmailContactVerified = `UPDATE guliangiam.user_profiles
+SET email_verified = TRUE, updated_at = now()
 WHERE user_id = $1::uuid
+  AND email = $3
   AND EXISTS (
       SELECT 1 FROM guliangiam.users
       WHERE id = $1::uuid AND organization_id = guliangiam.resolve_org_id($2) AND deleted_at IS NULL
-  )`
+  )
+RETURNING email_verified`
+	queryMarkPhoneContactVerified = `UPDATE guliangiam.user_profiles
+SET phone_verified = TRUE, updated_at = now()
+WHERE user_id = $1::uuid
+  AND phone = $3
+  AND EXISTS (
+      SELECT 1 FROM guliangiam.users
+      WHERE id = $1::uuid AND organization_id = guliangiam.resolve_org_id($2) AND deleted_at IS NULL
+  )
+RETURNING phone_verified`
 	// queryUpsertUserCollectionsForOrganization 在 upsert 前追加租户存在性谓词：
 	// 跨租户或已删除的用户会得到 0 行受影响，由仓储转成 NotFound。
 	queryUpsertUserCollectionsForOrganization = `INSERT INTO guliangiam.user_collections (user_id, addresses, managed_accounts, face_ids, cart, mfa_items, mfa_accounts, application_scopes)

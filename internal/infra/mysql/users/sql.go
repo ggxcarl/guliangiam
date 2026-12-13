@@ -216,11 +216,29 @@ ON DUPLICATE KEY UPDATE
     balance_credit = VALUES(balance_credit),
     balance_currency = VALUES(balance_currency)`
 
-	queryUpdateUserContactVerified = `
+	queryMarkEmailContactVerified = `
 UPDATE ` + "`user_profiles`" + ` p
 JOIN ` + "`users`" + ` u ON u.id = p.user_id
-SET p.email_verified = ?, p.phone_verified = ?
-WHERE p.user_id = ? AND u.organization_id = ? AND u.deleted_at IS NULL`
+SET p.email_verified = TRUE, p.updated_at = NOW(6)
+WHERE p.user_id = ? AND u.organization_id = ? AND p.email = ? AND u.deleted_at IS NULL`
+	queryMarkPhoneContactVerified = `
+UPDATE ` + "`user_profiles`" + ` p
+JOIN ` + "`users`" + ` u ON u.id = p.user_id
+SET p.phone_verified = TRUE, p.updated_at = NOW(6)
+WHERE p.user_id = ? AND u.organization_id = ? AND p.phone = ? AND u.deleted_at IS NULL`
+	// MySQL reports changed rows, not matched rows. Re-check the same guarded
+	// predicate when an idempotent UPDATE changed nothing, so an already
+	// verified contact remains successful instead of becoming a false 404.
+	queryEmailContactForVerification = `
+SELECT 1
+FROM ` + "`user_profiles`" + ` p
+JOIN ` + "`users`" + ` u ON u.id = p.user_id
+WHERE p.user_id = ? AND u.organization_id = ? AND p.email = ? AND u.deleted_at IS NULL`
+	queryPhoneContactForVerification = `
+SELECT 1
+FROM ` + "`user_profiles`" + ` p
+JOIN ` + "`users`" + ` u ON u.id = p.user_id
+WHERE p.user_id = ? AND u.organization_id = ? AND p.phone = ? AND u.deleted_at IS NULL`
 
 	queryUpsertUserCollections = `
 INSERT INTO ` + "`user_collections`" + ` (user_id, addresses, managed_accounts, face_ids, cart, mfa_items, mfa_accounts, application_scopes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)

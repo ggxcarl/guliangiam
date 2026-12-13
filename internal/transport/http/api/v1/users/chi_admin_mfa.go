@@ -37,6 +37,7 @@ func registerAdminMFARoutes(router chi.Router, handler Handler) {
 		}
 
 		command := request.toCommand(session.UserID, principalType, chi.URLParam(r, "id"))
+		command.PreviousSessionID = session.ID
 		if err := handler.AdminRebindTOTP(r.Context(), command); err != nil {
 			route.WriteError(w, r, err)
 			return
