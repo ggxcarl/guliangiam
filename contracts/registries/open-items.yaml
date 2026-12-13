@@ -1221,6 +1221,28 @@ items:
     code_reference: internal/app/auth/step_up.go + internal/transport/http/api/v1/auth/chi_step_up.go + internal/app/auth/password_change.go + internal/app/users/replace_mfa_methods.go + internal/app/users/webauthn_credentials.go
     closed: false
 
+  - id: OPEN-API-109
+    status: open
+    surface: API
+    severity: medium
+    impact: "邮箱登录按 LOWER(email)=LOWER(identifier) 匹配，但 user_profiles 的 active 唯一索引是普通 email 列且不含 organization_id；应用创建/资料更新/自助绑定也没有大小写无关的重复邮箱预检。大小写变体可绕过现有唯一约束，在同一组织产生多个登录匹配；GetByLoginIdentifier 多行时除精确用户名外 fail-closed，会导致相关邮箱无法登录，且全局（跨组织）唯一索引与按租户登录的关系缺少明确产品裁决。"
+    gap: "尚未完成：①盘点存量大小写变体、跨租户重复与软删除数据；②裁决邮箱是全局唯一还是仅租户内唯一，以及是否统一规范化为小写；③声明式 Schema 的大小写无关/租户内唯一索引与 MySQL 对等方案（函数索引或生成列）、迁移和冲突错误契约；④创建、邀请、社交 JIT、管理员资料与自助绑定的并发重复回归。2026-12-13 仅修复原子验证 SQL 对混合大小写 recipient 的兼容（LOWER 比较），未改变唯一性语义。"
+    current_disposition: "保持 open。不能在未盘点历史重复和未裁决租户语义前直接新增唯一索引或批量改写邮箱；现有多行登录 fail-closed 防止随机选中账号，但不等于重复数据不会产生。"
+    close_condition: "完成邮箱唯一性与规范化裁决，双方言声明式迁移、历史重复处置、并发创建/绑定 409 契约及真实 PG/MySQL 回归落地；明确跨租户同邮箱登录与账号恢复行为，并验证混合大小写不再造成歧义。"
+    code_reference: internal/infra/postgres/users/sql.go + internal/infra/postgres/users/repository_read.go + internal/app/users/validation.go + internal/app/auth/update_account.go + contracts/schema/20_identity.yaml
+    closed: false
+
+  - id: OPEN-API-110
+    status: open
+    surface: API
+    severity: high
+    impact: "用户角色绑定在数据库事务提交后才调用 Casbin SyncUserRoles；若策略库写入/解析 enforcer 失败，API 可在角色绑定已提交后返回错误，旧 grouping 权限可能继续生效。删除角色绑定的重试虽会再次投影，但新增/替换绑定没有等价补偿或持久化待同步状态。用户权限查询另外读取数据库角色名并使用短期进程缓存，不能替代请求 PEP 的 Casbin 实时裁决。"
+    gap: "已确认 resyncUserRoles 在 create/replace/delete 角色绑定后执行，成功时失效 enforcer 与缓存；但它与 user_role_bindings 不在同一事务，也没有 outbox/重试队列、版本或对账任务覆盖进程崩溃和 Casbin 持续不可用。用户组绑定不直接写 Casbin grouping（当前模型是否应经组映射需单独核实），不能据此认定组变更会自动获得角色权限。"
+    current_disposition: "保持 open，未在本批把 Casbin 写入伪装成事务一致，也未擅自改变授权模型或失败时回滚已提交绑定。后续需在“同步失败即失败但 DB 已提交”的现状之外选择可靠方案：事务 outbox+幂等投影/对账，或请求鉴权按数据库绑定校准并定义性能与缓存边界。"
+    close_condition: "角色绑定与 Casbin 投影具备可证明的最终一致或强一致方案：故障注入覆盖提交后同步失败、进程崩溃、重试幂等与乱序；撤销角色后旧权限在明确时限内失效，新增角色不会因失败永久缺失；明确组→角色语义并补真实 PG/MySQL + Casbin HTTP 鉴权回归与缓存失效证据。"
+    code_reference: internal/app/users/role_policy_sync.go + internal/app/users/replace_role_bindings.go + internal/app/users/delete_role_binding.go + internal/infra/casbin/manager.go + internal/infra/casbin/adapter.go + internal/app/auth/permissions_query.go
+    closed: false
+
 
 discipline:
   - "引用形态：代码注释与文档写作 '开放项注册表 OPEN-<面>-<序号>' 或直接写标识"
