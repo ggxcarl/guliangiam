@@ -21,6 +21,10 @@ type Repository interface {
 	// GetByID returns the resource only when it belongs to organizationID; a
 	// foreign or missing row is reported as not found.
 	GetByID(ctx context.Context, id, organizationID string) (*Resource, error)
+	// GetByFilePath resolves an exact stored object key inside the trusted
+	// organization. It is used by the object-read PEP; callers must not pass
+	// client-crafted SQL or wildcard prefixes.
+	GetByFilePath(ctx context.Context, filePath, organizationID string) (*Resource, error)
 	List(ctx context.Context, query ListQuery) ([]*Resource, int64, error)
 	Create(ctx context.Context, resource *Resource) error
 	// Update keeps the entity signature so the written row is scoped by the

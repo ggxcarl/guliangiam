@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/pprof"
-	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
@@ -479,22 +477,25 @@ func RegisterPublicRoutes(router chi.Router, runtime *Runtime) {
 	}
 	absDir, _ := filepath.Abs(uploadsDir)
 	if info, err := os.Stat(absDir); err == nil && info.IsDir() {
-		fileServer := http.StripPrefix("/uploads/", http.FileServer(http.Dir(absDir)))
-		serveUploads := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// 活跃内容（SVG/HTML/JS 等）禁止内联渲染，命中
-			// STORAGE_ATTACHMENT_EXTENSIONS 时固定下发附件（手册 4.17.2）。
-			if config.IsAttachmentExtension(filepath.Ext(r.URL.Path)) {
-				name := path.Base(r.URL.Path)
-				w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
-			}
-			fileServer.ServeHTTP(w, r)
+		objectHandler := resources.ServeUploadedObject(runtime.Services.ResourceService, resources.ObjectReadAuthorizer{
+			Casbin:          runtime.Infra.CasbinManager,
+			Privileged:      runtime.Infra.CasbinManager,
+			ReBAC:           runtime.Infra.RebacEngine,
+			Namespaces:      runtime.Middleware.ReBACNamespaceResolver,
+			ScopeAuthorizer: runtime.Infra.ScopeAuthorizer,
 		})
-		// 静态代理只有读语义，按方法注册 GET/HEAD：Handle 的全方法兜底会把
-		// POST/PUT/DELETE 等一并变成匿名可达路由，违反启动白名单门禁的
-		// 逐条登记契约（rootPublicRoutes 只登记 GET/HEAD）。FileServer 对
-		// 其他方法本就返回 405，行为不变，只是把拒绝点移到路由层。
-		router.Get("/uploads/*", serveUploads)
-		router.Head("/uploads/*", serveUploads)
+		// /uploads remains root-public only so pre-login branding images can
+		// resolve. The handler performs optional session resolution itself:
+		// anonymous requests are limited to explicitly referenced branding
+		// objects; all other objects require an authenticated owner or
+		// resources/read grant. No directory listing or raw FileServer is exposed.
+		uploadsWithOptionalSession := auth.SessionContextMiddleware(
+			runtime.Handlers.AuthHandler,
+			runtime.Infra.JWTIssuer,
+			runtime.Infra.PrincipalResolver,
+		)(objectHandler)
+		router.Get("/uploads/*", uploadsWithOptionalSession.ServeHTTP)
+		router.Head("/uploads/*", uploadsWithOptionalSession.ServeHTTP)
 	}
 }
 

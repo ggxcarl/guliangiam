@@ -36,6 +36,27 @@ func (r Repository) GetByID(ctx context.Context, id, organizationID string) (*do
 	return &res, nil
 }
 
+func (r Repository) GetByFilePath(ctx context.Context, filePath, organizationID string) (*domain.Resource, error) {
+	var res domain.Resource
+	var createdBy, applicationID sql.NullString
+	var publiclyReferenced bool
+	err := r.db.QueryRowContext(ctx, queryGetResourceByFilePath, filePath, organizationID).Scan(
+		&res.ID, &res.OrganizationID, &createdBy, &applicationID, &res.Name, &res.DisplayName,
+		&res.Type, &res.Tag, &res.FilePath, &res.FileSize, &res.MimeType,
+		&res.CreatedAt, &res.UpdatedAt, &res.Revision, &publiclyReferenced,
+	)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, apperrors.NewNotFound("resource not found")
+		}
+		return nil, err
+	}
+	res.CreatedBy = createdBy.String
+	res.ApplicationID = applicationID.String
+	res.PubliclyReferenced = publiclyReferenced
+	return &res, nil
+}
+
 // List 分页列出 Resource。
 // countArgs: org_id×2 + app_id×2 + keyword×3 + type×2 + tag×2 = 11
 // listArgs: 同上 + limit + offset = 13
@@ -84,7 +105,7 @@ func (r Repository) List(ctx context.Context, q domain.ListQuery) ([]*domain.Res
 // Create 插入 Resource。
 func (r Repository) Create(ctx context.Context, res *domain.Resource) error {
 	_, err := r.db.ExecContext(ctx, queryInsertResource,
-		res.ID, res.OrganizationID, res.ApplicationID, res.Name, res.DisplayName,
+		res.ID, res.OrganizationID, nullableString(res.CreatedBy), nullableString(res.ApplicationID), res.Name, res.DisplayName,
 		res.Type, res.Tag, res.FilePath, res.FileSize, res.MimeType,
 		res.CreatedAt, res.UpdatedAt, res.Revision,
 	)
@@ -142,3 +163,10 @@ func (r Repository) Delete(ctx context.Context, id, organizationID string) error
 
 // 编译期接口断言
 var _ domain.Repository = Repository{}
+
+func nullableString(value string) any {
+	if value == "" {
+		return nil
+	}
+	return value
+}

@@ -87,6 +87,13 @@ m = (r.sub == p.sub || g(r.sub, p.sub, "*")) && (p.obj == "*" || r.obj == p.obj)
 //   - "platform_admin" → platformAdminRBACModel（org 通配符）
 //   - "service_account" / "user" / 空 → defaultRBACModel（org 强制匹配）
 func principalModel(principalType string) string {
+	return PrincipalModel(principalType)
+}
+
+// PrincipalModel exposes the same tenant-matching model selection to narrow
+// object-level PEPs (for example /uploads) that do not run the whole route
+// middleware chain.
+func PrincipalModel(principalType string) string {
 	switch principalType {
 	case "platform_admin":
 		return platformAdminRBACModel()

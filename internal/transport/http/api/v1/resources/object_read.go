@@ -1,0 +1,255 @@
+package resources
+
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"path"
+	"strings"
+
+	"github.com/google/uuid"
+	apprebac "github.com/guliangiam/guliangiam/internal/app/rebac"
+	appresources "github.com/guliangiam/guliangiam/internal/app/resources"
+	platformconfig "github.com/guliangiam/guliangiam/internal/platform/config"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/scopeauthorizer"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
+	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
+	authtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/auth"
+	"github.com/guliangiam/guliangiam/internal/transport/http/route"
+)
+
+// ObjectReadAuthorizer is the minimal PEP dependency used by /uploads/*.
+// Production wiring supplies the same Casbin manager, ReBAC engine and
+// namespace resolver as the management middleware.
+type ObjectReadAuthorizer struct {
+	Casbin          authtransport.AuthorizationPDP
+	Privileged      authtransport.PrivilegedAuthorizationPDP
+	ReBAC           *apprebac.Engine
+	Namespaces      authtransport.NamespaceResolver
+	ScopeAuthorizer scopeauthorizer.ScopeAuthorizer
+}
+
+// ServeUploadedObject serves one exact stored object. Directory listings and
+// prefix access never reach a filesystem handler. Public access is limited by
+// the repository-computed branding reference; private access requires a live
+// session and either the uploader or resources/read (Casbin + ReBAC).
+func ServeUploadedObject(service appresources.Service, authorizer ObjectReadAuthorizer) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		objectKey, ok := cleanUploadObjectKey(r.URL.Path)
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+
+		session, authenticated := authtransport.SessionContextFromContext(r.Context())
+		keyOrg, keyOrgOK := organizationFromObjectKey(objectKey)
+		if !keyOrgOK {
+			http.NotFound(w, r)
+			return
+		}
+		if !authenticated || strings.TrimSpace(session.Username) == "" {
+			// Public branding objects live in the organization encoded in the
+			// trusted object-key prefix; this is a lookup key, not a tenant grant.
+			ctx := tenantctx.WithTenantScope(r.Context(), keyOrg, "", tenantctx.TenantFilterOptional)
+			descriptor, err := service.AuthorizePublicObjectRead(ctx, keyOrg, objectKey)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			writeObject(w, r, descriptor)
+			return
+		}
+
+		orgID := strings.TrimSpace(session.OrganizationID)
+		ctx := r.Context()
+		if keyOrg != orgID {
+			allowed, err := authorizer.authorizeCrossTenant(ctx, session, orgID, keyOrg)
+			if err != nil {
+				route.WriteError(w, r, err)
+				return
+			}
+			if !allowed {
+				route.WriteError(w, r, apperrors.NewForbidden("cross-tenant object access denied"))
+				return
+			}
+			orgID = keyOrg
+			ctx = tenantctx.WithTenantScope(ctx, orgID, "", tenantctx.TenantFilterCross)
+		} else if scope := tenantctx.TenantScopeFromContext(ctx); scope.OrganizationID == "" {
+			ctx = tenantctx.WithTenantScope(ctx, orgID, session.OrganizationSlug, tenantctx.TenantFilterOptional)
+		}
+
+		descriptor, err := service.AuthorizeObjectRead(ctx, orgID, objectKey)
+		if err != nil {
+			route.WriteError(w, r, err)
+			return
+		}
+		isOwner := descriptor.Resource.CreatedBy != "" && descriptor.Resource.CreatedBy == session.UserID
+		if !isOwner {
+			permission := objectReadPermission(descriptor.Resource.Tag)
+			allowed, err := authorizer.canReadResource(ctx, session, orgID, permission)
+			if err != nil {
+				route.WriteError(w, r, err)
+				return
+			}
+			if !allowed {
+				route.WriteError(w, r, apperrors.NewForbidden("insufficient permissions"))
+				return
+			}
+		}
+		writeObject(w, r, descriptor)
+	}
+}
+
+func (a ObjectReadAuthorizer) authorizeCrossTenant(ctx context.Context, session authtransport.SessionContext, sourceOrg, targetOrg string) (bool, error) {
+	if a.ScopeAuthorizer == nil {
+		return false, apperrors.NewForbidden("cross-tenant object access denied")
+	}
+	actorID, _ := uuid.Parse(session.UserID)
+	sourceID, _ := uuid.Parse(sourceOrg)
+	targetID, err := uuid.Parse(targetOrg)
+	if err != nil || actorID == uuid.Nil || sourceID == uuid.Nil {
+		return false, apperrors.NewForbidden("cross-tenant object access denied")
+	}
+	result, err := a.ScopeAuthorizer.Authorize(ctx, scopeauthorizer.AuthorizationRequest{
+		ActorID:      actorID,
+		ActorType:    scopeauthorizer.PrincipalType(session.PrincipalType),
+		SourceTenant: sourceID,
+		TargetTenant: targetID,
+		ResourceType: "resources",
+		Action:       "read",
+		RiskLevel:    scopeauthorizer.RiskLow,
+	})
+	if err != nil {
+		return false, apperrors.NewUnavailable("cross-tenant authorization unavailable")
+	}
+	return result.Allowed, nil
+}
+
+func objectReadPermission(tag string) string {
+	switch strings.ToLower(strings.TrimSpace(tag)) {
+	case "avatar", "id-card-front", "id-card-back", "id-card-person", "passport-photo",
+		"driver-license-front", "driver-license-back", "face":
+		return "users"
+	case "ticket", "ticket-attachment":
+		return "tickets"
+	default:
+		return "resources"
+	}
+}
+
+func (a ObjectReadAuthorizer) canReadResource(ctx context.Context, session authtransport.SessionContext, targetOrg, object string) (bool, error) {
+	if a.Casbin == nil {
+		return false, apperrors.NewUnavailable("authorization engine not configured")
+	}
+	enforcerID, err := a.Casbin.ResolveEnforcerUUID(ctx, targetOrg)
+	if err != nil {
+		return false, apperrors.NewUnavailable("authorization engine unavailable")
+	}
+	model := authtransport.PrincipalModel(session.PrincipalType)
+	var allowed bool
+	if session.IsPrivileged {
+		if a.Privileged == nil {
+			return false, apperrors.NewUnavailable("authorization engine unavailable")
+		}
+		allowed, err = a.Privileged.EnforcePrivileged(ctx, enforcerID, model, session.LifecycleID,
+			session.Username, session.OrganizationSlug, object, "read")
+	} else {
+		allowed, err = a.Casbin.Enforce(ctx, enforcerID, model,
+			session.Username, session.OrganizationSlug, object, "read")
+	}
+	if err != nil {
+		return false, apperrors.NewUnavailable("authorization engine unavailable")
+	}
+	if !allowed {
+		return false, nil
+	}
+	if a.ReBAC == nil || a.Namespaces == nil {
+		return false, apperrors.NewUnavailable("authorization engine unavailable")
+	}
+	nsUUID, err := a.Namespaces.Resolve(ctx, targetOrg)
+	if err != nil {
+		return false, apperrors.NewUnavailable("authorization engine unavailable")
+	}
+	if nsUUID == "" {
+		return true, nil
+	}
+	decision, err := a.ReBAC.Check(ctx, apprebac.CheckRequest{
+		OrganizationID: session.OrganizationSlug,
+		NamespaceID:    nsUUID,
+		Tuple: apprebac.TupleKey{
+			Subject:  "user:" + session.Username,
+			Relation: "read",
+			Object:   object + ":*",
+		},
+		DepthLimit: 10,
+	})
+	if err != nil {
+		return false, apperrors.NewUnavailable("authorization engine unavailable")
+	}
+	return decision.Allowed, nil
+}
+
+func writeObject(w http.ResponseWriter, r *http.Request, descriptor *appresources.ObjectDescriptor) {
+	data, err := descriptor.ReadObjectBytes(r.Context())
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	mimeType := descriptor.Resource.MimeType
+	if mimeType == "" {
+		mimeType = http.DetectContentType(data)
+	}
+	w.Header().Set("Content-Type", mimeType)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if platformconfig.IsAttachmentExtension(path.Ext(descriptor.Resource.FilePath)) ||
+		platformconfig.IsActiveContentMimeType(mimeType) {
+		name := path.Base(descriptor.Resource.FilePath)
+		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write(data)
+}
+
+func cleanUploadObjectKey(requestPath string) (string, bool) {
+	escaped := strings.TrimPrefix(requestPath, "/uploads/")
+	if escaped == "" || strings.Contains(escaped, "\\") || strings.Contains(escaped, "\x00") {
+		return "", false
+	}
+	decoded, err := url.PathUnescape(escaped)
+	if err != nil || strings.Contains(decoded, "\\") || strings.Contains(decoded, "\x00") {
+		return "", false
+	}
+	if decoded != escaped && strings.Contains(decoded, "/") {
+		// Encoded separators are never legitimate in an object key.
+		return "", false
+	}
+	clean := path.Clean(decoded)
+	if clean == "." || clean != decoded || strings.HasPrefix(clean, "../") || !strings.HasPrefix(clean, "organizations/") {
+		return "", false
+	}
+	parts := strings.Split(clean, "/")
+	if len(parts) != 4 || parts[0] != "organizations" || parts[2] != "uploads" || parts[3] == "" {
+		return "", false
+	}
+	if !platformuuid.IsValid(parts[1]) {
+		return "", false
+	}
+	objectID := strings.TrimSuffix(parts[3], path.Ext(parts[3]))
+	if !platformuuid.IsValid(objectID) {
+		return "", false
+	}
+	return clean, true
+}
+
+func organizationFromObjectKey(key string) (string, bool) {
+	parts := strings.Split(key, "/")
+	if len(parts) != 4 || parts[0] != "organizations" || parts[2] != "uploads" || !platformuuid.IsValid(parts[1]) {
+		return "", false
+	}
+	return parts[1], true
+}

@@ -41,6 +41,7 @@ type PatchResourceRequest struct {
 // UploadResourceCommand is the transport-layer command for file uploads.
 type UploadResourceCommand struct {
 	Owner    string
+	ActorID  string
 	User     string
 	Tag      string
 	FileName string
@@ -79,6 +80,7 @@ func (r PatchResourceRequest) toCommand(id string) appresources.PatchResourceCom
 func (r UploadResourceCommand) toServiceCommand() appresources.UploadResourceCommand {
 	return appresources.UploadResourceCommand{
 		Owner:    r.Owner,
+		ActorID:  r.ActorID,
 		User:     r.User,
 		Tag:      r.Tag,
 		FileName: r.FileName,

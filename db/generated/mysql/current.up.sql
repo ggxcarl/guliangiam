@@ -1479,6 +1479,7 @@ PREPARE stmt FROM @_sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 CREATE TABLE IF NOT EXISTS `resources` (
     `id` CHAR(36) NOT NULL PRIMARY KEY,
     `organization_id` CHAR(36) NOT NULL,
+    `created_by` CHAR(36) COMMENT 'Uploader user id; NULL for legacy rows and system/provisioned resources; object reads use it for self-service access.',
     `application_id` CHAR(36),
     `name` TEXT NOT NULL,
     `display_name` VARCHAR(255) NOT NULL DEFAULT '',
@@ -1492,7 +1493,8 @@ CREATE TABLE IF NOT EXISTS `resources` (
     `revision` BIGINT NOT NULL DEFAULT 1,
     CONSTRAINT uq_resources_org_app_name UNIQUE (`organization_id`, `application_id`, `name`(255)),
     CONSTRAINT fk_resources_application_id_applications FOREIGN KEY (`application_id`) REFERENCES `applications`(`id`) ON DELETE SET NULL,
-    CONSTRAINT fk_resources_organization_id_organizations FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
+    CONSTRAINT fk_resources_organization_id_organizations FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE,
+    CONSTRAINT fk_resources_created_by_users FOREIGN KEY (`created_by`) REFERENCES `users`(`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 SET @_idx_exists := (SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'resources' AND INDEX_NAME = 'idx_resources_type' LIMIT 1);
 SET @_sql := IF(@_idx_exists IS NULL, 'CREATE INDEX `idx_resources_type` ON `resources` (`type`)', 'SELECT 1');

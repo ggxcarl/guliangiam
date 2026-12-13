@@ -411,6 +411,10 @@ columns:
 - name: organization_id
   type: UUID
   nullable: false
+- name: created_by
+  type: UUID
+  nullable: true
+  comment: "Uploader user id; NULL for legacy rows and system/provisioned resources; object reads use it for self-service access."
 - name: application_id
   type: UUID
   nullable: true
@@ -473,6 +477,9 @@ fk_constraints:
 - column: organization_id
   ref_table: guliangiam.organizations
   on_delete: CASCADE
+- column: created_by
+  ref_table: guliangiam.users
+  on_delete: SET_NULL
 ---
 table_name: guliangiam.models
 pk: id

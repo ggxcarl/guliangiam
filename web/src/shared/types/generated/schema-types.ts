@@ -2130,6 +2130,7 @@ export type RememberMeTokens = {
 export type Resources = {
   id: string; // NOT NULL
   organization_id: string; // NOT NULL
+  created_by: string | null;
   application_id: string | null;
   name: string; // NOT NULL
   display_name: string; // NOT NULL

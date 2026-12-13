@@ -8,6 +8,36 @@ SELECT id, organization_id, application_id, name, display_name, type, tag, file_
 FROM "guliangiam".resources
 WHERE id = $1::uuid AND organization_id = guliangiam.resolve_org_id($2)`
 
+	// queryGetResourceByFilePath — exact object-key lookup for the object-read
+	// PEP. publicly_referenced is true only when an organization/app branding
+	// field explicitly points at this object and the resource tag is one of the
+	// branding categories that may be displayed before login.
+	queryGetResourceByFilePath = `
+SELECT r.id, r.organization_id, r.created_by, r.application_id, r.name, r.display_name, r.type, r.tag, r.file_path,
+       r.file_size, r.mime_type, r.created_at, r.updated_at, r.revision,
+       (r.tag IN ('logo', 'logo-dark', 'favicon') AND (
+         EXISTS (
+           SELECT 1 FROM guliangiam.organizations o
+           WHERE o.id = r.organization_id AND (
+             (r.tag IN ('logo', 'logo-dark') AND (
+               RIGHT(COALESCE(o.logo_url, ''), LENGTH('/uploads/' || r.file_path)) = '/uploads/' || r.file_path OR
+               RIGHT(COALESCE(o.logo_dark_url, ''), LENGTH('/uploads/' || r.file_path)) = '/uploads/' || r.file_path
+             )) OR
+             (r.tag = 'favicon' AND RIGHT(COALESCE(o.favicon_url, ''), LENGTH('/uploads/' || r.file_path)) = '/uploads/' || r.file_path)
+           )
+         ) OR EXISTS (
+           SELECT 1 FROM guliangiam.applications a
+           WHERE a.organization_id = r.organization_id AND (
+             (r.tag IN ('logo', 'logo-dark') AND RIGHT(COALESCE(a.logo, ''), LENGTH('/uploads/' || r.file_path)) = '/uploads/' || r.file_path) OR
+             (r.tag = 'favicon' AND RIGHT(COALESCE(a.favicon, ''), LENGTH('/uploads/' || r.file_path)) = '/uploads/' || r.file_path)
+           )
+         )
+       )) AS publicly_referenced
+FROM "guliangiam".resources r
+WHERE r.file_path = $1 AND r.organization_id = guliangiam.resolve_org_id($2)
+ORDER BY r.created_at DESC
+LIMIT 1`
+
 	queryListResources = `
 SELECT id, organization_id, application_id, name, display_name, type, tag, file_path, file_size, mime_type,
        created_at, updated_at, revision
@@ -31,16 +61,17 @@ WHERE (CASE WHEN $1 = '' THEN TRUE ELSE organization_id = guliangiam.resolve_org
 
 	queryInsertResource = `
 INSERT INTO "guliangiam".resources
-  (id, organization_id, application_id, name, display_name, type, tag, file_path, file_size, mime_type, created_at, updated_at, revision)
+  (id, organization_id, created_by, application_id, name, display_name, type, tag, file_path, file_size, mime_type, created_at, updated_at, revision)
 VALUES ($1::uuid,
         guliangiam.resolve_org_id($2),
-        CASE WHEN $3 = '' THEN NULL
+        CASE WHEN $3 = '' THEN NULL ELSE $3::uuid END,
+        CASE WHEN $4 = '' THEN NULL
              ELSE COALESCE(
-                 (SELECT id FROM guliangiam.applications WHERE id::text = $3 OR slug = $3 LIMIT 1),
-                 $3::uuid
+                 (SELECT id FROM guliangiam.applications WHERE id::text = $4 OR slug = $4 LIMIT 1),
+                 $4::uuid
              )
         END,
-        $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`
+        $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`
 
 	// queryUpdateResource — 乐观锁 + 租户谓词。organization_id 取自实体（$10）；
 	// 调用方必须先做 scoped GetByID，因此 0 行语义仍是 revision 冲突。

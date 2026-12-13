@@ -2134,6 +2134,7 @@ type RememberMeTokens struct {
 type Resources struct {
 	ID             string    `db:"id"`              // NOT NULL
 	OrganizationID string    `db:"organization_id"` // NOT NULL
+	CreatedBy      *string   `db:"created_by"`      // nullable
 	ApplicationID  *string   `db:"application_id"`  // nullable
 	Name           string    `db:"name"`            // NOT NULL
 	DisplayName    string    `db:"display_name"`    // NOT NULL

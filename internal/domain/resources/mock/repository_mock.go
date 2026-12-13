@@ -86,6 +86,21 @@ func (mr *MockRepositoryMockRecorder) GetByID(ctx, id, organizationID any) *gomo
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByID", reflect.TypeOf((*MockRepository)(nil).GetByID), ctx, id, organizationID)
 }
 
+// GetByFilePath mocks base method.
+func (m *MockRepository) GetByFilePath(ctx context.Context, filePath, organizationID string) (*resources.Resource, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetByFilePath", ctx, filePath, organizationID)
+	ret0, _ := ret[0].(*resources.Resource)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetByFilePath indicates an expected call of GetByFilePath.
+func (mr *MockRepositoryMockRecorder) GetByFilePath(ctx, filePath, organizationID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByFilePath", reflect.TypeOf((*MockRepository)(nil).GetByFilePath), ctx, filePath, organizationID)
+}
+
 // List mocks base method.
 func (m *MockRepository) List(ctx context.Context, query resources.ListQuery) ([]*resources.Resource, int64, error) {
 	m.ctrl.T.Helper()

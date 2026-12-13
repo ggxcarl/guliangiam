@@ -6,6 +6,7 @@ func toResource(row resourceRow) *domain.Resource {
 	return &domain.Resource{
 		ID:             row.ID,
 		OrganizationID: row.OrganizationID,
+		CreatedBy:      row.CreatedBy,
 		ApplicationID:  row.ApplicationID,
 		Name:           row.Name,
 		DisplayName:    row.DisplayName,

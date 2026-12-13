@@ -38,6 +38,28 @@ func (r Repository) GetByID(ctx context.Context, id, organizationID string) (*do
 	return toResource(row), nil
 }
 
+func (r Repository) GetByFilePath(ctx context.Context, filePath, organizationID string) (*domain.Resource, error) {
+	var row resourceRow
+	var applicationID, createdBy *string
+	var publiclyReferenced bool
+	err := r.db.QueryRow(ctx, queryGetResourceByFilePath, filePath, organizationID).Scan(
+		&row.ID, &row.OrganizationID, &createdBy, &applicationID, &row.Name, &row.DisplayName,
+		&row.Type, &row.Tag, &row.FilePath, &row.FileSize, &row.MimeType,
+		&row.CreatedAt, &row.UpdatedAt, &row.Revision, &publiclyReferenced,
+	)
+	row.ApplicationID = stringOrEmpty(applicationID)
+	row.CreatedBy = stringOrEmpty(createdBy)
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return nil, apperrors.NewNotFound("resource not found")
+		}
+		return nil, err
+	}
+	resource := toResource(row)
+	resource.PubliclyReferenced = publiclyReferenced
+	return resource, nil
+}
+
 func (r Repository) List(ctx context.Context, query domain.ListQuery) ([]*domain.Resource, int64, error) {
 	offset := shared.PageOffset(query.Page, query.PageSize)
 	rows, err := r.db.Query(ctx, queryListResources,
@@ -79,7 +101,7 @@ func (r Repository) List(ctx context.Context, query domain.ListQuery) ([]*domain
 
 func (r Repository) Create(ctx context.Context, resource *domain.Resource) error {
 	_, err := r.db.Exec(ctx, queryInsertResource,
-		resource.ID, resource.OrganizationID, nullableUUID(resource.ApplicationID), resource.Name, resource.DisplayName,
+		resource.ID, resource.OrganizationID, nullableUUID(resource.CreatedBy), nullableUUID(resource.ApplicationID), resource.Name, resource.DisplayName,
 		resource.Type, resource.Tag, resource.FilePath, resource.FileSize, resource.MimeType,
 		resource.CreatedAt, resource.UpdatedAt, resource.Revision,
 	)

@@ -2372,6 +2372,7 @@ CREATE INDEX IF NOT EXISTS idx_casbin_rules_ptype ON guliangiam.casbin_rules (pt
 CREATE TABLE IF NOT EXISTS guliangiam.resources (
     id UUID NOT NULL PRIMARY KEY,
     organization_id UUID NOT NULL,
+    created_by UUID,
     application_id UUID,
     name TEXT NOT NULL,
     display_name VARCHAR(255) NOT NULL DEFAULT '',
@@ -2385,9 +2386,11 @@ CREATE TABLE IF NOT EXISTS guliangiam.resources (
     revision BIGINT NOT NULL DEFAULT 1,
     CONSTRAINT uq_resources_org_app_name UNIQUE (organization_id, application_id, name),
     CONSTRAINT fk_resources_application_id_applications FOREIGN KEY (application_id) REFERENCES guliangiam.applications(id) ON DELETE SET NULL,
-    CONSTRAINT fk_resources_organization_id_organizations FOREIGN KEY (organization_id) REFERENCES guliangiam.organizations(id) ON DELETE CASCADE
+    CONSTRAINT fk_resources_organization_id_organizations FOREIGN KEY (organization_id) REFERENCES guliangiam.organizations(id) ON DELETE CASCADE,
+    CONSTRAINT fk_resources_created_by_users FOREIGN KEY (created_by) REFERENCES guliangiam.users(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_resources_type ON guliangiam.resources (type);
+COMMENT ON COLUMN guliangiam.resources.created_by IS 'Uploader user id; NULL for legacy rows and system/provisioned resources; object reads use it for self-service access.';
 ALTER TABLE guliangiam.resources ENABLE ROW LEVEL SECURITY;
 ALTER TABLE guliangiam.resources FORCE ROW LEVEL SECURITY;
 DO $$
