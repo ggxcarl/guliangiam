@@ -489,6 +489,8 @@
 
 - 2026-12-13 **fix(users/auth)：角色绑定投影接入事务 Outbox 与行锁**：建号、替换/删除用户角色、软删除用户及带邀请角色的注册在同一业务事务写入 `user_role_projection` 事件，worker 以系统租户上下文重读最新角色，用户行锁串行化绑定读取与 Casbin 写入；提交后快速投影失败只记录告警并由 outbox 重试，不再把已提交成功的绑定/删除误报为失败，删除事件携带软删后不可读用户所需的组织 slug 与用户名。邀请角色写入失败或事件入队失败现在回滚注册和邀请接受，避免一次性邀请码被消费但角色丢失；`wireOutboxDeps` 复用同一 Casbin Manager。新增事件载荷、非法事件永久失败、投影顺序、提交后失败、删除载荷及邀请注册回归；OPEN-API-110 因真实双方言故障注入、乱序/崩溃与 HTTP 鉴权时限证据未完成保持 open。另登记 OPEN-API-111：角色禁用/删除/继承变更未触发受影响用户重投影，且 `RemoveRole` 的 ID 谓词与用户 grouping 的角色名形态不一致，须按角色生命周期另行修复，不能由本批事件覆盖。
 
+- 2026-12-13 **fix(roles/iga)：禁止删除仍有 active JIT 授权的角色**：`access_lifecycle.role_id` 对角色是 ON DELETE CASCADE，直接删除会让后续回收找不到 lifecycle，而 JIT `p` 策略与特权会话仍可能有效。角色删除与 JIT 授予共用组织角色锁，删除前在同一事务统计 active JIT 授权，存在时返回 409 且不删除角色/不投递清理事件；真实 MySQL HTTP 验证删除被拒后角色与 lifecycle 保留，撤销授权后可正常回收。终态历史 lifecycle 的保留/归档语义仍需单独裁决，`OPEN-API-111` 保持 open。
+
 - 2026-12-13 **fix(roles/security)：角色终态删除的 Casbin 分组持久清理**：删除角色时同事务写入 `role_lifecycle_projection`，worker 在组织角色锁内检查名字是否已被重建；未复用时清理 `(username, role.name, org)` 用户继承边与遗留 roleID 父子边，已复用时完全跳过 name 清理以防误删新角色。角色创建/删除共享组织事务锁；创建同名角色时在同一 DB 事务清除历史 name g 边，避免新角色继承旧用户；提交后即时清理失败由 outbox 重试且不再把已提交删除误报为失败。PG/MySQL 真实隔离库验证重复清理幂等、旧角色鉴权拒绝、其他角色保留、p 策略不因同名而误删，PG 另验证名称复用查询；应用回归覆盖事件、重试和复用跳过。`OPEN-API-111` 保持 open：禁用/启用、改名、RoleIDs 继承更新、同名重建后的历史 ID 残留、p 策略归属、真实 HTTP/并发等待与周期对账尚未闭环。
 
 - 2026-12-13 **fix(roles/security)：角色启停触发用户权限重投影**：`PATCH role` 在 `isEnabled` 真实变化时锁定角色、列出直接有效绑定用户，并在同一事务逐用户写入 `user_role_projection`；worker 按 `is_enabled` 重新读取角色名并替换该用户 grouping，重复同值 PATCH 不产生事件。同次修改 Users/Groups/RoleIDs/Domains 时保留原角色策略同步路径，避免把继承树变更误纳入仅启停逻辑。新增应用事件/重算回归；真实 PostgreSQL 隔离库验证启用允许、禁用拒绝、重新启用恢复，MySQL 新增绑定用户查询通过仓储测试与只读真实库语法检查。`OPEN-API-111` 继续跟踪改名/继承、p 策略归属、MySQL 启停鉴权、真实 HTTP/worker 时限、并发与周期对账缺口。

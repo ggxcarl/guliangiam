@@ -38,6 +38,17 @@ func (s *Service) DeleteRole(ctx context.Context, organizationID, id string) err
 				return err
 			}
 		}
+		if guard, ok := any(tx).(interface {
+			CountActiveJITGrantsForRole(context.Context, string, string) (int64, error)
+		}); ok {
+			active, err := guard.CountActiveJITGrantsForRole(ctx, organizationID, role.ID)
+			if err != nil {
+				return err
+			}
+			if active > 0 {
+				return apperrors.NewConflict("role has active JIT grants; revoke or wait for lifecycle expiry before deletion")
+			}
+		}
 		if err := tx.Roles().Delete(ctx, id, organizationID); err != nil {
 			return err
 		}

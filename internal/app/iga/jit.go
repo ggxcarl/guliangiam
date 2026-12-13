@@ -38,6 +38,16 @@ func createJITGrant(ctx context.Context, tx appuow.UnitOfWork, clk clock.Clock, 
 	if err := lockJITUserBindingOwner(ctx, tx, lifecycle.UserID); err != nil {
 		return err
 	}
+	// Role deletion takes the same organization role lock before counting
+	// active lifecycles. Serialize grant creation with that check so a new
+	// active grant cannot appear after deletion's count and cascade away.
+	if locker, ok := any(tx).(interface {
+		LockOrganizationForRoleMutations(context.Context, string) error
+	}); ok {
+		if err := locker.LockOrganizationForRoleMutations(ctx, lifecycle.OrganizationID); err != nil {
+			return err
+		}
+	}
 	if err := (SODChecker{UOW: tx, Clock: clk}).ValidateConflict(ctx, lifecycle.OrganizationID, lifecycle.RoleID, lifecycle.UserID); err != nil {
 		return apperrors.NewForbidden(err.Error())
 	}

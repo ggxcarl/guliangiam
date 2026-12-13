@@ -517,6 +517,20 @@ func (u UnitOfWork) IGA() igadomain.Repository {
 	return mysqliga.NewRepository(u.db)
 }
 
+// LockOrganizationForRoleMutations serializes role deletion and JIT grant
+// creation through the same organization row lock.
+func (u UnitOfWork) LockOrganizationForRoleMutations(ctx context.Context, organizationID string) error {
+	return mysqlroles.NewRepository(u.db).LockOrganizationForRoleMutations(ctx, organizationID)
+}
+
+// CountActiveJITGrantsForRole prevents role deletion from cascading away the
+// lifecycle row before its JIT policy and privileged sessions are reclaimed.
+func (u UnitOfWork) CountActiveJITGrantsForRole(ctx context.Context, organizationID, roleID string) (int64, error) {
+	var count int64
+	err := u.db.QueryRowContext(ctx, "SELECT count(*) FROM access_lifecycle WHERE organization_id=? AND role_id=? AND status='active'", organizationID, roleID).Scan(&count)
+	return count, err
+}
+
 func (u UnitOfWork) McpServers() mcpservers.Repository {
 	return mysqlmcpservers.NewRepository(u.db)
 }

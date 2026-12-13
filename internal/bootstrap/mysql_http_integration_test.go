@@ -741,6 +741,19 @@ func TestMySQLHTTPJITRoleDoesNotGrantOrdinaryInheritance(t *testing.T) {
 	require.Equal(t, http.StatusForbidden, getStatus("/api/v1/roles?organizationId="+mysqlVerifyOrgID),
 		"JIT grant must not expand beyond its declared resource/action")
 
+	deleteWhileActive := mysqlVerifyRequest(t, adminClient, http.MethodDelete,
+		server.URL+"/api/v1/roles/"+mysqlVerifyJITRoleID+"?organizationId="+mysqlVerifyOrgID,
+		adminCSRF, "", nil)
+	_, _ = io.Copy(io.Discard, deleteWhileActive.Body)
+	_ = deleteWhileActive.Body.Close()
+	require.Equal(t, http.StatusConflict, deleteWhileActive.StatusCode,
+		"role deletion must not cascade away active lifecycle before JIT artifacts are reclaimed")
+	var roleStillExists, lifecycleStillExists int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM roles WHERE id=?`, mysqlVerifyJITRoleID).Scan(&roleStillExists))
+	require.Equal(t, 1, roleStillExists)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT count(*) FROM access_lifecycle WHERE id=? AND status='active'`, mysqlVerifyJITLifeID).Scan(&lifecycleStillExists))
+	require.Equal(t, 1, lifecycleStillExists)
+
 	revokeResp := mysqlVerifyRequest(t, adminClient, http.MethodPatch,
 		server.URL+"/api/v1/iga/access-lifecycle/"+mysqlVerifyJITLifeID+"/status?organizationId="+mysqlVerifyOrgID,
 		adminCSRF, mysqlVerifyJITRevokeKey, map[string]any{"status": "revoked"})

@@ -109,6 +109,7 @@ func boolPtr(b bool) *bool { return &b }
 type mockRoleRepo struct {
 	roles        []*roledomain.Role
 	staleDeletes int
+	deleteCalls  int
 }
 
 func (r *mockRoleRepo) DeleteStaleRoleNameGroupings(context.Context, string, string) error {
@@ -162,6 +163,7 @@ func (r *mockRoleRepo) Update(ctx context.Context, role *roledomain.Role) error 
 }
 
 func (r *mockRoleRepo) Delete(ctx context.Context, id, organizationID string) error {
+	r.deleteCalls++
 	for i, rl := range r.roles {
 		if rl.ID == id && rl.OrganizationID == organizationID {
 			r.roles = append(r.roles[:i], r.roles[i+1:]...)
@@ -186,10 +188,15 @@ func (r *roleMutationUserRepo) ListActiveUserIDsByRole(context.Context, string) 
 
 type testUnitOfWork struct {
 	audituow.AuditUOW
-	roleRepo *mockRoleRepo
-	userRepo *roleMutationUserRepo
-	records  recordsdomain.Repository
-	outbox   domainoutbox.Repository
+	roleRepo        *mockRoleRepo
+	userRepo        *roleMutationUserRepo
+	records         recordsdomain.Repository
+	outbox          domainoutbox.Repository
+	activeJITGrants int64
+}
+
+func (u *testUnitOfWork) CountActiveJITGrantsForRole(context.Context, string, string) (int64, error) {
+	return u.activeJITGrants, nil
 }
 
 // fakeRecordsRepo captures audit rows written inside the transaction. Only
@@ -454,6 +461,23 @@ func (*deleteRolePolicyStub) RemoveRole(context.Context, string, string) error {
 func (s *deleteRolePolicyStub) CleanupDeletedRole(context.Context, string, string, string, bool) error {
 	s.cleanupCalls++
 	return nil
+}
+
+func TestDeleteRole_RejectsActiveJITGrantsBeforeDelete(t *testing.T) {
+	repo := &mockRoleRepo{roles: []*roledomain.Role{{ID: "role-jit", OrganizationID: "org-1", Name: "jit"}}}
+	uow := &testUnitOfWork{roleRepo: repo, activeJITGrants: 1}
+	policy := &deleteRolePolicyStub{}
+	svc := Service{Clock: clock.SystemClock{}, UUID: &fakeUUIDGenerator{fixedID: "event-jit-delete"}, UOW: uow, CasbinManager: policy}
+	err := svc.DeleteRole(context.Background(), "org-1", "role-jit")
+	if code := apperrors.FromError(err).Code; code != apperrors.CodeConflict {
+		t.Fatalf("error code = %s, want conflict (%v)", code, err)
+	}
+	if repo.deleteCalls != 0 {
+		t.Fatalf("delete calls = %d, want 0", repo.deleteCalls)
+	}
+	if policy.cleanupCalls != 0 {
+		t.Fatalf("policy cleanup calls = %d, want 0", policy.cleanupCalls)
+	}
 }
 
 func TestDeleteRole_EnqueuesTerminalCleanup(t *testing.T) {
