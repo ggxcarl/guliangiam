@@ -8,10 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	apprebac "github.com/guliangiam/guliangiam/internal/app/rebac"
 	appresources "github.com/guliangiam/guliangiam/internal/app/resources"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	domain "github.com/guliangiam/guliangiam/internal/domain/resources"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/scopeauthorizer"
 	authtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/auth"
 	"github.com/stretchr/testify/require"
 	"time"
@@ -132,6 +134,102 @@ func TestServeUploadedObjectOwnerDoesNotNeedResourcePermission(t *testing.T) {
 	handler(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code)
 	require.Equal(t, "own", rec.Body.String())
+}
+
+type objectReadPDP struct {
+	allowedObject string
+	gotObject     string
+}
+
+func (p *objectReadPDP) ResolveEnforcerUUID(context.Context, string) (string, error) {
+	return "enforcer-1", nil
+}
+func (p *objectReadPDP) Enforce(_ context.Context, _ string, _ string, rvals ...interface{}) (bool, error) {
+	if len(rvals) >= 4 {
+		p.gotObject, _ = rvals[2].(string)
+	}
+	return p.gotObject == p.allowedObject, nil
+}
+
+type objectReadNamespaces struct{}
+
+func (objectReadNamespaces) Resolve(context.Context, string) (string, error) { return "", nil }
+
+func TestServeUploadedObjectNonOwnerRequiresBusinessRead(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		tag           string
+		allowedObject string
+		wantStatus    int
+		wantObject    string
+	}{
+		{name: "user document requires users read", tag: "id-card-front", allowedObject: "", wantStatus: http.StatusForbidden, wantObject: "users"},
+		{name: "users read allows", tag: "id-card-front", allowedObject: "users", wantStatus: http.StatusOK, wantObject: "users"},
+		{name: "ticket attachment requires tickets read", tag: "ticket", allowedObject: "tickets", wantStatus: http.StatusOK, wantObject: "tickets"},
+		{name: "generic resources does not cover ticket", tag: "ticket", allowedObject: "resources", wantStatus: http.StatusForbidden, wantObject: "tickets"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &objectReadRepo{resource: &domain.Resource{
+				OrganizationID: "01900000-0000-7000-8000-000000000001",
+				CreatedBy:      "01900000-0000-7000-8000-000000000009",
+				Tag:            tc.tag,
+				FilePath:       testObjectKey,
+				MimeType:       "image/png",
+			}}
+			pdp := &objectReadPDP{allowedObject: tc.allowedObject}
+			handler := ServeUploadedObject(newObjectReadTestService(repo, []byte("document")), ObjectReadAuthorizer{
+				Casbin: pdp, ReBAC: apprebac.NewEngine(nil), Namespaces: objectReadNamespaces{},
+			})
+			req := httptest.NewRequest(http.MethodGet, "/uploads/"+testObjectKey, nil)
+			req = req.WithContext(authtransport.WithSessionContext(req.Context(), authtransport.SessionContext{
+				UserID:         "01900000-0000-7000-8000-00000000000a",
+				Username:       "bob",
+				OrganizationID: "01900000-0000-7000-8000-000000000001",
+			}))
+			rec := httptest.NewRecorder()
+			handler(rec, req)
+			require.Equal(t, tc.wantStatus, rec.Code, rec.Body.String())
+			require.Equal(t, tc.wantObject, pdp.gotObject)
+			if tc.wantStatus == http.StatusForbidden {
+				require.NotContains(t, rec.Body.String(), "document")
+			}
+		})
+	}
+}
+
+type objectReadScope struct {
+	allowed bool
+	calls   int
+	request scopeauthorizer.AuthorizationRequest
+}
+
+func (s *objectReadScope) Authorize(_ context.Context, req scopeauthorizer.AuthorizationRequest) (scopeauthorizer.AuthorizationResult, error) {
+	s.calls++
+	s.request = req
+	return scopeauthorizer.AuthorizationResult{Allowed: s.allowed}, nil
+}
+
+func TestServeUploadedObjectCrossTenantRequiresScopeBeforeLookup(t *testing.T) {
+	const sourceOrg = "01900000-0000-7000-8000-000000000003"
+	repo := &objectReadRepo{resource: &domain.Resource{
+		OrganizationID: "01900000-0000-7000-8000-000000000001",
+		FilePath:       testObjectKey,
+	}}
+	scope := &objectReadScope{allowed: false}
+	handler := ServeUploadedObject(newObjectReadTestService(repo, []byte("foreign")), ObjectReadAuthorizer{ScopeAuthorizer: scope})
+	req := httptest.NewRequest(http.MethodGet, "/uploads/"+testObjectKey, nil)
+	req = req.WithContext(authtransport.WithSessionContext(req.Context(), authtransport.SessionContext{
+		UserID: "01900000-0000-7000-8000-00000000000a", Username: "bob",
+		OrganizationID: sourceOrg, OrganizationSlug: "other",
+	}))
+	rec := httptest.NewRecorder()
+	handler(rec, req)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Equal(t, 1, scope.calls)
+	require.Equal(t, "resources", scope.request.ResourceType)
+	require.Equal(t, "read", scope.request.Action)
+	require.NotEqual(t, testObjectKey, "")
+	require.Empty(t, repo.lastOrg, "resource lookup must not run before scope authorization")
 }
 
 func TestServeUploadedObjectPrivateAnonymousDoesNotReachStorage(t *testing.T) {

@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-14 **fix(resources)：上传与读取权限跟随业务对象**：上传端点不再把所有表单统一钉在 `resources:write`，而是按已知 tag 选择 `users:write`/`tickets:write`/`products:write`，未知 tag 保持 `resources:write`；对象读取对非上传者按 `users`/`tickets`/`resources` 分别校验 read，并在资源查询前完成跨租户 ScopeAuthorizer。新增中间件与对象处理器正负矩阵，证明仅持有泛资源写权限不能上传工单附件、非 owner 无业务读权限不能下载证件/工单。真实普通用户 HTTP、历史对象业务归属与读取审计仍由 `OPEN-API-114` 跟踪。
+
 - 2026-12-14 **fix(security/resources)：移除匿名上传目录暴露并收紧对象读取**：`/uploads/*` 不再由 `http.FileServer` 直接服务整个存储根，改为精确 `organizations/{uuid}/uploads/{uuid.ext}` 键读取，拒绝目录索引、非 UUID 键、编码分隔符和路径穿越；匿名仅允许被组织/应用品牌字段实际引用且 tag 为 `logo`/`logo-dark`/`favicon` 的对象，上传 tag 自身不再构成公开依据。私有对象要求活动会话，上传者本人或 `users`/`tickets`/`resources` 对应读权限经 Casbin+ReBAC 后读取，跨租户显式调用 ScopeAuthorizer。V29 为 `resources` 增加可空 `created_by` 与用户 FK，新上传记录绑定已验证 session user，PG/MySQL 仓储同步精确键与公开引用查询。真实 PG 隔离库完成 V29 迁移，PG/MySQL 事务回滚 fixture 验证归属、跨组织不可见和品牌引用；真实 PG HTTP 验证匿名目录与证件对象 404、管理员对象 200、跨组织键和穿越路径 404。普通用户完整矩阵、历史对象业务记录级归属、跨租户管理员、MySQL HTTP 与生产对象存储/Range 尚未完成，`OPEN-API-114` 保持 open；反向代理和对象存储桶的额外公开映射仍需部署核查。
 
 - 2026-12-14 **fix(invitations/providers)：邀请引用同租户校验与 AI 明细归属复核**：创建邀请时在写入邀请和审计前，按可信组织逐个解析 `roleIds`/`groupIds`，跨租户或缺失引用返回 not-found 且零写入；真实 PG/MySQL HTTP 验证跨租户角色邀请 404、邀请行不落库，应用回归覆盖角色与用户组两条拒绝路径及同租户成功路径。统一 provider 加载 AI 原生明细后，生产 AI 端口额外返回明细 `OrganizationID`，与可信组织不一致时按 not-found 拒绝，避免仓储退化或锚点异常导致跨租户明细进入更新/轮换/测试连接链路；支付、通知原有 scoped read 不变。会话/Token 撤销缓存候选经调用链复核不成立：会话缓存命中仍读取权威 activity 和用户活性，token 内省直接读库，因此未增加无依据的缓存改动。

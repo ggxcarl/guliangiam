@@ -138,6 +138,13 @@ func APIAuthorizationMiddleware(casbinManager AuthorizationPDP, rebacEngine *app
 				actions = []string{action}
 				restrictWildcardPolicies = override.RestrictWildcardPolicies
 				skipReBAC = override.SkipReBAC
+			} else if r.Method == http.MethodPost && r.URL.Path == "/api/v1/upload-resource" {
+				// Multipart uploads serve several business forms. Select the
+				// permission of the business object being attached instead of
+				// requiring every ticket/user editor to hold generic
+				// resources:write. Unknown tags stay on resources:write.
+				resource, action = uploadResourcePermission(r.URL.Query().Get("tag"))
+				actions = []string{action}
 			}
 
 			// Resolve enforcer UUID from organization UUID.
@@ -262,6 +269,23 @@ func APIAuthorizationMiddleware(casbinManager AuthorizationPDP, rebacEngine *app
 
 			next.ServeHTTP(w, r)
 		})
+	}
+}
+
+// uploadResourcePermission maps the upload widget's business tag to the
+// permission governing the form that owns the file. It is intentionally a
+// closed map: unknown tags stay on the route's declared resources:write.
+func uploadResourcePermission(tag string) (object, action string) {
+	switch strings.ToLower(strings.TrimSpace(tag)) {
+	case "avatar", "id-card-front", "id-card-back", "id-card-person",
+		"passport-photo", "driver-license-front", "driver-license-back":
+		return "users", "write"
+	case "ticket":
+		return "tickets", "write"
+	case "product":
+		return "products", "write"
+	default:
+		return "resources", "write"
 	}
 }
 
