@@ -390,6 +390,21 @@ func (u UnitOfWork) Users() users.Repository {
 	return userrepo.NewRepository(u.db)
 }
 
+// UserRoleBindingSnapshot returns current bindings and lifecycle-owned role
+// IDs for the effective-permissions read model.
+func (u UnitOfWork) UserRoleBindingSnapshot(ctx context.Context, userID string) ([]users.UserRoleBinding, []string, error) {
+	repo := userrepo.NewRepository(u.db)
+	bindings, err := repo.ListRoleBindingsByUser(ctx, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	jitRoleIDs, err := repo.ListJITRoleBindingIDs(ctx, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return bindings, jitRoleIDs, nil
+}
+
 // LockUserRoleBindings serializes ordinary role replacement and IGA JIT
 // grant/reclaim on the same user aggregate row inside the active transaction.
 func (u UnitOfWork) LockUserRoleBindings(ctx context.Context, userID string) error {

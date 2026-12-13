@@ -46,6 +46,9 @@ func TestIntegration_JITRoleBindingProvenance(t *testing.T) {
 	jitIDs, err := repo.ListJITRoleBindingIDs(ctx, userID)
 	require.NoError(t, err)
 	require.Equal(t, []string{jitRole}, jitIDs)
+	allBindings, err := repo.ListRoleBindingsByUser(ctx, userID)
+	require.NoError(t, err)
+	require.Len(t, allBindings, 2, "effective-permission snapshot must include both sources before JIT filtering")
 
 	require.NoError(t, repo.ReplaceRoleBindings(ctx, userID, []domain.UserRoleBinding{{UserID: userID, RoleID: newRole}}))
 	var source string

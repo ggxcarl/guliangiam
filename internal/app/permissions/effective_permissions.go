@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
@@ -37,10 +38,30 @@ func (s *Service) ListUserEffectivePermissions(ctx context.Context, organization
 	if err != nil {
 		return nil, err
 	}
+	// MySQL aggregates do not eager-load role bindings, and JIT grants must
+	// not be presented as ordinary effective role permissions. The snapshot
+	// is exposed only by real UoW implementations; legacy/nil-embedded test
+	// doubles retain their aggregate fixture behavior.
+	excluded := make(map[string]struct{})
+	if provider, ok := any(s.UOW).(interface {
+		UserRoleBindingSnapshot(context.Context, string) ([]userdomain.UserRoleBinding, []string, error)
+	}); ok {
+		bindings, jitRoleIDs, err := provider.UserRoleBindingSnapshot(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		user.RoleBindings = bindings
+		for _, roleID := range jitRoleIDs {
+			excluded[roleID] = struct{}{}
+		}
+	}
 
 	grants := make([]EffectivePermission, 0)
 	seen := make(map[string]struct{})
 	for _, binding := range user.RoleBindings {
+		if _, skip := excluded[binding.RoleID]; skip {
+			continue
+		}
 		role, err := s.UOW.Roles().GetByIDForOrganization(ctx, binding.RoleID, orgID)
 		if err != nil {
 			// A binding can outlive the role row for a moment during deletion;
