@@ -1210,6 +1210,17 @@ items:
     code_reference: internal/infra/mysql/outbox/repository.go + internal/infra/mysql/outbox/sql.go + internal/infra/mysql/outbox/lock_integration_test.go + internal/platform/outbox + internal/infra/postgres/outbox/sql.go
     closed: false
 
+  - id: OPEN-API-108
+    status: open
+    surface: API
+    severity: high
+    impact: "step-up 已能为当前会话签发 AAL2 并把 operationScope 绑定到 challenge，但全仓没有任何敏感业务执行点消费该 assurance/scope。自助改密、MFA 方法整体替换/删除、WebAuthn 恢复等高风险操作仍只依赖现有会话与权限；会话 Cookie 被窃取时，攻击者可在会话有效期内直接执行这些操作。"
+    gap: "internal/app/auth/step_up.go 的 Begin/Finish 会校验 session/user/org、challenge TTL、scope 与 TOTP/Passkey，并提升当前 session.AssuranceLevel；但 transport/app 中没有对应的 RequireStepUp/最近认证时间/scope 校验中间件或用例守卫，operationScope 不参与实际写操作授权。2026-12-13 已先修复 TOTP step-up 只看 totp_secret、不检查方法 enabled/verified 的隐藏旁路；Passkey 分支仍只使用既有 passkey 第二因子组织开关，未统一消费 mfaItems Disabled 继承策略。"
+    current_disposition: "保持 open。把改密、MFA 解绑等端点强制改为必须 step-up 属于安全默认值与公开错误契约收紧，且需明确哪些操作、自助与管理员代操作的主体语义、AAL2 有效期及 scope 命名；未获单独批准前不擅自全局开启。本轮只登记已核实的执行点缺口并完成上述 TOTP 有效性修复，不宣称敏感操作重认证已经生效。"
+    close_condition: "经批准的敏感操作矩阵落地：在业务执行节点校验当前会话 AAL2/最近认证时间与精确 operationScope（含 session/user/org 绑定、过期/重放/错误 scope fail-closed），覆盖自助改密、MFA 删除/替换及 WebAuthn 恢复等入选操作；补缺失、过期、他人会话、错误 scope、重放和成功后实际写入的应用/HTTP 回归，同步 OpenAPI 错误契约与设计文档。Passkey step-up 是否统一服从 mfaItems Disabled 也需在同批裁决并验证。"
+    code_reference: internal/app/auth/step_up.go + internal/transport/http/api/v1/auth/chi_step_up.go + internal/app/auth/password_change.go + internal/app/users/replace_mfa_methods.go + internal/app/users/webauthn_credentials.go
+    closed: false
+
 
 discipline:
   - "引用形态：代码注释与文档写作 '开放项注册表 OPEN-<面>-<序号>' 或直接写标识"
