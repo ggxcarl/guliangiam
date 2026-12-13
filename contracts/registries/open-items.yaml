@@ -1237,10 +1237,10 @@ items:
     surface: API
     severity: high
     impact: "用户角色绑定与 Casbin grouping 分属不同存储写入；若策略库持续不可用或进程在提交后崩溃，已提交绑定可能暂时或长期不生效，撤销的旧 grouping 也可能继续授权。用户权限查询另外读取数据库角色名并使用短期进程缓存，不能替代请求 PEP 的 Casbin 实时裁决。"
-    gap: "create/replace/delete 用户角色绑定、软删除用户及带角色邀请注册已在业务事务内写入 user_role_projection outbox，worker 重读最新角色，并以 users 行锁串行化投影读取与 Casbin 写入；提交后快速投影失败只告警，不再把已提交业务误报为失败。但当前只有应用单元测试与既有 Casbin 单测，尚无真实 PG/MySQL outbox 重投、进程崩溃、乱序并发和 HTTP 鉴权失效时限证据，也没有独立周期对账覆盖历史遗漏。用户组绑定不直接写 Casbin grouping（当前模型是否应经组映射需单独核实），不能据此认定组变更会自动获得角色权限；角色禁用/删除/继承变更的残留另见 OPEN-API-111。"
-    current_disposition: "保持 open。事务 outbox、系统上下文 handler 注册、行锁与邀请注册路径已落地，但未完成 close_condition 要求的真实故障注入、双方言与 Casbin HTTP 鉴权闭环，不能宣称最终一致已被证明或历史数据已对账。"
+    gap: "create/replace/delete 用户角色绑定、软删除用户及带角色邀请注册已在业务事务内写入 user_role_projection outbox，worker 重读最新角色，并以 users 行锁串行化投影读取与 Casbin 写入；提交后快速投影失败只告警，不再把已提交业务误报为失败。真实 PG/MySQL 已覆盖一次 Casbin 故障后的 pending/attempts/last_error、到期重投成功及同事件重放幂等；但尚无进程崩溃/租约接管、乱序并发和真实 HTTP 鉴权失效时限证据，也没有独立周期对账覆盖历史遗漏。用户组绑定不直接写 Casbin grouping（当前模型是否应经组映射需单独核实），不能据此认定组变更会自动获得角色权限；角色禁用/删除/继承变更的残留另见 OPEN-API-111。"
+    current_disposition: "保持 open。2026-12-13 在隔离库 guliangiam_liveness_integration_20261212 与 guliangiam_http_20261212_verify 分别运行 TestRoleProjectionWorkerPGRetry / TestRoleProjectionWorkerMySQLRetry：首次注入 unavailable 后事件为 pending、attempts=1 且 last_error 含注入原因，手动到期后第二次投递 succeeded、attempts 仍为 1，manager 调用 2 次且角色为当前绑定，直接重放 handler 后仅 1 条 g 行；fixture 已清理。该证据只覆盖单 worker 故障重试与幂等，不覆盖崩溃、多实例乱序、HTTP 生效时限或历史对账，不能据此关闭。"
     close_condition: "角色绑定与 Casbin 投影具备可证明的最终一致或强一致方案：故障注入覆盖提交后同步失败、进程崩溃、重试幂等与乱序；撤销角色后旧权限在明确时限内失效，新增角色不会因失败永久缺失；明确组→角色语义并补真实 PG/MySQL + Casbin HTTP 鉴权回归与缓存失效证据；提供历史/周期性对账或等价证据。"
-    code_reference: internal/app/users/role_policy_sync.go + internal/app/users/replace_role_bindings.go + internal/app/users/delete_role_binding.go + internal/app/users/delete_user.go + internal/app/auth/password_reset_signup.go + internal/bootstrap/wire_outbox.go + internal/infra/casbin/manager.go + internal/infra/casbin/adapter.go + internal/app/auth/permissions_query.go
+    code_reference: "internal/app/users/role_policy_sync.go + internal/app/users/replace_role_bindings.go + internal/app/users/delete_role_binding.go + internal/app/users/delete_user.go + internal/app/auth/password_reset_signup.go + internal/bootstrap/wire_outbox.go + internal/bootstrap/role_projection_worker_pg_test.go + internal/bootstrap/role_projection_worker_mysql_test.go + internal/infra/casbin/manager.go + internal/infra/casbin/adapter.go + internal/app/auth/permissions_query.go"
     closed: false
 
   - id: OPEN-API-111
