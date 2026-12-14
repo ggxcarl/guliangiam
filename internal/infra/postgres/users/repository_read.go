@@ -180,12 +180,33 @@ func (r Repository) CountLoginEmailUsers(ctx context.Context, organizationID, em
 	return count, nil
 }
 
-func (r Repository) CountLoginPhoneUsers(ctx context.Context, organizationID, phone string) (int64, error) {
+func (r Repository) CountLoginPhoneUsers(ctx context.Context, organizationID string, phones []string) (int64, error) {
+	normalized := normalizePhoneCandidates(phones)
+	if len(normalized) == 0 {
+		return 0, nil
+	}
 	var count int64
-	if err := r.db.QueryRow(ctx, queryCountLoginPhoneUsers, organizationID, strings.TrimSpace(phone)).Scan(&count); err != nil {
+	if err := r.db.QueryRow(ctx, queryCountLoginPhoneUsers, organizationID, normalized).Scan(&count); err != nil {
 		return 0, err
 	}
 	return count, nil
+}
+
+func normalizePhoneCandidates(phones []string) []string {
+	result := make([]string, 0, len(phones))
+	seen := make(map[string]struct{}, len(phones))
+	for _, phone := range phones {
+		phone = strings.TrimSpace(phone)
+		if phone == "" {
+			continue
+		}
+		if _, ok := seen[phone]; ok {
+			continue
+		}
+		seen[phone] = struct{}{}
+		result = append(result, phone)
+	}
+	return result
 }
 
 func (r Repository) loadAggregate(ctx context.Context, base userRow) (*domain.User, error) {

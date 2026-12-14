@@ -76,7 +76,10 @@ type Repository interface {
 	// account-level OTP/reset ambiguity checks. Email is case-insensitive;
 	// phone matching follows the stored exact/E.164 representation.
 	CountLoginEmailUsers(ctx context.Context, organizationID, email string) (int64, error)
-	CountLoginPhoneUsers(ctx context.Context, organizationID, phone string) (int64, error)
+	// CountLoginPhoneUsers counts distinct users matching ANY supplied phone
+	// spelling. All variants must be evaluated together so local and E.164
+	// representations of the same shared number cannot each look unique.
+	CountLoginPhoneUsers(ctx context.Context, organizationID string, phones []string) (int64, error)
 	List(ctx context.Context, query ListQuery) ([]*User, int64, error)
 	Create(ctx context.Context, user *User) error
 	Update(ctx context.Context, user *User) error

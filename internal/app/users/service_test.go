@@ -158,7 +158,7 @@ func (r *svcMockUserRepo) CountLoginEmailUsers(context.Context, string, string) 
 	return 1, nil
 }
 
-func (r *svcMockUserRepo) CountLoginPhoneUsers(context.Context, string, string) (int64, error) {
+func (r *svcMockUserRepo) CountLoginPhoneUsers(context.Context, string, []string) (int64, error) {
 	return 1, nil
 }
 

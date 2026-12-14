@@ -29,9 +29,9 @@ func TestCountLoginContactsPassesOrgAndNormalizedValue(t *testing.T) {
 	require.Contains(t, gotSQL, "lower(p.email) = lower($2)")
 	require.Equal(t, []any{"org-1", "User@Example.com"}, gotArgs)
 
-	count, err = repo.CountLoginPhoneUsers(context.Background(), "org-1", " +8613800000000 ")
+	count, err = repo.CountLoginPhoneUsers(context.Background(), "org-1", []string{"13800000000", " +8613800000000 ", "+8613800000000"})
 	require.NoError(t, err)
 	require.Equal(t, int64(2), count)
-	require.Contains(t, gotSQL, "p.phone = $2")
-	require.Equal(t, []any{"org-1", "+8613800000000"}, gotArgs)
+	require.Contains(t, gotSQL, "p.phone = ANY($2::text[])")
+	require.Equal(t, []any{"org-1", []string{"13800000000", "+8613800000000"}}, gotArgs)
 }

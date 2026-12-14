@@ -24,7 +24,7 @@ func TestLoginContactIsUniqueRejectsSharedPhoneAndDBFailure(t *testing.T) {
 	repo.contactCount = 1
 	unique, err = loginContactIsUnique(context.Background(), repo, testOrgID, verificationTypePhone, "13800000000", user)
 	require.NoError(t, err)
-	require.True(t, unique, "the local-number spelling must resolve to the same unique E.164 profile")
+	require.True(t, unique, "a single account remains usable across equivalent phone spellings")
 
 	repo.contactCountErr = errors.New("user count unavailable")
 	_, err = loginContactIsUnique(context.Background(), repo, testOrgID, verificationTypeEmail, "user@example.com", user)

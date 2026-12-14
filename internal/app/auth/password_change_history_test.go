@@ -80,7 +80,7 @@ func (r *historyUserRepo) CountLoginEmailUsers(context.Context, string, string) 
 	return 1, nil
 }
 
-func (r *historyUserRepo) CountLoginPhoneUsers(context.Context, string, string) (int64, error) {
+func (r *historyUserRepo) CountLoginPhoneUsers(context.Context, string, []string) (int64, error) {
 	return r.CountLoginEmailUsers(context.Background(), "", "")
 }
 

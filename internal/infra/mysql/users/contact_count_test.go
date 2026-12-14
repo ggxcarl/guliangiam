@@ -21,11 +21,11 @@ func TestCountLoginContactsPassesOrgAndNormalizedValue(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(2), count)
 
-	mock.ExpectQuery(regexp.QuoteMeta(queryCountLoginPhoneUsers)).
-		WithArgs("org-1", "org-1", "+8613800000000").
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-	count, err = repo.CountLoginPhoneUsers(context.Background(), "org-1", " +8613800000000 ")
+	mock.ExpectQuery(regexp.QuoteMeta(queryCountLoginPhoneUsersPrefix+"?,?)")).
+		WithArgs("org-1", "org-1", "13800000000", "+8613800000000").
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
+	count, err = repo.CountLoginPhoneUsers(context.Background(), "org-1", []string{"13800000000", " +8613800000000 "})
 	require.NoError(t, err)
-	require.Equal(t, int64(1), count)
+	require.Equal(t, int64(2), count)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

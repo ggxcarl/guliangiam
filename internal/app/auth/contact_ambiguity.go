@@ -50,20 +50,11 @@ func loginContactIsUnique(ctx context.Context, users userdomain.Repository, orga
 			add(normalized)
 		}
 
-		foundUnique := false
-		for _, value := range candidates {
-			count, err := users.CountLoginPhoneUsers(ctx, organizationID, value)
-			if err != nil {
-				return false, err
-			}
-			if count > 1 {
-				return false, nil
-			}
-			if count == 1 {
-				foundUnique = true
-			}
+		count, err := users.CountLoginPhoneUsers(ctx, organizationID, candidates)
+		if err != nil {
+			return false, err
 		}
-		return foundUnique, nil
+		return count == 1, nil
 	default:
 		return false, nil
 	}

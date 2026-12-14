@@ -201,18 +201,18 @@ func (mr *MockRepositoryMockRecorder) CountLoginEmailUsers(ctx, organizationID, 
 }
 
 // CountLoginPhoneUsers mocks base method.
-func (m *MockRepository) CountLoginPhoneUsers(ctx context.Context, organizationID, phone string) (int64, error) {
+func (m *MockRepository) CountLoginPhoneUsers(ctx context.Context, organizationID string, phones []string) (int64, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "CountLoginPhoneUsers", ctx, organizationID, phone)
+	ret := m.ctrl.Call(m, "CountLoginPhoneUsers", ctx, organizationID, phones)
 	ret0, _ := ret[0].(int64)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // CountLoginPhoneUsers indicates an expected call of CountLoginPhoneUsers.
-func (mr *MockRepositoryMockRecorder) CountLoginPhoneUsers(ctx, organizationID, phone any) *gomock.Call {
+func (mr *MockRepositoryMockRecorder) CountLoginPhoneUsers(ctx, organizationID, phones any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountLoginPhoneUsers", reflect.TypeOf((*MockRepository)(nil).CountLoginPhoneUsers), ctx, organizationID, phone)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountLoginPhoneUsers", reflect.TypeOf((*MockRepository)(nil).CountLoginPhoneUsers), ctx, organizationID, phones)
 }
 
 // GetByProviderIdentity mocks base method.

@@ -4660,7 +4660,7 @@ func (r *fakeUserRepository) GetByLoginIdentifier(ctx context.Context, organizat
 func (r *fakeUserRepository) CountLoginEmailUsers(context.Context, string, string) (int64, error) {
 	return 1, nil
 }
-func (r *fakeUserRepository) CountLoginPhoneUsers(context.Context, string, string) (int64, error) {
+func (r *fakeUserRepository) CountLoginPhoneUsers(context.Context, string, []string) (int64, error) {
 	return 1, nil
 }
 

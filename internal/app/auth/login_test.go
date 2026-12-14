@@ -439,8 +439,27 @@ func (r *loginTestUserRepository) CountLoginEmailUsers(_ context.Context, organi
 	return r.countLoginContact(organizationID, email)
 }
 
-func (r *loginTestUserRepository) CountLoginPhoneUsers(_ context.Context, organizationID, phone string) (int64, error) {
-	return r.countLoginContact(organizationID, phone)
+func (r *loginTestUserRepository) CountLoginPhoneUsers(_ context.Context, organizationID string, phones []string) (int64, error) {
+	if r.contactCountErr != nil {
+		return 0, r.contactCountErr
+	}
+	if r.contactCount > 0 {
+		return r.contactCount, nil
+	}
+	orgUsers := r.usersByOrg[organizationID]
+	var count int64
+	for _, user := range orgUsers {
+		for _, phone := range phones {
+			if user.Profile.Phone == phone {
+				count++
+				break
+			}
+		}
+	}
+	if count == 0 {
+		return 1, nil
+	}
+	return count, nil
 }
 
 func (r *loginTestUserRepository) List(ctx context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error) {
