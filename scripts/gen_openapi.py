@@ -2741,7 +2741,11 @@ def generate_component_schemas():
           description: New phone; verificationCode, when supplied, must prove this exact recipient and phone channel.
         verificationCode:
           type: string
-          description: Optional one-time contact_binding proof consumed atomically with a single changed email or phone. Empty preserves the trusted admin edit and marks the changed contact unverified.
+          description: Optional one-time contact_binding proof consumed atomically with an email or phone update. Empty preserves the trusted admin edit and marks a changed contact unverified.
+        verificationChannel:
+          type: string
+          enum: [email, phone]
+          description: Required when neither contact changes (re-verification); otherwise must agree with the unique changed channel.
         countryCode:
           type: string""",
         "ReplaceUserRoleBindingsRequest": """      type: object

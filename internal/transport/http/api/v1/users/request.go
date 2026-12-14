@@ -165,6 +165,7 @@ type UpdateUserProfileRequest struct {
 	Email                 string         `json:"email,omitempty"`
 	Phone                 string         `json:"phone,omitempty"`
 	VerificationCode      string         `json:"verificationCode,omitempty"`
+	VerificationChannel   string         `json:"verificationChannel,omitempty"`
 	CountryCode           string         `json:"countryCode,omitempty"`
 	Region                string         `json:"region,omitempty"`
 	Location              string         `json:"location,omitempty"`
@@ -537,6 +538,7 @@ func (r UpdateUserProfileRequest) toCommand(userID string) appusers.UpdateUserPr
 		Email:                 r.Email,
 		Phone:                 r.Phone,
 		VerificationCode:      r.VerificationCode,
+		VerificationChannel:   r.VerificationChannel,
 		CountryCode:           r.CountryCode,
 		Region:                r.Region,
 		Location:              r.Location,

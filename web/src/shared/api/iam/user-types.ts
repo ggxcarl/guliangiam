@@ -318,6 +318,8 @@ export type UpdateUserProfilePayload = {
   phone?: string;
   /** One-time contact_binding proof for a changed email/phone. */
   verificationCode?: string;
+  /** Required when the proved contact is unchanged; must match a unique change otherwise. */
+  verificationChannel?: ContactVerificationChannel;
   countryCode?: string;
   region?: string;
   location?: string;

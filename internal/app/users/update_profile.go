@@ -24,7 +24,12 @@ type UpdateUserProfileCommand struct {
 	// the exact new recipient and channel, and is consumed in the same
 	// transaction as the profile write. Empty preserves the trusted admin edit
 	// path; a changed contact still loses its verified flag.
-	VerificationCode      string
+	VerificationCode string
+	// VerificationChannel disambiguates email vs phone when the submitted value
+	// is semantically unchanged (for example re-verifying an already stored
+	// phone or normalizing its formatting). It is optional when exactly one
+	// contact changed and must agree with that changed channel.
+	VerificationChannel   string
 	CountryCode           string
 	Region                string
 	Location              string
@@ -74,6 +79,15 @@ func (s *Service) UpdateUserProfile(ctx context.Context, command UpdateUserProfi
 	command.Properties = normalizeProfileProperties(command.Properties)
 
 	return runInTx(ctx, s.UOW, func(ctx context.Context, tx appuow.UnitOfWork) error {
+		// Take the same organization contact lock used by account-level OTP/MFA/
+		// reset ambiguity checks before reading the profile. This establishes a
+		// consistent lock order and prevents a concurrent bind from committing
+		// between ownership read, proof consumption and the profile write.
+		if locker, ok := tx.Users().(userdomain.ContactMutationLocker); ok {
+			if err := locker.LockContactMutations(ctx, command.OrganizationID); err != nil {
+				return err
+			}
+		}
 		// Resolve ownership first: a foreign user must leave profile untouched.
 		user, err := tx.Users().GetByIDForOrganization(ctx, command.UserID, command.OrganizationID)
 		if err != nil {
@@ -86,13 +100,19 @@ func (s *Service) UpdateUserProfile(ctx context.Context, command UpdateUserProfi
 			phoneHint = user.Profile.CountryCode
 		}
 		phoneChanged := !sameProfilePhone(command.Phone, user.Profile.Phone, phoneHint)
-		proofChannel, proofRecipient, changedContacts := changedContactProofTarget(
-			emailChanged, phoneChanged, command.Email, command.Phone,
-		)
 		emailProofAccepted, phoneProofAccepted := false, false
 		if code := strings.TrimSpace(command.VerificationCode); code != "" {
-			if changedContacts != 1 {
-				return apperrors.NewInvalidArgument("verificationCode must prove exactly one changed email or phone")
+			proofChannel, proofRecipient, err := selectContactProofTarget(
+				command.VerificationChannel, emailChanged, phoneChanged, command.Email, command.Phone,
+			)
+			if err != nil {
+				return err
+			}
+			if proofChannel == string(ContactChannelPhone) {
+				proofRecipient, err = phonefmt.ToE164(proofRecipient, dialHintForPhone(phoneHint))
+				if err != nil {
+					return apperrors.WrapInvalidArgument(err, "invalid phone number")
+				}
 			}
 			gateway, ok := s.ContactVerification.(interface {
 				ConsumeContactBindingTx(ctx context.Context, tx appuow.AuthUoW, organizationID, userID, channel, recipient, code string) error
@@ -140,11 +160,11 @@ func (s *Service) UpdateUserProfile(ctx context.Context, command UpdateUserProfi
 
 		// 联系方式一旦变更，原验证结果立即失效：管理员或用户本人都必须先
 		// 重新走验证码流程，不能把旧地址的验证状态带到新地址。
-		emailVerified := user.Profile.EmailVerified
+		emailVerified := user.Profile.EmailVerified || emailProofAccepted
 		if emailChanged {
 			emailVerified = emailProofAccepted
 		}
-		phoneVerified := user.Profile.PhoneVerified
+		phoneVerified := user.Profile.PhoneVerified || phoneProofAccepted
 		if phoneChanged {
 			phoneVerified = phoneProofAccepted
 		}
@@ -231,19 +251,46 @@ func sameProfilePhone(incoming, stored, countryHint string) bool {
 	return incomingErr == nil && storedErr == nil && incomingNormalized == storedNormalized
 }
 
-// changedContactProofTarget selects the single channel a verification code may
-// prove. The count covers actual changes; an unchanged contact cannot consume a
-// code intended for another destination or the other channel.
-func changedContactProofTarget(emailChanged, phoneChanged bool, email, phone string) (channel, recipient string, count int) {
+// selectContactProofTarget chooses the single channel a verification code may
+// prove. An explicit channel is required only when neither contact changed and
+// must agree with the unique changed channel otherwise. This supports both new
+// contact binding and re-verification of an unchanged stored contact without
+// allowing one code to attest the other channel.
+func selectContactProofTarget(requested string, emailChanged, phoneChanged bool, email, phone string) (channel, recipient string, err error) {
+	requested = strings.ToLower(strings.TrimSpace(requested))
+	changed := 0
 	if emailChanged {
-		count++
+		changed++
 		channel = string(ContactChannelEmail)
 		recipient = strings.TrimSpace(email)
 	}
 	if phoneChanged {
-		count++
-		channel = string(ContactChannelPhone)
-		recipient = strings.TrimSpace(phone)
+		changed++
+		if channel == "" {
+			channel = string(ContactChannelPhone)
+			recipient = strings.TrimSpace(phone)
+		}
 	}
-	return channel, recipient, count
+	switch requested {
+	case "":
+		if changed == 0 {
+			return "", "", apperrors.NewInvalidArgument("verificationChannel is required when neither email nor phone changed")
+		}
+		if changed > 1 {
+			return "", "", apperrors.NewInvalidArgument("verificationCode must prove exactly one changed email or phone")
+		}
+	case string(ContactChannelEmail):
+		if changed > 1 || (changed == 1 && channel != requested) {
+			return "", "", apperrors.NewInvalidArgument("verificationChannel does not match the changed contact")
+		}
+		channel, recipient = requested, strings.TrimSpace(email)
+	case string(ContactChannelPhone):
+		if changed > 1 || (changed == 1 && channel != requested) {
+			return "", "", apperrors.NewInvalidArgument("verificationChannel does not match the changed contact")
+		}
+		channel, recipient = requested, strings.TrimSpace(phone)
+	default:
+		return "", "", apperrors.NewUnprocessableEntity("verificationChannel must be 'email' or 'phone'")
+	}
+	return channel, recipient, nil
 }

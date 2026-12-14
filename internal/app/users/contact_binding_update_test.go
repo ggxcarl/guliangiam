@@ -100,7 +100,7 @@ func TestUpdateUserProfile_ConsumesMatchingBindingProofAndMarksContactVerified(t
 	require.Equal(t, "123456", call.code)
 }
 
-func TestUpdateUserProfile_RejectsProofWhenNoContactChanged(t *testing.T) {
+func TestUpdateUserProfile_RejectsAmbiguousProofWhenNoContactChanged(t *testing.T) {
 	gateway := &recordingContactBindingGateway{}
 	svc, _, _ := contactBindingService(t, "same@example.test", "+8613800000000", gateway)
 
@@ -113,6 +113,27 @@ func TestUpdateUserProfile_RejectsProofWhenNoContactChanged(t *testing.T) {
 	})
 	require.Error(t, err)
 	require.Empty(t, gateway.calls)
+}
+
+func TestUpdateUserProfile_AllowsExplicitProofForUnchangedContact(t *testing.T) {
+	gateway := &recordingContactBindingGateway{}
+	svc, _, saved := contactBindingService(t, "same@example.test", "+8613800000000", gateway)
+
+	err := svc.UpdateUserProfile(context.Background(), UpdateUserProfileCommand{
+		OrganizationID:      "org-1",
+		UserID:              "user-1",
+		Email:               "same@example.test",
+		Phone:               "+8613800000000",
+		VerificationCode:    "123456",
+		VerificationChannel: "phone",
+		CountryCode:         "CN",
+	})
+	require.NoError(t, err)
+	require.Len(t, gateway.calls, 1)
+	require.Equal(t, "phone", gateway.calls[0].channel)
+	require.Equal(t, "+8613800000000", gateway.calls[0].recipient)
+	require.NotNil(t, *saved)
+	require.True(t, (*saved).PhoneVerified)
 }
 
 func TestUpdateUserProfile_RejectsOneCodeForTwoChangedContacts(t *testing.T) {

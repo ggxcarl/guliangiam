@@ -156,6 +156,7 @@ describe("ResetContactModal 发码弹框门", () => {
       expect(mocks.updateUserProfile.mock.calls[0]?.[1]).toMatchObject({
         email: "user@example.com",
         verificationCode: "123456",
+        verificationChannel: "email",
       });
 
       // 服务端最小间隔同样锁住管理端点，窗口走完后重发入口才可用。

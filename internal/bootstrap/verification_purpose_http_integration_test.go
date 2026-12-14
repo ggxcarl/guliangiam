@@ -385,10 +385,28 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		} else {
 			f.exec(`UPDATE verifications SET expires_at = NOW() + INTERVAL '1' SECOND WHERE id = ?`, expiringID)
 		}
-		time.Sleep(1500 * time.Millisecond)
-		expiredInDB, expiryErr := f.db.scanInt(f.ctx, f.db.normalize(`SELECT CASE WHEN expires_at <= NOW() THEN 1 ELSE 0 END FROM verifications WHERE id = ?`), expiringID)
-		require.NoError(t, expiryErr)
-		require.Equal(t, 1, expiredInDB, "database clock must observe natural expiry before the HTTP replay")
+		expiryWindow := `NOW() + INTERVAL '1 minute'`
+		if f.db.driver == "mysql" {
+			expiryWindow = `DATE_ADD(NOW(6), INTERVAL 1 MINUTE)`
+		}
+		updatedNearNow, windowErr := f.db.scanInt(f.ctx, f.db.normalize(`SELECT CASE WHEN expires_at <= `+expiryWindow+` THEN 1 ELSE 0 END FROM verifications WHERE id = ?`), expiringID)
+		require.NoError(t, windowErr)
+		require.Equal(t, 1, updatedNearNow, "test UPDATE must set the intended short expiry on row %s", expiringID)
+		// Wait on the database clock rather than assuming host sleep duration
+		// equals timestamp propagation. Read back the exact row's expiry first so
+		// an UPDATE targeting the wrong row cannot masquerade as clock skew.
+		deadline := time.Now().Add(5 * time.Second)
+		expiredInDB := 0
+		for time.Now().Before(deadline) {
+			var expiryErr error
+			expiredInDB, expiryErr = f.db.scanInt(f.ctx, f.db.normalize(`SELECT CASE WHEN expires_at <= NOW() THEN 1 ELSE 0 END FROM verifications WHERE id = ?`), expiringID)
+			require.NoError(t, expiryErr)
+			if expiredInDB == 1 {
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		require.Equal(t, 1, expiredInDB, "database clock must observe natural expiry before the HTTP replay; row=%s", expiringID)
 		status, body = anon.post("/api/v1/auth/verification-code/verify", map[string]any{
 			"organizationId": f.orgID, "type": "email", "recipient": u.email,
 			"code": "333334", "purpose": "general",
@@ -821,7 +839,8 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		codeID := f.latestVerificationID(e164Phone, "contact_binding")
 		profilePath := "/api/v1/users/" + u.id + "/profile?organizationId=" + f.orgID
 		status, body = admin.put(profilePath, map[string]any{
-			"email": u.email, "phone": e164Phone, "countryCode": "CN", "verificationCode": code,
+			"email": u.email, "phone": e164Phone, "countryCode": "CN",
+			"verificationCode": code, "verificationChannel": "phone",
 		})
 		require.Equal(t, http.StatusOK, status, string(body))
 		require.Equal(t, "consumed", f.codeStatus(codeID))

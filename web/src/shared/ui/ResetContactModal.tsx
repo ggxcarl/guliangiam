@@ -190,6 +190,7 @@ const ResetContactModal: FC<ResetContactModalProps> = ({
           payload.countryCode = countryCode ?? "";
         }
         payload.verificationCode = code;
+        payload.verificationChannel = mode;
         await updateUserProfile(userId, payload, organizationId);
       } catch {
         message.error(t("resource:user.contactUpdateFailed"));
