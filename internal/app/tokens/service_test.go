@@ -321,6 +321,13 @@ func (r *mockUserRepo) GetByLoginIdentifier(ctx context.Context, organizationID,
 	return nil, apperrors.NewNotFound("not found")
 }
 
+func (r *mockUserRepo) CountLoginEmailUsers(context.Context, string, string) (int64, error) {
+	return 1, nil
+}
+func (r *mockUserRepo) CountLoginPhoneUsers(context.Context, string, string) (int64, error) {
+	return 1, nil
+}
+
 // LockByID 是会话记账用的行级锁；本测试的用例不经过并发会话策略，占位即可。
 func (r *mockUserRepo) LockByID(context.Context, string) error { return nil }
 func (r *mockUserRepo) List(ctx context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error) {

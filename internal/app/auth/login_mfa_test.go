@@ -324,7 +324,8 @@ func TestVerifyLoginMfaWithEmailPasscode(t *testing.T) {
 
 	command := LoginCommand{MfaType: "email", Passcode: "123456"}
 	now := time.Date(2026, 3, 25, 12, 0, 0, 0, time.UTC)
-	result, err := verifyLoginMfa(context.Background(), nil, command, nil, user, nil, enabledVerifiedMfaMethods(user), now, nil)
+	tx := newTestUow(newTestOrg(), user, newTestApp())
+	result, err := verifyLoginMfa(context.Background(), tx, command, nil, user, nil, enabledVerifiedMfaMethods(user), now, nil)
 	if err != nil {
 		t.Fatalf("verifyLoginMfa() error = %v", err)
 	}
@@ -378,7 +379,8 @@ func TestVerifyLoginMfaWithSmsPasscode(t *testing.T) {
 
 	command := LoginCommand{MfaType: "sms", Passcode: "654321"}
 	now := time.Date(2026, 3, 25, 12, 0, 0, 0, time.UTC)
-	result, err := verifyLoginMfa(context.Background(), nil, command, nil, user, nil, enabledVerifiedMfaMethods(user), now, nil)
+	tx := newTestUow(newTestOrg(), user, newTestApp())
+	result, err := verifyLoginMfa(context.Background(), tx, command, nil, user, nil, enabledVerifiedMfaMethods(user), now, nil)
 	if err != nil {
 		t.Fatalf("verifyLoginMfa() error = %v", err)
 	}
@@ -423,7 +425,8 @@ func TestVerifyLoginMfaRequiresRadiusProof(t *testing.T) {
 
 	command := LoginCommand{MfaType: "radius", Passcode: "radius-pass"}
 	now := time.Date(2026, 3, 25, 12, 0, 0, 0, time.UTC)
-	result, err := verifyLoginMfa(context.Background(), nil, command, nil, user, nil, enabledVerifiedMfaMethods(user), now, nil)
+	tx := newTestUow(newTestOrg(), user, newTestApp())
+	result, err := verifyLoginMfa(context.Background(), tx, command, nil, user, nil, enabledVerifiedMfaMethods(user), now, nil)
 	if err == nil || apperrors.FromError(err).Code != apperrors.CodeUnauthorized {
 		t.Fatalf("verifyLoginMfa() error = %v, want unauthorized missing proof", err)
 	}

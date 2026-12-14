@@ -271,6 +271,15 @@ func (s *Service) ResetPassword(ctx context.Context, command ResetPasswordComman
 	err = s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
 		// Verify the verification code WITHIN the transaction to prevent TOCTOU attacks.
 		// A concurrent request cannot consume the same code between validation and consumption.
+		// The unknown-user/no-contact dummy path is handled before the real
+		// transaction. Here recipient always belongs to a resolved account.
+		uniqueContact, uniqueErr := loginContactIsUnique(ctx, tx.Users(), organization.ID, vType, recipient, user)
+		if uniqueErr != nil {
+			return uniqueErr
+		}
+		if !uniqueContact {
+			return classifyResetVerificationError(errResetCodeMismatch)
+		}
 		verification, err := matchVerificationCodeForPurpose(
 			ctx, tx.Verifications(), organization.ID, recipient, vType, strings.TrimSpace(command.VerificationCode),
 			verificationsdomain.PurposePasswordReset,

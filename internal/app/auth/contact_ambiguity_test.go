@@ -1,0 +1,88 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/stretchr/testify/require"
+)
+
+func TestLoginContactIsUniqueRejectsSharedPhoneAndDBFailure(t *testing.T) {
+	repo := &loginTestUserRepository{contactCount: 2}
+	user := newTestUser(func(u *userdomain.User) {
+		u.Profile.Phone = "+8613800000000"
+		u.Profile.CountryCode = "CN"
+	})
+
+	unique, err := loginContactIsUnique(context.Background(), repo, testOrgID, verificationTypePhone, "+8613800000000", user)
+	require.NoError(t, err)
+	require.False(t, unique)
+
+	repo.contactCount = 1
+	unique, err = loginContactIsUnique(context.Background(), repo, testOrgID, verificationTypePhone, "13800000000", user)
+	require.NoError(t, err)
+	require.True(t, unique, "the local-number spelling must resolve to the same unique E.164 profile")
+
+	repo.contactCountErr = errors.New("user count unavailable")
+	_, err = loginContactIsUnique(context.Background(), repo, testOrgID, verificationTypeEmail, "user@example.com", user)
+	require.Error(t, err, "infrastructure failure must not fail open")
+}
+
+func TestVerifyLoginOtpRejectsAmbiguousContactBeforeConsumption(t *testing.T) {
+	repo := &loginTestUserRepository{contactCount: 2}
+	user := newTestUser(func(u *userdomain.User) {
+		u.Profile.Email = "shared@example.com"
+	})
+	consumed := false
+	original := consumeLoginVerificationCode
+	t.Cleanup(func() { consumeLoginVerificationCode = original })
+	consumeLoginVerificationCode = func(context.Context, string, string, string, string, string, string) error {
+		consumed = true
+		return nil
+	}
+
+	err := verifyLoginOtp(context.Background(), repo, testOrgID, user, LoginCommand{
+		Username:         "shared@example.com",
+		VerificationType: "email",
+		VerificationCode: "123456",
+	})
+	require.Error(t, err)
+	require.Equal(t, apperrors.CodeUnauthorized, apperrors.FromError(err).Code)
+	require.False(t, consumed, "an ambiguous contact must not consume the code or authenticate")
+}
+
+func TestResetPasswordRejectsAmbiguousContactBeforePasswordWrite(t *testing.T) {
+	service, uow := newHistoryStack(0)
+	uow.verifications.verification.Purpose = "password_reset"
+	uow.users.contactCount = 2
+	originalHash := uow.users.user.Credentials.PasswordHash
+
+	_, _, err := service.ResetPassword(context.Background(), ResetPasswordCommand{
+		OrganizationSlug: testOrgSlug,
+		Username:         testUsername,
+		VerificationCode: "123456",
+		NewPassword:      "Reset!A2026Lp4$Q",
+	})
+	require.NoError(t, err, "credential-level reset rejection keeps the generic success response")
+	require.Equal(t, originalHash, uow.users.user.Credentials.PasswordHash)
+	require.Zero(t, uow.verifications.statusUpdates)
+}
+
+func TestVerifyEmailPasscodeRejectsAmbiguousContactBeforeAdapter(t *testing.T) {
+	original := verifyEmailCode
+	t.Cleanup(func() { verifyEmailCode = original })
+	called := false
+	verifyEmailCode = func(context.Context, string, string, string, string) error {
+		called = true
+		return nil
+	}
+	repo := &loginTestUserRepository{contactCount: 2}
+	user := &userdomain.User{Profile: userdomain.UserProfile{Email: "shared@example.com"}}
+
+	err := verifyEmailPasscode(context.Background(), repo, newTestOrg(), user, "123456")
+	require.Error(t, err)
+	require.False(t, called)
+}

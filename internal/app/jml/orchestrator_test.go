@@ -52,6 +52,12 @@ func (s *stubUsersRepo) GetByUsername(context.Context, string, string) (*users.U
 func (s *stubUsersRepo) GetByLoginIdentifier(context.Context, string, string) (*users.User, error) {
 	return nil, nil
 }
+func (s *stubUsersRepo) CountLoginEmailUsers(context.Context, string, string) (int64, error) {
+	return 1, nil
+}
+func (s *stubUsersRepo) CountLoginPhoneUsers(context.Context, string, string) (int64, error) {
+	return 1, nil
+}
 func (s *stubUsersRepo) List(context.Context, users.ListQuery) ([]*users.User, int64, error) {
 	return nil, 0, nil
 }

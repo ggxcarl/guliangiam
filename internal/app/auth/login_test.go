@@ -330,6 +330,8 @@ type loginTestUserRepository struct {
 	revisionGuard            bool
 	loadedRevisions          map[string]int64
 	updateForOrganizationErr error
+	contactCount             int64
+	contactCountErr          error
 }
 
 func (r *loginTestUserRepository) recordLoadedRevision(user *userdomain.User) {
@@ -411,6 +413,34 @@ func (r *loginTestUserRepository) GetByLoginIdentifier(ctx context.Context, orga
 		return matches[0], nil
 	}
 	return nil, apperrors.NewNotFound("user not found")
+}
+
+func (r *loginTestUserRepository) countLoginContact(organizationID, value string) (int64, error) {
+	if r.contactCountErr != nil {
+		return 0, r.contactCountErr
+	}
+	if r.contactCount > 0 {
+		return r.contactCount, nil
+	}
+	orgUsers := r.usersByOrg[organizationID]
+	var count int64
+	for _, user := range orgUsers {
+		if strings.EqualFold(user.Profile.Email, value) || user.Profile.Phone == value {
+			count++
+		}
+	}
+	if count == 0 {
+		return 1, nil
+	}
+	return count, nil
+}
+
+func (r *loginTestUserRepository) CountLoginEmailUsers(_ context.Context, organizationID, email string) (int64, error) {
+	return r.countLoginContact(organizationID, email)
+}
+
+func (r *loginTestUserRepository) CountLoginPhoneUsers(_ context.Context, organizationID, phone string) (int64, error) {
+	return r.countLoginContact(organizationID, phone)
 }
 
 func (r *loginTestUserRepository) List(ctx context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error) {

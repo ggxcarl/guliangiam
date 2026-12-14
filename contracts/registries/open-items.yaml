@@ -1298,6 +1298,17 @@ items:
     code_reference: contracts/schema/20_identity.yaml + internal/app/verifications/send_verify.go + internal/app/auth/verification_adapter.go + internal/app/auth/update_account.go + internal/app/users/contact_verification.go + internal/transport/http/api/v1/verifications/handler.go + internal/transport/http/api/v1/verifications/chi.go
     closed: false
 
+  - id: OPEN-API-116
+    status: open
+    surface: API
+    severity: high
+    impact: "同一组织内多个用户可共享手机号（数据库无唯一约束），精确用户名登录又可绕过 GetByLoginIdentifier 对联系方式多行歧义的 fail-closed：攻击者输入受害者用户名并选择短信 OTP，用自己控制的共享号码收到的码可能通过 organization+recipient+purpose=login 校验并登录受害者；密码重置可用受害者 username + 向共享号码签发的 password_reset 码改变其密码。登录 MFA 的短信/邮件二次验证也按 org+recipient+purpose=mfa 消费，知道受害者密码但控制共享号码的人可能通过第二因素。该问题以同组织重复联系方式为前提，不等于跨租户接管；邮箱大小写/重复治理另见 OPEN-API-109。"
+    gap: "2026-12-14 用户已裁决采用“歧义即拒绝”，不改唯一索引、不清洗历史数据。代码已在 users.Repository 增加 CountLoginEmailUsers/CountLoginPhoneUsers 及 PG/MySQL/gomock/手写 fake；登录 OTP 消费前、真实密码重置写前、登录 email/SMS MFA 校验前统计同组织未删除账号的匹配联系方式，>1 按各流程既有通用凭据失败处理，计数 DB 错误 fail-closed；手机号同时检查原始输入、资料值和 E.164 归一化形式。新增测试证明共享手机号/邮箱拒绝、OTP 不消费、密码不写、MFA 不调用适配器、DB 错误不放行，唯一号码成功；auth/users/jml/tokens 全量目标回归与双方言计数 sqlmock、layers 通过。尚未完成：①真实 PG/MySQL 共享联系方式攻击链、唯一联系方式正常登录/重置/MFA HTTP 证据；②并发创建/换绑产生重复时的竞态与事务隔离验证（当前是消费时计数，不是唯一约束）；③历史重复数据盘点、审计/指标与防枚举响应复核；④邮箱大小写规范化与 OPEN-API-109 的统一身份解析策略。"
+    current_disposition: "保持 open。歧义拒绝主链已落地并有应用/仓储单测，但 close_condition 要求的真实双方言与并发 HTTP 证据未完成；不得宣称共享联系方式治理或唯一性问题已全部解决。"
+    close_condition: "产品明确共享邮箱/手机号的账号恢复与第二因素策略；登录 OTP、密码重置、登录 MFA 的所有分支在真实 PG/MySQL 上证明共享联系方式不能跨用户使用，唯一联系方式与精确用户名正常流程不回归；并发新增/换绑造成的重复也有一致防护，邮箱治理与 OPEN-API-109 不冲突。"
+    code_reference: internal/app/auth/login_context.go + internal/app/auth/login_mfa.go + internal/app/auth/password_reset_signup.go + internal/infra/postgres/users/repository_read.go + internal/infra/mysql/users/repository_read.go + contracts/schema/20_identity.yaml + OPEN-API-109 + OPEN-API-115
+    closed: false
+
 
 discipline:
   - "引用形态：代码注释与文档写作 '开放项注册表 OPEN-<面>-<序号>' 或直接写标识"

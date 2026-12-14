@@ -61,7 +61,7 @@ func (s *Service) resolveLoginContext(ctx context.Context, tx appuow.UnitOfWork,
 			if err := verifyPassword(command.Password, user.Credentials.PasswordAlgo, user.Credentials.PasswordHash); err != nil {
 				return nil, nil, nil, nil, err
 			}
-		} else if err := verifyLoginOtp(ctx, organization.ID, user, command); err != nil {
+		} else if err := verifyLoginOtp(ctx, tx.Users(), organization.ID, user, command); err != nil {
 			return nil, nil, nil, nil, err
 		}
 
@@ -194,9 +194,16 @@ func phoneMatchesUser(identifier, profilePhone, countryCode string) bool {
 // credential-level rejection collapses into the generic login failure so an
 // attacker cannot distinguish a wrong code from an expired, replayed or
 // cross-tenant code. Rate limiting and infrastructure failures stay visible.
-func verifyLoginOtp(ctx context.Context, organizationID string, user *userdomain.User, command LoginCommand) error {
+func verifyLoginOtp(ctx context.Context, users userdomain.Repository, organizationID string, user *userdomain.User, command LoginCommand) error {
 	tableType, recipient, err := loginOtpRecipient(user, command.Username, command.VerificationType)
 	if err != nil {
+		return genericLoginFailureError()
+	}
+	unique, err := loginContactIsUnique(ctx, users, organizationID, tableType, recipient, user)
+	if err != nil {
+		return err
+	}
+	if !unique {
 		return genericLoginFailureError()
 	}
 	if err := consumeLoginVerificationCode(ctx, organizationID, tableType, recipient,

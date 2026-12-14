@@ -154,6 +154,14 @@ func (r *svcMockUserRepo) GetByLoginIdentifier(ctx context.Context, organization
 	return r.GetByUsername(ctx, organizationID, identifier)
 }
 
+func (r *svcMockUserRepo) CountLoginEmailUsers(context.Context, string, string) (int64, error) {
+	return 1, nil
+}
+
+func (r *svcMockUserRepo) CountLoginPhoneUsers(context.Context, string, string) (int64, error) {
+	return 1, nil
+}
+
 // LockByID 提供用户行锁测试钩子；默认不阻塞。
 func (r *svcMockUserRepo) LockByID(ctx context.Context, id string) error {
 	if r.lockByIDFn != nil {

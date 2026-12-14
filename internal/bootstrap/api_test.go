@@ -4657,6 +4657,13 @@ func (r *fakeUserRepository) GetByLoginIdentifier(ctx context.Context, organizat
 	return r.GetByUsername(ctx, organizationID, identifier)
 }
 
+func (r *fakeUserRepository) CountLoginEmailUsers(context.Context, string, string) (int64, error) {
+	return 1, nil
+}
+func (r *fakeUserRepository) CountLoginPhoneUsers(context.Context, string, string) (int64, error) {
+	return 1, nil
+}
+
 func (r *fakeUserRepository) List(ctx context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error) {
 	items := make([]*userdomain.User, 0, len(r.items))
 	for _, user := range r.items {

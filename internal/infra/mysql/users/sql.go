@@ -76,6 +76,20 @@ WHERE (? = '' OR u.organization_id = ?) AND u.deleted_at IS NULL
   AND (u.username = ? OR LOWER(p.email) = LOWER(?) OR p.phone = ?)
 LIMIT 5`
 
+	queryCountLoginEmailUsers = `
+SELECT COUNT(DISTINCT u.id)
+FROM ` + "`users`" + ` u
+JOIN ` + "`user_profiles`" + ` p ON p.user_id = u.id AND p.deleted_at IS NULL
+WHERE (? = '' OR u.organization_id = ?) AND u.deleted_at IS NULL
+  AND LOWER(p.email) = LOWER(?)`
+
+	queryCountLoginPhoneUsers = `
+SELECT COUNT(DISTINCT u.id)
+FROM ` + "`users`" + ` u
+JOIN ` + "`user_profiles`" + ` p ON p.user_id = u.id AND p.deleted_at IS NULL
+WHERE (? = '' OR u.organization_id = ?) AND u.deleted_at IS NULL
+  AND p.phone = ?`
+
 	queryListUsers = `SELECT ` + userAggregateColumns + userAggregateFrom + `
 WHERE (? = '' OR u.organization_id = ?)
   AND (? = '' OR u.username LIKE CONCAT('%', ?, '%') OR u.external_id LIKE CONCAT('%', ?, '%'))

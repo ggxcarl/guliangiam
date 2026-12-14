@@ -170,11 +170,11 @@ func verifyLoginMfaInternal(ctx context.Context, tx appuow.UnitOfWork, command L
 			return rejectMfaAttempt(challenge, mfaTypeTotp, now, apperrors.NewUnauthorized("invalid mfa passcode"))
 		}
 	case mfaTypeEmail:
-		if err := verifyEmailPasscode(ctx, organization, user, passcode); err != nil {
+		if err := verifyEmailPasscode(ctx, tx.Users(), organization, user, passcode); err != nil {
 			return rejectMfaAttempt(challenge, mfaTypeEmail, now, err)
 		}
 	case mfaTypeSms:
-		if err := verifySmsPasscode(ctx, organization, user, passcode); err != nil {
+		if err := verifySmsPasscode(ctx, tx.Users(), organization, user, passcode); err != nil {
 			return rejectMfaAttempt(challenge, mfaTypeSms, now, err)
 		}
 	case mfaTypeRadius:
@@ -206,7 +206,7 @@ func verifyLoginMfaInternal(ctx context.Context, tx appuow.UnitOfWork, command L
 	return loginMfaVerificationResult{Completed: true}, nil
 }
 
-func verifyEmailPasscode(ctx context.Context, organization *orgdomain.Organization, user *userdomain.User, passcode string) error {
+func verifyEmailPasscode(ctx context.Context, users userdomain.Repository, organization *orgdomain.Organization, user *userdomain.User, passcode string) error {
 	dest := strings.TrimSpace(user.Profile.Email)
 	if dest == "" {
 		return apperrors.NewUnauthorized("email mfa is not configured for the user")
@@ -215,10 +215,17 @@ func verifyEmailPasscode(ctx context.Context, organization *orgdomain.Organizati
 	if organization != nil {
 		organizationID = organization.ID
 	}
+	unique, err := loginContactIsUnique(ctx, users, organizationID, verificationTypeEmail, dest, user)
+	if err != nil {
+		return err
+	}
+	if !unique {
+		return apperrors.NewUnauthorized("invalid mfa passcode")
+	}
 	return verifyEmailCode(ctx, organizationID, dest, passcode, verificationsdomain.PurposeMFA)
 }
 
-func verifySmsPasscode(ctx context.Context, organization *orgdomain.Organization, user *userdomain.User, passcode string) error {
+func verifySmsPasscode(ctx context.Context, users userdomain.Repository, organization *orgdomain.Organization, user *userdomain.User, passcode string) error {
 	phone := strings.TrimSpace(user.Profile.Phone)
 	if phone == "" {
 		return apperrors.NewUnauthorized("sms mfa is not configured for the user")
@@ -226,6 +233,13 @@ func verifySmsPasscode(ctx context.Context, organization *orgdomain.Organization
 	organizationID := ""
 	if organization != nil {
 		organizationID = organization.ID
+	}
+	unique, err := loginContactIsUnique(ctx, users, organizationID, verificationTypePhone, phone, user)
+	if err != nil {
+		return err
+	}
+	if !unique {
+		return apperrors.NewUnauthorized("invalid mfa passcode")
 	}
 	return verifySmsCode(ctx, organizationID, phone, user.Profile.CountryCode, passcode, verificationsdomain.PurposeMFA)
 }

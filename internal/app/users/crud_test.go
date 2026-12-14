@@ -155,6 +155,14 @@ func (r *mockUserRepo) GetByLoginIdentifier(ctx context.Context, organizationID,
 	return r.GetByUsername(ctx, organizationID, identifier)
 }
 
+func (r *mockUserRepo) CountLoginEmailUsers(context.Context, string, string) (int64, error) {
+	return 1, nil
+}
+
+func (r *mockUserRepo) CountLoginPhoneUsers(context.Context, string, string) (int64, error) {
+	return 1, nil
+}
+
 func (r *mockUserRepo) List(ctx context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error) {
 	if r.listFn != nil {
 		return r.listFn(ctx, query)

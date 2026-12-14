@@ -185,6 +185,36 @@ func (mr *MockRepositoryMockRecorder) GetByLoginIdentifier(ctx, organizationID, 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByLoginIdentifier", reflect.TypeOf((*MockRepository)(nil).GetByLoginIdentifier), ctx, organizationID, identifier)
 }
 
+// CountLoginEmailUsers mocks base method.
+func (m *MockRepository) CountLoginEmailUsers(ctx context.Context, organizationID, email string) (int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CountLoginEmailUsers", ctx, organizationID, email)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CountLoginEmailUsers indicates an expected call of CountLoginEmailUsers.
+func (mr *MockRepositoryMockRecorder) CountLoginEmailUsers(ctx, organizationID, email any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountLoginEmailUsers", reflect.TypeOf((*MockRepository)(nil).CountLoginEmailUsers), ctx, organizationID, email)
+}
+
+// CountLoginPhoneUsers mocks base method.
+func (m *MockRepository) CountLoginPhoneUsers(ctx context.Context, organizationID, phone string) (int64, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "CountLoginPhoneUsers", ctx, organizationID, phone)
+	ret0, _ := ret[0].(int64)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// CountLoginPhoneUsers indicates an expected call of CountLoginPhoneUsers.
+func (mr *MockRepositoryMockRecorder) CountLoginPhoneUsers(ctx, organizationID, phone any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "CountLoginPhoneUsers", reflect.TypeOf((*MockRepository)(nil).CountLoginPhoneUsers), ctx, organizationID, phone)
+}
+
 // GetByProviderIdentity mocks base method.
 func (m *MockRepository) GetByProviderIdentity(ctx context.Context, providerID, subject string) (*users.User, error) {
 	m.ctrl.T.Helper()

@@ -204,6 +204,22 @@ func (r Repository) GetByLoginIdentifier(ctx context.Context, organizationID, id
 	}
 }
 
+func (r Repository) CountLoginEmailUsers(ctx context.Context, organizationID, email string) (int64, error) {
+	var count int64
+	if err := r.db.QueryRowContext(ctx, queryCountLoginEmailUsers, organizationID, organizationID, strings.TrimSpace(email)).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (r Repository) CountLoginPhoneUsers(ctx context.Context, organizationID, phone string) (int64, error) {
+	var count int64
+	if err := r.db.QueryRowContext(ctx, queryCountLoginPhoneUsers, organizationID, organizationID, strings.TrimSpace(phone)).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
 func (r Repository) loadAggregate(ctx context.Context, base userRow) (*domain.User, error) {
 	user, err := toUser(base)
 	if err != nil {

@@ -71,6 +71,12 @@ type Repository interface {
 	// cannot be chosen by ambiguity. Callers use this for password login only;
 	// every other consumer keeps using GetByUsername.
 	GetByLoginIdentifier(ctx context.Context, organizationID string, identifier string) (*User, error)
+	// CountLoginEmailUsers / CountLoginPhoneUsers count distinct active,
+	// non-deleted accounts in organizationID whose contact matches value for
+	// account-level OTP/reset ambiguity checks. Email is case-insensitive;
+	// phone matching follows the stored exact/E.164 representation.
+	CountLoginEmailUsers(ctx context.Context, organizationID, email string) (int64, error)
+	CountLoginPhoneUsers(ctx context.Context, organizationID, phone string) (int64, error)
 	List(ctx context.Context, query ListQuery) ([]*User, int64, error)
 	Create(ctx context.Context, user *User) error
 	Update(ctx context.Context, user *User) error

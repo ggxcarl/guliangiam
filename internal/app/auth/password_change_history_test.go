@@ -40,6 +40,8 @@ type historyUserRepo struct {
 	roleBindings       []userdomain.UserRoleBinding
 	replaceRolesErr    error
 	replaceRolesCalled bool
+	contactCount       int64
+	contactCountErr    error
 }
 
 func (r *historyUserRepo) ReplaceRoleBindings(_ context.Context, _ string, bindings []userdomain.UserRoleBinding) error {
@@ -66,6 +68,20 @@ func (r *historyUserRepo) GetByLoginIdentifier(ctx context.Context, organization
 		return r.user, nil
 	}
 	return nil, apperrors.NewNotFound("user not found")
+}
+
+func (r *historyUserRepo) CountLoginEmailUsers(context.Context, string, string) (int64, error) {
+	if r.contactCountErr != nil {
+		return 0, r.contactCountErr
+	}
+	if r.contactCount > 0 {
+		return r.contactCount, nil
+	}
+	return 1, nil
+}
+
+func (r *historyUserRepo) CountLoginPhoneUsers(context.Context, string, string) (int64, error) {
+	return r.CountLoginEmailUsers(context.Background(), "", "")
 }
 
 func (r *historyUserRepo) Create(_ context.Context, user *userdomain.User) error {
@@ -193,6 +209,7 @@ type historyVerificationRepo struct {
 	vType         string
 	lookupErr     error
 	codeLookupErr error
+	statusUpdates int
 }
 
 func (r *historyVerificationRepo) GetActiveByRecipientAndCode(_ context.Context, recipient string, _ string, vType string) (*verificationsdomain.Verification, error) {
@@ -221,6 +238,10 @@ func (r *historyVerificationRepo) GetActiveByRecipient(_ context.Context, _ stri
 }
 
 func (r *historyVerificationRepo) UpdateStatus(_ context.Context, _ string, _ string) error {
+	r.statusUpdates++
+	if r.verification != nil {
+		r.verification.Status = "consumed"
+	}
 	return nil
 }
 
