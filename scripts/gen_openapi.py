@@ -532,8 +532,15 @@ def infer_request_schema(op):
         "ReplaceUserMfaMethods": "ReplaceUserMfaMethodsRequest",
         "UpdateUserPreferredMfa": "UpdateUserPreferredMfaRequest",
         "InitiateUserMfaSetup": "InitiateMfaSetupRequest",
+        "InitiateSelfMfaSetup": "InitiateMfaSetupRequest",
+        "SendUserMfaSetupCode": "SendMfaSetupCodeRequest",
+        "SendSelfMfaSetupCode": "SendMfaSetupCodeRequest",
         "VerifyUserMfaSetup": "VerifyMfaSetupRequest",
+        "VerifySelfMfaSetup": "VerifyMfaSetupRequest",
         "EnableUserMfaSetup": "EnableMfaSetupRequest",
+        "EnableSelfMfaSetup": "EnableMfaSetupRequest",
+        "SendUserContactVerification": "SendContactVerificationRequest",
+        "VerifyUserContactVerification": "VerifyContactVerificationRequest",
         "ImpersonateUser": "ImpersonateUserRequest",
         # Real-name verification takes the SDK-collected metaInfo/returnUrl
         # body (management and self-service routes share one DTO); the OCR
@@ -2797,6 +2804,43 @@ def generate_component_schemas():
         mfaType:
           type: string
         providerId:
+          type: string""",
+        "SendMfaSetupCodeRequest": """      type: object
+      required:
+        - mfaType
+      properties:
+        mfaType:
+          type: string
+          enum: [email, sms]
+        dest:
+          type: string
+          description: Optional setup destination; when omitted the stored profile contact is used.
+        countryCode:
+          type: string
+        captchaId:
+          type: string
+        captchaToken:
+          type: string""",
+        "SendContactVerificationRequest": """      type: object
+      required:
+        - channel
+      properties:
+        channel:
+          type: string
+          enum: [email, phone]
+        captchaId:
+          type: string
+        captchaToken:
+          type: string""",
+        "VerifyContactVerificationRequest": """      type: object
+      required:
+        - channel
+        - code
+      properties:
+        channel:
+          type: string
+          enum: [email, phone]
+        code:
           type: string""",
         "VerifyMfaSetupRequest": """      type: object
       properties:

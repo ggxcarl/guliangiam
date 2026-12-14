@@ -39,6 +39,7 @@ type v30HTTPUser struct {
 }
 
 type v30HTTPClient struct {
+	t       *testing.T
 	client  *http.Client
 	csrf    string
 	baseURL string
@@ -54,6 +55,9 @@ type v30HTTPFixture struct {
 	appID      string
 	otherAppID string
 	otherID    string
+	modelID    string
+	enforcerID string
+	adminRole  string
 	users      map[string]v30HTTPUser
 }
 
@@ -88,6 +92,9 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		appID:      uuid.NewString(),
 		otherAppID: uuid.NewString(),
 		otherID:    uuid.NewString(),
+		modelID:    uuid.NewString(),
+		enforcerID: uuid.NewString(),
+		adminRole:  "v30-users-write-" + suffix,
 		users:      make(map[string]v30HTTPUser),
 	}
 	passwordHash, err := cred.NewArgon2idProvider().Hash(v30InitialPassword)
@@ -144,6 +151,20 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 	newUser("concurrent", true, false)
 	newUser("mfa-setup-a", true, false)
 	newUser("mfa-setup-b", true, false)
+	newUser("contact-admin", true, false)
+	newUser("contact-unauthorized", true, false)
+	newUser("contact-target", true, false)
+	newUser("contact-other", true, false)
+	// Non-admin management authorization comes from a real direct user→role
+	// grouping and a users:write policy, matching the seeded RBAC model.
+	f.exec(`INSERT INTO models (id, organization_id, name, display_name, model_text)
+		VALUES (?, ?, 'v30-verify-model', 'V30 Verify Model', ?)`, f.modelID, f.orgID, roleVerifyModel)
+	f.exec(`INSERT INTO enforcers (id, organization_id, name, display_name, model_id, is_enabled)
+		VALUES (?, ?, 'v30-verify-enforcer', 'V30 Verify Enforcer', ?, true)`, f.enforcerID, f.orgID, f.modelID)
+	f.exec(`INSERT INTO casbin_rules (id, enforcer_id, ptype, v0, v1, v2, v3)
+		VALUES (?, ?, 'p', ?, ?, 'users', 'write')`, uuid.NewString(), f.enforcerID, f.adminRole, f.orgSlug)
+	f.exec(`INSERT INTO casbin_rules (id, enforcer_id, ptype, v0, v1, v2, v3)
+		VALUES (?, ?, 'g', ?, ?, ?, '')`, uuid.NewString(), f.enforcerID, f.users["contact-admin"].username, f.adminRole, f.orgSlug)
 	// Deliberately duplicate the phone after both profiles exist. The shared
 	// contact policy rejects the account-level flow rather than changing data.
 	shared := f.users["shared-a"]
@@ -183,6 +204,9 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 			{`DELETE FROM idempotency_keys WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM outbox WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM authorization_audit_records WHERE source_tenant = ? OR target_tenant = ?`, []any{f.orgID, f.orgID}},
+			{`DELETE FROM casbin_rules WHERE enforcer_id = ?`, []any{f.enforcerID}},
+			{`DELETE FROM enforcers WHERE id = ?`, []any{f.enforcerID}},
+			{`DELETE FROM models WHERE id = ?`, []any{f.modelID}},
 		} {
 			_ = db.Exec(cleanupCtx, statement.query, statement.args...)
 		}
@@ -335,6 +359,25 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		require.Equal(t, http.StatusOK, status, string(body))
 		require.Equal(t, "pending", f.codeStatus(resetID))
 		f.requirePasswordLogin(u, v30InitialPassword, true)
+
+		// Observe a historical pending row crossing its natural expiry boundary,
+		// rather than inserting an already-expired timestamp.
+		expiringID := f.insertCode(u.id, f.orgID, u.email, "", "333334")
+		if f.db.driver == "mysql" {
+			f.exec(`UPDATE verifications SET expires_at = DATE_ADD(NOW(6), INTERVAL 1 SECOND) WHERE id = ?`, expiringID)
+		} else {
+			f.exec(`UPDATE verifications SET expires_at = NOW() + INTERVAL '1' SECOND WHERE id = ?`, expiringID)
+		}
+		time.Sleep(1500 * time.Millisecond)
+		expiredInDB, expiryErr := f.db.scanInt(f.ctx, f.db.normalize(`SELECT CASE WHEN expires_at <= NOW() THEN 1 ELSE 0 END FROM verifications WHERE id = ?`), expiringID)
+		require.NoError(t, expiryErr)
+		require.Equal(t, 1, expiredInDB, "database clock must observe natural expiry before the HTTP replay")
+		status, body = anon.post("/api/v1/auth/verification-code/verify", map[string]any{
+			"organizationId": f.orgID, "type": "email", "recipient": u.email,
+			"code": "333334", "purpose": "general",
+		})
+		require.Equal(t, http.StatusBadRequest, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(expiringID), "an expired rejected code must not be consumed")
 	})
 
 	t.Run("contact binding requires and enforces authenticated subject", func(t *testing.T) {
@@ -513,6 +556,53 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		require.Equal(t, http.StatusOK, status, string(body))
 		require.Equal(t, "pending", f.codeStatus(id))
 		f.requirePasswordLogin(u, v30InitialPassword, true)
+	})
+
+	t.Run("management contact verification enforces users write and target subject", func(t *testing.T) {
+		admin := f.login(f.users["contact-admin"].username, v30InitialPassword)
+		unauthorized := f.login(f.users["contact-unauthorized"].username, v30InitialPassword)
+		target := f.users["contact-target"]
+		other := f.users["contact-other"]
+		sendPath := "/api/v1/users/" + target.id + "/contact-verification/send?organizationId=" + f.orgID
+		verifyPath := "/api/v1/users/" + target.id + "/contact-verification/verify?organizationId=" + f.orgID
+
+		status, body := unauthorized.post(sendPath, map[string]any{"channel": "email"})
+		require.Equal(t, http.StatusForbidden, status, string(body))
+
+		f.exec(`UPDATE user_profiles SET email_verified = false WHERE user_id = ?`, target.id)
+		captchaID, captchaAnswer := f.solveCaptcha(admin, captchaStore)
+		status, body = admin.post(sendPath, map[string]any{
+			"channel": "email", "captchaId": captchaID, "captchaToken": captchaAnswer,
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		code := smtpSink.waitCode(t)
+		status, body = admin.post(verifyPath, map[string]any{"channel": "email", "code": code})
+		require.Equal(t, http.StatusOK, status, string(body))
+		verified, err := f.db.scanInt(f.ctx, f.db.normalize(`SELECT CASE WHEN email_verified THEN 1 ELSE 0 END FROM user_profiles WHERE user_id = ?`), target.id)
+		require.NoError(t, err)
+		require.Equal(t, 1, verified)
+
+		// Shared phone numbers make the recipient identical across accounts;
+		// only the code's trusted user_id may decide which profile is marked.
+		sharedPhone := "+86136" + digitsFromSuffix(suffix, 8)
+		for _, id := range []string{target.id, other.id} {
+			f.exec(`UPDATE user_profiles SET phone = ?, phone_verified = false WHERE user_id = ?`, sharedPhone, id)
+		}
+		codeID := f.insertCode(target.id, f.orgID, sharedPhone, "contact_verification", "464646")
+		otherVerifyPath := "/api/v1/users/" + other.id + "/contact-verification/verify?organizationId=" + f.orgID
+		status, body = admin.post(otherVerifyPath, map[string]any{"channel": "phone", "code": "464646"})
+		require.Equal(t, http.StatusBadRequest, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(codeID))
+		otherVerified, err := f.db.scanInt(f.ctx, f.db.normalize(`SELECT CASE WHEN phone_verified THEN 1 ELSE 0 END FROM user_profiles WHERE user_id = ?`), other.id)
+		require.NoError(t, err)
+		require.Equal(t, 0, otherVerified)
+
+		status, body = admin.post(verifyPath, map[string]any{"channel": "phone", "code": "464646"})
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "consumed", f.codeStatus(codeID))
+		targetVerified, err := f.db.scanInt(f.ctx, f.db.normalize(`SELECT CASE WHEN phone_verified THEN 1 ELSE 0 END FROM user_profiles WHERE user_id = ?`), target.id)
+		require.NoError(t, err)
+		require.Equal(t, 1, targetVerified)
 	})
 
 	t.Run("MFA setup code is bound to target user and destination proof cannot verify another email", func(t *testing.T) {
@@ -711,7 +801,7 @@ func (f *v30HTTPFixture) newClient() *v30HTTPClient {
 	require.NoError(f.t, err)
 	client := &http.Client{Jar: jar, Timeout: 30 * time.Second}
 	csrf := primeCSRFCookie(f.t, client, f.baseURL)
-	return &v30HTTPClient{client: client, csrf: csrf, baseURL: f.baseURL}
+	return &v30HTTPClient{t: f.t, client: client, csrf: csrf, baseURL: f.baseURL}
 }
 
 func (f *v30HTTPFixture) login(username, password string) *v30HTTPClient {
@@ -773,6 +863,11 @@ func (c *v30HTTPClient) do(method, path string, body any) (int, []byte, error) {
 		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if method == http.MethodPost || method == http.MethodPatch {
+		id, idErr := uuid.NewV7()
+		require.NoError(c.t, idErr)
+		req.Header.Set("Idempotency-Key", id.String())
+	}
 	if c.csrf != "" {
 		req.Header.Set("X-CSRF-Token", c.csrf)
 	}

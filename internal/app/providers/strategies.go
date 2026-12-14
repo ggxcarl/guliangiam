@@ -438,6 +438,10 @@ func sanitizeConfig(config map[string]any) map[string]any {
 	}
 	result := make(map[string]any, len(config))
 	for key, value := range config {
+		if isProviderHeaderConfigKey(key) {
+			result[key] = sanitizeProviderHeaderConfigValue(value)
+			continue
+		}
 		if isSensitiveConfigKey(key) {
 			result[key] = maskedConfigValue(value)
 			continue
@@ -445,6 +449,39 @@ func sanitizeConfig(config map[string]any) map[string]any {
 		result[key] = sanitizeConfigValue(value)
 	}
 	return result
+}
+
+func isProviderHeaderConfigKey(key string) bool {
+	switch strings.ToLower(strings.TrimSpace(key)) {
+	case "headers", "httpheaders", "customheader", "customheaders":
+		return true
+	default:
+		return false
+	}
+}
+
+func sanitizeProviderHeaderConfigValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		headers := make(map[string]string, len(typed))
+		for name, item := range typed {
+			if text, ok := item.(string); ok {
+				headers[name] = text
+			}
+		}
+		masked := maskedProviderHTTPHeaders(headers)
+		result := make(map[string]any, len(masked))
+		for name, text := range masked {
+			result[name] = text
+		}
+		return result
+	case map[string]string:
+		return maskedProviderHTTPHeaders(typed)
+	case string:
+		return maskProviderCustomHeaders(typed)
+	default:
+		return sanitizeConfigValue(value)
+	}
 }
 
 func sanitizeConfigValue(value any) any {
@@ -518,6 +555,10 @@ func preserveMaskedProviderSecretsWithin(stored, submitted map[string]any, inher
 	result := make(map[string]any, len(submitted))
 	for key, submittedValue := range submitted {
 		storedValue, exists := stored[key]
+		if isProviderHeaderConfigKey(key) {
+			result[key] = preserveProviderHeaderConfigValue(storedValue, submittedValue)
+			continue
+		}
 		sensitive := inheritedSensitive || isSensitiveConfigKey(key)
 		if sensitive && exists && configValueUnchanged(submittedValue) {
 			result[key] = storedValue
@@ -526,6 +567,43 @@ func preserveMaskedProviderSecretsWithin(stored, submitted map[string]any, inher
 		result[key] = preserveMaskedProviderSecretValue(storedValue, submittedValue, sensitive)
 	}
 	return result
+}
+
+func preserveProviderHeaderConfigValue(stored, submitted any) any {
+	switch submittedValue := submitted.(type) {
+	case string:
+		storedText, _ := stored.(string)
+		return *mergeProviderCustomHeaderSecrets(&submittedValue, storedText)
+	case map[string]any:
+		storedHeaders := map[string]string{}
+		switch typed := stored.(type) {
+		case map[string]any:
+			for name, value := range typed {
+				if text, ok := value.(string); ok {
+					storedHeaders[name] = text
+				}
+			}
+		case map[string]string:
+			storedHeaders = typed
+		}
+		submittedHeaders := make(map[string]string, len(submittedValue))
+		for name, value := range submittedValue {
+			if text, ok := value.(string); ok {
+				submittedHeaders[name] = text
+			}
+		}
+		merged := mergeProviderHTTPHeaderSecrets(submittedHeaders, storedHeaders)
+		result := make(map[string]any, len(merged))
+		for name, text := range merged {
+			result[name] = text
+		}
+		return result
+	case map[string]string:
+		storedHeaders, _ := stored.(map[string]string)
+		return mergeProviderHTTPHeaderSecrets(submittedValue, storedHeaders)
+	default:
+		return preserveMaskedProviderSecretValue(stored, submitted, false)
+	}
 }
 
 func preserveMaskedProviderSecretValue(stored, submitted any, sensitive bool) any {

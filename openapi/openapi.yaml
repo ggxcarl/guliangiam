@@ -3208,6 +3208,12 @@ paths:
       operationId: EnableSelfMfaSetup
       summary: Enable a verified MFA factor for the authenticated user (rotates the session)
       x-permission: auth.mfa:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnableMfaSetupRequest'
       responses:
         '200':
           description: Enable a verified MFA factor for the authenticated user (rotates the session)
@@ -3224,6 +3230,12 @@ paths:
       operationId: InitiateSelfMfaSetup
       summary: Initiate MFA setup for the authenticated user
       x-permission: auth.mfa:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InitiateMfaSetupRequest'
       responses:
         '200':
           description: Initiate MFA setup for the authenticated user
@@ -3261,6 +3273,12 @@ paths:
       operationId: SendSelfMfaSetupCode
       summary: Send a subject-bound email or SMS MFA setup code to the authenticated user
       x-permission: auth.mfa:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMfaSetupCodeRequest'
       responses:
         '200':
           description: Send a subject-bound email or SMS MFA setup code to the authenticated user
@@ -3277,6 +3295,12 @@ paths:
       operationId: VerifySelfMfaSetup
       summary: Verify an MFA setup passcode for the authenticated user
       x-permission: auth.mfa:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyMfaSetupRequest'
       responses:
         '200':
           description: Verify an MFA setup passcode for the authenticated user
@@ -15703,6 +15727,12 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendContactVerificationRequest'
       responses:
         '200':
           description: Send a verification code to the user's stored email or phone
@@ -15725,6 +15755,12 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyContactVerificationRequest'
       responses:
         '200':
           description: Verify a code and mark the contact channel verified
@@ -16142,6 +16178,12 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMfaSetupCodeRequest'
       responses:
         '200':
           description: Send a subject-bound email or SMS code for MFA setup
@@ -20846,6 +20888,18 @@ components:
           type: integer
         pageSize:
           type: integer
+    SendContactVerificationRequest:
+      type: object
+      required:
+        - channel
+      properties:
+        channel:
+          type: string
+          enum: [email, phone]
+        captchaId:
+          type: string
+        captchaToken:
+          type: string
     SendEmailRequest:
       type: object
       required:
@@ -20858,6 +20912,23 @@ components:
         subject:
           type: string
         body:
+          type: string
+    SendMfaSetupCodeRequest:
+      type: object
+      required:
+        - mfaType
+      properties:
+        mfaType:
+          type: string
+          enum: [email, sms]
+        dest:
+          type: string
+          description: Optional setup destination; when omitted the stored profile contact is used.
+        countryCode:
+          type: string
+        captchaId:
+          type: string
+        captchaToken:
           type: string
     SendNotificationRequest:
       type: object
@@ -21425,6 +21496,17 @@ components:
           enum:
             - email
             - sms
+    VerifyContactVerificationRequest:
+      type: object
+      required:
+        - channel
+        - code
+      properties:
+        channel:
+          type: string
+          enum: [email, phone]
+        code:
+          type: string
     VerifyIdentificationRequest:
       type: object
       properties:

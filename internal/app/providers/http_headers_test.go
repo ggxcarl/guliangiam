@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	domain "github.com/guliangiam/guliangiam/internal/domain/providers"
 	"github.com/stretchr/testify/require"
 )
 
@@ -81,6 +82,53 @@ func TestMaskAndMergeProviderCustomHeaders(t *testing.T) {
 	require.Equal(t, providerCustomHeaderMask, maskProviderCustomHeaders(malformed))
 	echoMask := providerCustomHeaderMask
 	require.Equal(t, malformed, *mergeProviderCustomHeaderSecrets(&echoMask, malformed), "whole-value echo must preserve an unparseable legacy value")
+}
+
+func TestProviderConfigHeaderSecretsAreMaskedAndPreserved(t *testing.T) {
+	stored := map[string]any{
+		"endpoint": "https://example.test/hook",
+		"headers": map[string]any{
+			"Authorization": "Bearer config-secret",
+			"X-Tenant":      "acme",
+		},
+		"customHeader": `{"X-API-Key":"custom-config-secret","X-Trace":"trace-1"}`,
+		"tokenUrl":     "https://example.test/token",
+	}
+	masked := sanitizeConfig(stored)
+	headers := masked["headers"].(map[string]any)
+	require.Equal(t, providerHTTPHeaderMask, headers["Authorization"])
+	require.Equal(t, "acme", headers["X-Tenant"])
+	require.NotContains(t, masked["customHeader"], "custom-config-secret")
+	require.Equal(t, stored["tokenUrl"], masked["tokenUrl"], "tokenUrl is protocol metadata, not a secret")
+
+	preserved := preserveMaskedProviderSecrets(stored, masked)
+	preservedHeaders := preserved["headers"].(map[string]any)
+	require.Equal(t, "Bearer config-secret", preservedHeaders["Authorization"])
+	require.JSONEq(t, stored["customHeader"].(string), preserved["customHeader"].(string))
+}
+
+func TestProviderConfigReadMaskThenUpdatePreservesHeaderSecrets(t *testing.T) {
+	stored := map[string]any{
+		"headers":      map[string]any{"Authorization": "Bearer config-secret", "X-Tenant": "acme"},
+		"customHeader": `{"X-API-Key":"custom-config-secret"}`,
+	}
+	repo := &mockProviderRepo{
+		providers: []*domain.Provider{{ID: "prov-1", OrganizationID: "org-1", Name: "notify"}},
+		configs:   []*domain.ProviderConfig{{ProviderID: "prov-1", ConfigType: "webhook", Config: stored}},
+	}
+	svc := Service{Clock: fakeClock{fixedTime: time.Now()}, UOW: &testUnitOfWork{providerRepo: repo}}
+
+	detail, err := svc.GetProviderConfig(context.Background(), "prov-1", "org-1")
+	require.NoError(t, err)
+	require.NotContains(t, detail.Config["headers"].(map[string]any)["Authorization"], "config-secret")
+	require.NotContains(t, detail.Config["customHeader"], "custom-config-secret")
+
+	err = svc.UpdateProviderConfig(context.Background(), UpdateProviderConfigCommand{
+		ProviderID: "prov-1", OrganizationID: "org-1", ConfigType: "webhook", Config: detail.Config,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "Bearer config-secret", repo.configs[0].Config["headers"].(map[string]any)["Authorization"])
+	require.JSONEq(t, `{"X-API-Key":"custom-config-secret"}`, repo.configs[0].Config["customHeader"].(string))
 }
 
 func TestUnifiedPatchHTTPHeaderMaskPreservesStoredSecret(t *testing.T) {
