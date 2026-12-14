@@ -42,6 +42,7 @@ import (
 	platformjwks "github.com/guliangiam/guliangiam/internal/platform/jwks"
 	platformmtls "github.com/guliangiam/guliangiam/internal/platform/mtls"
 	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	httpmiddleware "github.com/guliangiam/guliangiam/internal/transport/http/middleware"
 
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
@@ -201,10 +202,16 @@ func wireAuthSecurity(
 	verificationService := appverifications.NewServiceWithMessaging(
 		clockProvider, uuidGenerator, unitOfWork, messagingResolver,
 	)
+	verificationService.WithOrganizationTransaction = func(ctx context.Context, orgID string, fn func(context.Context, appuow.AuthUoW) error) error {
+		scopedCtx := tenantctx.WithTenantScope(ctx, orgID, "", tenantctx.TenantFilterStrict)
+		return unitOfWork.WithinTransaction(scopedCtx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+			return fn(txCtx, tx)
+		})
+	}
 	// Login one-time-code channel shares the verification service so expiry,
 	// one-time consumption and recipient/per-IP rate limits stay identical.
-	appauth.WireLoginVerificationConsumer(func(ctx context.Context, organizationID, verificationType, recipient, code, clientIP, purpose string) error {
-		return verificationService.ConsumeVerificationCodeForPurpose(ctx, organizationID, verificationType, recipient, code, clientIP, purpose)
+	appauth.WireLoginVerificationConsumer(func(ctx context.Context, organizationID, verificationType, recipient, code, clientIP, purpose, applicationID string) error {
+		return verificationService.ConsumeVerificationCodeForPurposeAndApplication(ctx, organizationID, applicationID, verificationType, recipient, code, clientIP, purpose)
 	})
 	// 事务内码匹配（重置/注册/联系方式绑定）与服务侧消费共用同一失败预算
 	// （「失败 3 次即失效该码」，B06）。

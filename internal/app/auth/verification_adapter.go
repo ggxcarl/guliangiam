@@ -45,7 +45,7 @@ func loginVerificationTableType(channel string) (string, bool) {
 // verification service, which enforces expiry, one-time consumption, recipient
 // and per-IP rate limits. organizationID binds the code to the tenant resolved
 // from the login request.
-var consumeLoginVerificationCode = func(ctx context.Context, organizationID, verificationType, recipient, code, clientIP, purpose string) error {
+var consumeLoginVerificationCode = func(ctx context.Context, organizationID, verificationType, recipient, code, clientIP, purpose, applicationID string) error {
 	_ = ctx
 	_ = organizationID
 	_ = verificationType
@@ -57,13 +57,13 @@ var consumeLoginVerificationCode = func(ctx context.Context, organizationID, ver
 
 // WireLoginVerificationConsumer connects the login code consumer to the
 // verification service. Call this once during bootstrap.
-func WireLoginVerificationConsumer(consume func(ctx context.Context, organizationID, verificationType, recipient, code, clientIP, purpose string) error) {
+func WireLoginVerificationConsumer(consume func(ctx context.Context, organizationID, verificationType, recipient, code, clientIP, purpose, applicationID string) error) {
 	consumeLoginVerificationCode = consume
 }
 
 // verifyEmailCode checks if the given email verification code is valid and consumes it.
 // This is a function variable that can be replaced in tests.
-var verifyEmailCode = func(ctx context.Context, organizationID, dest, passcode, purpose string) error {
+var verifyEmailCode = func(ctx context.Context, organizationID, dest, passcode, purpose, applicationID string) error {
 	// When not wired, returns unimplemented. The actual implementation is
 	// called via (Service).verifyEmailCodeWithRepo when ctx and repo are available.
 	_ = ctx
@@ -74,7 +74,7 @@ var verifyEmailCode = func(ctx context.Context, organizationID, dest, passcode, 
 }
 
 // verifySmsCode checks if the given SMS verification code is valid and consumes it.
-var verifySmsCode = func(ctx context.Context, organizationID, phone, countryCode, passcode, purpose string) error {
+var verifySmsCode = func(ctx context.Context, organizationID, phone, countryCode, passcode, purpose, applicationID string) error {
 	_ = ctx
 	_ = organizationID
 	_ = phone
@@ -86,11 +86,11 @@ var verifySmsCode = func(ctx context.Context, organizationID, phone, countryCode
 // WireVerificationAdapters connects the verification code function variables
 // to the repository-based implementations. Call this once during bootstrap.
 func WireVerificationAdapters(getRepo func() verificationsdomain.Repository) {
-	verifyEmailCode = func(ctx context.Context, organizationID, dest, passcode, purpose string) error {
-		return verifyEmailCodeWithRepoForPurpose(ctx, getRepo(), organizationID, dest, passcode, purpose)
+	verifyEmailCode = func(ctx context.Context, organizationID, dest, passcode, purpose, applicationID string) error {
+		return verifyEmailCodeWithRepoForPurpose(ctx, getRepo(), organizationID, dest, passcode, purpose, applicationID)
 	}
-	verifySmsCode = func(ctx context.Context, organizationID, phone, countryCode, passcode, purpose string) error {
-		return verifySmsCodeWithRepoForPurpose(ctx, getRepo(), organizationID, phone, countryCode, passcode, purpose)
+	verifySmsCode = func(ctx context.Context, organizationID, phone, countryCode, passcode, purpose, applicationID string) error {
+		return verifySmsCodeWithRepoForPurpose(ctx, getRepo(), organizationID, phone, countryCode, passcode, purpose, applicationID)
 	}
 }
 
@@ -112,8 +112,8 @@ func matchVerificationCode(ctx context.Context, repo verificationsdomain.Reposit
 }
 
 func matchVerificationCodeForPurpose(ctx context.Context, repo verificationsdomain.Repository,
-	organizationID, recipient, verificationType, code, purpose string, expectedUserID ...string) (*verificationsdomain.Verification, error) {
-	return matchVerificationCodeWithBudgetAndPurpose(ctx, repo, organizationID, recipient, verificationType, code, true, purpose, expectedUserID...)
+	organizationID, recipient, verificationType, code, purpose string, bindings ...string) (*verificationsdomain.Verification, error) {
+	return matchVerificationCodeWithBudgetAndPurpose(ctx, repo, organizationID, recipient, verificationType, code, true, purpose, bindings...)
 }
 
 // matchSyntheticResetCode performs the same lookup and digest handling as a
@@ -131,17 +131,17 @@ func matchVerificationCodeWithBudget(ctx context.Context, repo verificationsdoma
 }
 
 func matchVerificationCodeWithBudgetAndPurpose(ctx context.Context, repo verificationsdomain.Repository,
-	organizationID, recipient, verificationType, code string, countFailure bool, purpose string, expectedUserID ...string) (*verificationsdomain.Verification, error) {
+	organizationID, recipient, verificationType, code string, countFailure bool, purpose string, bindings ...string) (*verificationsdomain.Verification, error) {
 	if countFailure && verificationAttemptLimiter != nil && !verificationAttemptLimiter.CheckAttempt(verificationType, recipient) {
 		return nil, apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
 	}
 
-	verification, err := repo.GetActiveByRecipientAndCode(ctx, recipient, code, verificationType)
+	verification, err := repo.GetActiveByRecipientAndCode(ctx, organizationID, recipient, code, verificationType)
 	if err != nil && apperrors.FromError(err).Code == apperrors.CodeNotFound {
 		// Only a missing direct code match may use the digest/legacy fallback.
 		// A DB or other internal failure from the first query must not be masked
 		// by a successful NotFound from the fallback lookup.
-		verification, err = appverifications.MatchActiveVerificationCode(ctx, repo, recipient, verificationType, code)
+		verification, err = appverifications.MatchActiveVerificationCodeForOrganization(ctx, repo, organizationID, recipient, verificationType, code)
 	}
 	if err != nil {
 		if countFailure {
@@ -156,8 +156,16 @@ func matchVerificationCodeWithBudgetAndPurpose(ctx context.Context, repo verific
 		}
 		return nil, apperrors.NewNotFound("verification not found or expired")
 	}
+	expectedUserID, expectedApplicationID := "", ""
+	if len(bindings) > 0 {
+		expectedUserID = strings.TrimSpace(bindings[0])
+	}
+	if len(bindings) > 1 {
+		expectedApplicationID = strings.TrimSpace(bindings[1])
+	}
 	if !verificationsdomain.PurposeMatches(verification.Purpose, purpose) ||
-		!verificationUserMatches(verification.UserID, expectedUserID) {
+		!verificationUserMatches(verification.UserID, []string{expectedUserID}) ||
+		!verificationApplicationMatches(verification, expectedApplicationID) {
 		if countFailure {
 			recordVerificationFailure(verificationType, recipient)
 		}
@@ -174,11 +182,25 @@ func matchVerificationCodeWithBudgetAndPurpose(ctx context.Context, repo verific
 // caller supplies expectedUserID. User-specific flows pass it; empty stored
 // legacy rows therefore fail closed instead of matching an empty subject.
 func verificationUserMatches(stored string, expected []string) bool {
-	if len(expected) == 0 {
+	if len(expected) == 0 || strings.TrimSpace(expected[0]) == "" {
 		return true
 	}
 	want := strings.TrimSpace(expected[0])
 	return want != "" && stored == want
+}
+
+// verificationApplicationMatches prevents a code issued for application A
+// from being redeemed in an explicit application B context. Organization-wide
+// sends have no application binding and remain usable by recovery flows that
+// predate application context; an empty expectedApplicationID asks for no
+// application restriction (password reset/account update).
+func verificationApplicationMatches(verification *verificationsdomain.Verification, expectedApplicationID string) bool {
+	expectedApplicationID = strings.TrimSpace(expectedApplicationID)
+	if expectedApplicationID == "" {
+		return true
+	}
+	storedApplicationID := strings.TrimSpace(verification.ApplicationID)
+	return storedApplicationID == "" || strings.EqualFold(storedApplicationID, expectedApplicationID)
 }
 
 // VerificationAttemptLimiter mirrors the recipient-level failure budget owned
@@ -217,11 +239,11 @@ func verificationMatchError(err error, message string) error {
 
 // verifyEmailCodeWithRepo performs the actual email verification using the repository.
 func verifyEmailCodeWithRepo(ctx context.Context, repo verificationsdomain.Repository, organizationID, dest, passcode string) error {
-	return verifyEmailCodeWithRepoForPurpose(ctx, repo, organizationID, dest, passcode, verificationsdomain.PurposeGeneral)
+	return verifyEmailCodeWithRepoForPurpose(ctx, repo, organizationID, dest, passcode, verificationsdomain.PurposeGeneral, "")
 }
 
-func verifyEmailCodeWithRepoForPurpose(ctx context.Context, repo verificationsdomain.Repository, organizationID, dest, passcode, purpose string) error {
-	verification, err := matchVerificationCodeForPurpose(ctx, repo, organizationID, strings.TrimSpace(dest), verificationTypeEmail, strings.TrimSpace(passcode), purpose)
+func verifyEmailCodeWithRepoForPurpose(ctx context.Context, repo verificationsdomain.Repository, organizationID, dest, passcode, purpose, applicationID string) error {
+	verification, err := matchVerificationCodeForPurpose(ctx, repo, organizationID, strings.TrimSpace(dest), verificationTypeEmail, strings.TrimSpace(passcode), purpose, "", applicationID)
 	if err != nil {
 		return verificationMatchError(err, "email verification code is invalid or expired")
 	}
@@ -233,15 +255,15 @@ func verifyEmailCodeWithRepoForPurpose(ctx context.Context, repo verificationsdo
 // hint; an ISO 3166-1 alpha-2 value is rejected rather than concatenated into
 // the recipient (the old `CN138...` bug).
 func verifySmsCodeWithRepo(ctx context.Context, repo verificationsdomain.Repository, organizationID, phone, countryCode, passcode string) error {
-	return verifySmsCodeWithRepoForPurpose(ctx, repo, organizationID, phone, countryCode, passcode, verificationsdomain.PurposeGeneral)
+	return verifySmsCodeWithRepoForPurpose(ctx, repo, organizationID, phone, countryCode, passcode, verificationsdomain.PurposeGeneral, "")
 }
 
-func verifySmsCodeWithRepoForPurpose(ctx context.Context, repo verificationsdomain.Repository, organizationID, phone, countryCode, passcode, purpose string) error {
+func verifySmsCodeWithRepoForPurpose(ctx context.Context, repo verificationsdomain.Repository, organizationID, phone, countryCode, passcode, purpose, applicationID string) error {
 	recipient, err := phonefmt.ToE164(phone, countryCode)
 	if err != nil {
 		return err
 	}
-	verification, err := matchVerificationCodeForPurpose(ctx, repo, organizationID, recipient, verificationTypePhone, strings.TrimSpace(passcode), purpose)
+	verification, err := matchVerificationCodeForPurpose(ctx, repo, organizationID, recipient, verificationTypePhone, strings.TrimSpace(passcode), purpose, "", applicationID)
 	if err != nil {
 		return verificationMatchError(err, "sms verification code is invalid or expired")
 	}

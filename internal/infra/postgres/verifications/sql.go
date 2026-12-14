@@ -40,21 +40,23 @@ WHERE id = $1::uuid
   AND status = 'pending'`
 
 	queryGetActiveVerificationByRecipientAndCode = `
-SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id::text, '')
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id::text, ''), COALESCE(application_id::text, '')
 FROM "guliangiam".verifications
 WHERE recipient = $1
   AND code = $2
   AND type = $3
+  AND organization_id = CASE WHEN NULLIF($4, '') IS NULL THEN organization_id ELSE guliangiam.resolve_org_id($4) END
   AND status = 'pending'
   AND expires_at > NOW()
 ORDER BY created_at DESC
 LIMIT 1`
 
 	queryGetActiveVerificationByRecipient = `
-SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id::text, '')
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id::text, ''), COALESCE(application_id::text, '')
 FROM "guliangiam".verifications
 WHERE recipient = $1
   AND type = $2
+  AND organization_id = CASE WHEN NULLIF($3, '') IS NULL THEN organization_id ELSE guliangiam.resolve_org_id($3) END
   AND status = 'pending'
   AND expires_at > NOW()
 ORDER BY created_at DESC

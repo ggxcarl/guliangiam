@@ -117,14 +117,21 @@ func (s Service) SendVerification(ctx context.Context, command SendVerificationC
 	// still pending, so a second send inside the interval is refused without
 	// contacting the provider. It runs after the captcha gate so a failed human
 	// check never burns the window.
-	if err := s.enforceResendInterval(ctx, recipient, command.Type); err != nil {
+	if err := s.runInOrganization(ctx, command.OrganizationID, func(ctx context.Context, scoped Service) error {
+		return scoped.enforceResendInterval(ctx, command.OrganizationID, recipient, command.Type)
+	}); err != nil {
 		return nil, err
 	}
 
 	// Resolve the channel sender before doing anything else: an organization
 	// without a usable provider must get 503 instead of an undeliverable code.
-	emailSender, smsSender, err := s.resolveSender(ctx, command.OrganizationID, command.ApplicationID, command.Type)
-	if err != nil {
+	var emailSender verificationsdomain.EmailSender
+	var smsSender verificationsdomain.SmsSender
+	if err := s.runInOrganization(ctx, command.OrganizationID, func(ctx context.Context, scoped Service) error {
+		var resolveErr error
+		emailSender, smsSender, resolveErr = scoped.resolveSender(ctx, command.OrganizationID, command.ApplicationID, command.Type)
+		return resolveErr
+	}); err != nil {
 		return nil, err
 	}
 
@@ -143,20 +150,16 @@ func (s Service) SendVerification(ctx context.Context, command SendVerificationC
 	// themselves, so the stored code stays empty and verification delegates.
 	storedCode := ""
 	if _, ok := smsCodeVerifier(smsSender); !ok || command.Type != VerificationTypePhone {
-		storedCode, err = s.digestVerificationCode(ctx, command.OrganizationID, command.Type, recipient, code)
-		if err != nil {
+		if err := s.runInOrganization(ctx, command.OrganizationID, func(ctx context.Context, scoped Service) error {
+			var digestErr error
+			storedCode, digestErr = scoped.digestVerificationCode(ctx, command.OrganizationID, command.Type, recipient, code)
+			return digestErr
+		}); err != nil {
 			return nil, err
 		}
 	}
 
 	if err := s.deliverVerification(ctx, command.Type, recipient, code, emailSender, smsSender); err != nil {
-		return nil, err
-	}
-
-	// A freshly delivered code supersedes any still-pending codes for the same
-	// recipient+type (BE-A-04): multiple live codes widen the brute-force
-	// window. Runs after delivery so a failed send leaves the old code usable.
-	if err := s.supersedePendingVerifications(ctx, command.Type, recipient); err != nil {
 		return nil, err
 	}
 
@@ -173,15 +176,23 @@ func (s Service) SendVerification(ctx context.Context, command SendVerificationC
 		CreatedAt:      now,
 	}
 
-	if err := s.UOW.Verifications().Create(ctx, verification); err != nil {
+	// A freshly delivered code supersedes old pending rows and inserts the new
+	// one in the same tenant transaction. Both happen after provider delivery
+	// so a failed send leaves the previous code usable.
+	if err := s.runInOrganization(ctx, command.OrganizationID, func(ctx context.Context, scoped Service) error {
+		if err := scoped.supersedePendingVerifications(ctx, command.OrganizationID, command.Type, recipient); err != nil {
+			return err
+		}
+		if err := scoped.UOW.Verifications().Create(ctx, verification); err != nil {
+			return err
+		}
+		// Traceability only: delivery already succeeded, so binding failure is
+		// logged rather than turning the request into a retryable 5xx.
+		scoped.recordApplicationBinding(ctx, verification.ID, command.ApplicationID, emailSender, smsSender)
+		return nil
+	}); err != nil {
 		return nil, err
 	}
-
-	// Record which application/provider actually delivered the code. This is
-	// traceability only: the code has already been delivered, so a failure here
-	// is logged instead of turned into a client error (a retry would send a
-	// second SMS).
-	s.recordApplicationBinding(ctx, verification.ID, command.ApplicationID, emailSender, smsSender)
 
 	return &SendVerificationResult{
 		ID:        verification.ID,
@@ -225,8 +236,30 @@ func (s Service) verifyCode(ctx context.Context, command VerifyCodeCommand, expe
 		return apperrors.NewTooManyRequests("too many verification attempts from this IP")
 	}
 
+	// Resolve the tenant before opening the verification transaction. A slug
+	// is public discovery input, not an authorization scope; the resolved ID
+	// is also checked against the stored row below. Empty organization IDs
+	// keep the embedded legacy path, but never silently widen a non-empty
+	// caller tenant to all rows.
+	organizationID := strings.TrimSpace(command.OrganizationID)
+	if organizationID != "" {
+		resolved, resolveErr := s.resolveOrganizationID(ctx, organizationID)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		organizationID = resolved
+		command.OrganizationID = resolved
+	}
+
+	return s.runInOrganization(ctx, organizationID, func(ctx context.Context, scoped Service) error {
+		return scoped.verifyCodeInScope(ctx, command, expectedUserID, organizationID)
+	})
+}
+
+func (s Service) verifyCodeInScope(ctx context.Context, command VerifyCodeCommand, expectedUserID, organizationID string) error {
+	recipient := strings.TrimSpace(command.Recipient)
 	purpose := verificationsdomain.PublicSendPurpose(command.Purpose)
-	verification, err := s.findActiveVerification(ctx, command.Type, recipient, strings.TrimSpace(command.Code), purpose)
+	verification, err := s.findActiveVerification(ctx, organizationID, command.Type, recipient, strings.TrimSpace(command.Code), purpose)
 	if err == nil && expectedUserID != "" && verification.UserID != expectedUserID {
 		err = apperrors.NewNotFound("verification not found or expired")
 	}
@@ -241,19 +274,21 @@ func (s Service) verifyCode(ctx context.Context, command VerifyCodeCommand, expe
 
 	// Tenant binding (BE-A-20), aligned with consumeVerificationCode: a code
 	// issued for another organization is indistinguishable from an invalid
-	// code. Only enforced when the caller supplies tenant context.
-	if strings.TrimSpace(command.OrganizationID) != "" {
-		organizationID, resolveErr := s.resolveOrganizationID(ctx, command.OrganizationID)
-		if resolveErr != nil {
-			return resolveErr
+	// code. organizationID was resolved before the transaction.
+	if organizationID != "" && !strings.EqualFold(verification.OrganizationID, organizationID) {
+		if s.RateLimiter != nil {
+			s.RateLimiter.RecordFailedAttempt(command.Type, recipient)
+			s.RateLimiter.RecordIPAttempt(command.ClientIP)
 		}
-		if organizationID != "" && !strings.EqualFold(verification.OrganizationID, organizationID) {
-			if s.RateLimiter != nil {
-				s.RateLimiter.RecordFailedAttempt(command.Type, recipient)
-				s.RateLimiter.RecordIPAttempt(command.ClientIP)
-			}
-			return apperrors.NewInvalidArgument("verification code is invalid or expired")
+		return apperrors.NewInvalidArgument("verification code is invalid or expired")
+	}
+	if command.ApplicationID != "" && verification.ApplicationID != "" &&
+		!strings.EqualFold(verification.ApplicationID, command.ApplicationID) {
+		if s.RateLimiter != nil {
+			s.RateLimiter.RecordFailedAttempt(command.Type, recipient)
+			s.RateLimiter.RecordIPAttempt(command.ClientIP)
 		}
+		return apperrors.NewInvalidArgument("verification code is invalid or expired")
 	}
 
 	if err := s.UOW.Verifications().UpdateStatus(ctx, verification.ID, "verified"); err != nil {
@@ -606,7 +641,15 @@ func verificationDigestAlgorithm(stored string) (string, bool) {
 // transactional auth flows can verify them without an extra organization read.
 func MatchActiveVerificationCode(ctx context.Context, repository verificationsdomain.Repository,
 	recipient, verificationType, code string) (*verificationsdomain.Verification, error) {
-	pending, err := repository.GetActiveByRecipient(ctx, recipient, verificationType)
+	return MatchActiveVerificationCodeForOrganization(ctx, repository, "", recipient, verificationType, code)
+}
+
+// MatchActiveVerificationCodeForOrganization is the tenant-scoped form used
+// by authentication flows. Empty organizationID preserves the legacy wrapper
+// for embedders that do not carry tenant context.
+func MatchActiveVerificationCodeForOrganization(ctx context.Context, repository verificationsdomain.Repository,
+	organizationID, recipient, verificationType, code string) (*verificationsdomain.Verification, error) {
+	pending, err := repository.GetActiveByRecipient(ctx, organizationID, recipient, verificationType)
 	if err != nil {
 		return nil, err
 	}
@@ -649,9 +692,9 @@ func isVerificationNotFound(err error) bool {
 // and remain readable until their TTL expires. Provider-managed SMS senders
 // store an empty code and check upstream; an approved code is then persisted
 // as a digest so later checks take the normal path.
-func (s Service) findActiveVerification(ctx context.Context, verificationType, recipient, code, purpose string) (verification *verificationsdomain.Verification, err error) {
+func (s Service) findActiveVerification(ctx context.Context, organizationID, verificationType, recipient, code, purpose string) (verification *verificationsdomain.Verification, err error) {
 	repository := s.UOW.Verifications()
-	pending, err := repository.GetActiveByRecipient(ctx, recipient, verificationType)
+	pending, err := repository.GetActiveByRecipient(ctx, organizationID, recipient, verificationType)
 	if err != nil {
 		return nil, err
 	}
@@ -681,7 +724,7 @@ func (s Service) findActiveVerification(ctx context.Context, verificationType, r
 	if err != nil {
 		return nil, err
 	}
-	verification, err = repository.GetActiveByRecipientAndCode(ctx, recipient, expectedDigest, verificationType)
+	verification, err = repository.GetActiveByRecipientAndCode(ctx, organizationID, recipient, expectedDigest, verificationType)
 	if err == nil {
 		if constantTimeEqual(verification.Code, expectedDigest) {
 			return verification, nil
@@ -710,7 +753,7 @@ func (s Service) findActiveVerification(ctx context.Context, verificationType, r
 		if rotatedDigest == expectedDigest {
 			continue
 		}
-		rotated, lookupErr := repository.GetActiveByRecipientAndCode(ctx, recipient, rotatedDigest, verificationType)
+		rotated, lookupErr := repository.GetActiveByRecipientAndCode(ctx, organizationID, recipient, rotatedDigest, verificationType)
 		if lookupErr != nil {
 			if !isVerificationNotFound(lookupErr) {
 				return nil, lookupErr
@@ -727,7 +770,7 @@ func (s Service) findActiveVerification(ctx context.Context, verificationType, r
 
 	// Compatibility for rows written before digest storage. Only values without
 	// a known digest prefix can match here; expired rows fall out naturally.
-	legacy, legacyErr := repository.GetActiveByRecipientAndCode(ctx, recipient, code, verificationType)
+	legacy, legacyErr := repository.GetActiveByRecipientAndCode(ctx, organizationID, recipient, code, verificationType)
 	if legacyErr == nil {
 		if constantTimeEqual(legacy.Code, code) {
 			return legacy, nil
@@ -791,7 +834,7 @@ func (s Service) resolveOrganizationID(ctx context.Context, value string) (strin
 		return trimmed, nil
 	}
 
-	organization, err := s.UOW.Organizations().GetBySlug(ctx, trimmed)
+	organization, err := s.UOW.Organizations().GetBySlugPublic(ctx, trimmed)
 	if err != nil {
 		return "", apperrors.NewInvalidArgumentf("unknown organization: %s", trimmed)
 	}
@@ -855,8 +898,8 @@ const minSendIntervalSeconds = 60
 // is younger than the floor. The pending row is the source of truth, so the rule
 // holds across replicas and releases as soon as that row is consumed, superseded
 // or expired.
-func (s Service) enforceResendInterval(ctx context.Context, recipient, verificationType string) error {
-	pending, err := s.UOW.Verifications().GetActiveByRecipient(ctx, recipient, verificationType)
+func (s Service) enforceResendInterval(ctx context.Context, organizationID, recipient, verificationType string) error {
+	pending, err := s.UOW.Verifications().GetActiveByRecipient(ctx, organizationID, recipient, verificationType)
 	if err != nil {
 		if isVerificationNotFound(err) {
 			return nil
@@ -884,10 +927,10 @@ func (s Service) enforceResendInterval(ctx context.Context, recipient, verificat
 // recipient+type as superseded before a new code is stored. The loop is
 // bounded: each iteration retires one row, and a concurrent consumption
 // (NotFound on the pending-guarded update) simply moves on.
-func (s Service) supersedePendingVerifications(ctx context.Context, verificationType, recipient string) error {
+func (s Service) supersedePendingVerifications(ctx context.Context, organizationID, verificationType, recipient string) error {
 	const maxSupersedeIterations = 20
 	for i := 0; i < maxSupersedeIterations; i++ {
-		pending, err := s.UOW.Verifications().GetActiveByRecipient(ctx, recipient, verificationType)
+		pending, err := s.UOW.Verifications().GetActiveByRecipient(ctx, organizationID, recipient, verificationType)
 		if err != nil {
 			if isVerificationNotFound(err) {
 				return nil
@@ -910,7 +953,7 @@ func (s Service) supersedePendingVerifications(ctx context.Context, verification
 // IsVerificationCodeValid checks if a verification code is valid without consuming it.
 // This is used by the auth service for MFA and login flows.
 func (s Service) IsVerificationCodeValid(ctx context.Context, verificationType, recipient, code string) bool {
-	verification, err := s.findActiveVerification(ctx, verificationType, strings.TrimSpace(recipient), strings.TrimSpace(code), verificationsdomain.PurposeGeneral)
+	verification, err := s.findActiveVerification(ctx, "", verificationType, strings.TrimSpace(recipient), strings.TrimSpace(code), verificationsdomain.PurposeGeneral)
 	if err != nil {
 		return false
 	}
@@ -938,6 +981,14 @@ func (s Service) ConsumeVerificationCodeForPurpose(ctx context.Context, organiza
 		verificationType, recipient, code, strings.TrimSpace(clientIP), purpose)
 }
 
+// ConsumeVerificationCodeForPurposeAndApplication additionally rejects a code
+// issued for another explicit application. Empty applicationID preserves
+// organization-level recovery compatibility.
+func (s Service) ConsumeVerificationCodeForPurposeAndApplication(ctx context.Context, organizationID, applicationID, verificationType, recipient, code, clientIP, purpose string) error {
+	return s.consumeVerificationCode(ctx, strings.TrimSpace(organizationID), "",
+		verificationType, recipient, code, strings.TrimSpace(clientIP), purpose, applicationID)
+}
+
 // ConsumeVerificationCodeForPurposeAndUser additionally requires a non-empty
 // stored user binding equal to expectedUserID. It is used by admin/user-specific
 // ceremonies so a code for one account cannot verify another account's contact.
@@ -949,22 +1000,27 @@ func (s Service) ConsumeVerificationCodeForPurposeAndUser(ctx context.Context, o
 		verificationType, recipient, code, strings.TrimSpace(clientIP), purpose)
 }
 
-func (s Service) consumeVerificationCode(ctx context.Context, organizationID, expectedUserID, verificationType, recipient, code, clientIP, purpose string) error {
-	verification, err := s.matchIssuedCode(ctx, organizationID, expectedUserID, verificationType, recipient, code, clientIP, purpose)
-	if err != nil {
-		return err
+func (s Service) consumeVerificationCode(ctx context.Context, organizationID, expectedUserID, verificationType, recipient, code, clientIP, purpose string, applicationIDs ...string) error {
+	expectedApplicationID := ""
+	if len(applicationIDs) > 0 {
+		expectedApplicationID = applicationIDs[0]
 	}
+	return s.runInOrganization(ctx, organizationID, func(ctx context.Context, scoped Service) error {
+		verification, err := scoped.matchIssuedCode(ctx, organizationID, expectedUserID, verificationType, recipient, code, clientIP, purpose, expectedApplicationID)
+		if err != nil {
+			return err
+		}
 
-	if err := s.UOW.Verifications().UpdateStatus(ctx, verification.ID, "consumed"); err != nil {
-		return err
-	}
+		if err := scoped.UOW.Verifications().UpdateStatus(ctx, verification.ID, "consumed"); err != nil {
+			return err
+		}
 
-	// Clear failed attempts on success
-	if s.RateLimiter != nil {
-		s.RateLimiter.ResetAttempts(verificationType, strings.TrimSpace(recipient))
-	}
-
-	return nil
+		// Clear failed attempts on success
+		if scoped.RateLimiter != nil {
+			scoped.RateLimiter.ResetAttempts(verificationType, strings.TrimSpace(recipient))
+		}
+		return nil
+	})
 }
 
 // FormatVerificationCode is a helper to format code for display/debugging.

@@ -45,6 +45,14 @@ func newVerRow() []driver.Value {
 	}
 }
 
+func activeVerCols() []string {
+	return append(verCols(), "application_id")
+}
+
+func newActiveVerRow() []driver.Value {
+	return append(newVerRow(), "app-1")
+}
+
 // ── GetByID ───────────────────────────────────────────────────────
 
 func TestRepository_GetByID_Found(t *testing.T) {
@@ -232,11 +240,11 @@ func TestRepository_GetActiveByRecipientAndCode_Found(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectQuery(regexp.QuoteMeta(queryGetActiveVerificationByRecipientAndCode)).
-		WithArgs("user@example.com", "123456", "email").
-		WillReturnRows(sqlmock.NewRows(verCols()).AddRow(newVerRow()...))
+		WithArgs("user@example.com", "123456", "email", "org-1", "org-1", "org-1").
+		WillReturnRows(sqlmock.NewRows(activeVerCols()).AddRow(newActiveVerRow()...))
 
 	r := NewRepository(db)
-	v, err := r.GetActiveByRecipientAndCode(context.Background(), "user@example.com", "123456", "email")
+	v, err := r.GetActiveByRecipientAndCode(context.Background(), "org-1", "user@example.com", "123456", "email")
 	assert.NoError(t, err)
 	assert.NotNil(t, v)
 	assert.Equal(t, "pending", v.Status)
@@ -248,10 +256,10 @@ func TestRepository_GetActiveByRecipientAndCode_NotFound(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectQuery(regexp.QuoteMeta(queryGetActiveVerificationByRecipientAndCode)).
-		WillReturnRows(sqlmock.NewRows(verCols()))
+		WillReturnRows(sqlmock.NewRows(activeVerCols()))
 
 	r := NewRepository(db)
-	v, err := r.GetActiveByRecipientAndCode(context.Background(), "bad", "bad", "email")
+	v, err := r.GetActiveByRecipientAndCode(context.Background(), "org-1", "bad", "bad", "email")
 	assert.Error(t, err)
 	assert.Nil(t, v)
 }

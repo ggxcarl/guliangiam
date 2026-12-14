@@ -36,17 +36,19 @@ func (f *fakeVerificationRepo) Create(_ context.Context, verification *verificat
 	return nil
 }
 
-func (f *fakeVerificationRepo) GetActiveByRecipientAndCode(_ context.Context, recipient, code, verificationType string) (*verificationsdomain.Verification, error) {
-	if f.active != nil && f.active.Recipient == recipient && f.active.Type == verificationType && f.active.Code == code {
+func (f *fakeVerificationRepo) GetActiveByRecipientAndCode(_ context.Context, organizationID, recipient, code, verificationType string) (*verificationsdomain.Verification, error) {
+	if f.active != nil && organizationMatches(f.active.OrganizationID, organizationID) &&
+		f.active.Recipient == recipient && f.active.Type == verificationType && f.active.Code == code {
 		return f.active, nil
 	}
 	return nil, apperrors.NewNotFound("verification not found")
 }
 
-func (f *fakeVerificationRepo) GetActiveByRecipient(_ context.Context, recipient, verificationType string) (*verificationsdomain.Verification, error) {
-	// Mirrors the SQL `status = 'pending'` guard; empty status stands for a
-	// freshly issued row in fixtures that omit the field.
-	if f.active != nil && (f.active.Status == "" || f.active.Status == "pending") &&
+func (f *fakeVerificationRepo) GetActiveByRecipient(_ context.Context, organizationID, recipient, verificationType string) (*verificationsdomain.Verification, error) {
+	// Mirrors the SQL `status = 'pending'` and organization predicates; empty
+	// status stands for a freshly issued row in fixtures that omit the field.
+	if f.active != nil && organizationMatches(f.active.OrganizationID, organizationID) &&
+		(f.active.Status == "" || f.active.Status == "pending") &&
 		f.active.Recipient == recipient && f.active.Type == verificationType {
 		return f.active, nil
 	}
@@ -65,6 +67,10 @@ func (f *fakeVerificationRepo) UpdateStatus(_ context.Context, _ string, status 
 		f.active.Status = status
 	}
 	return nil
+}
+
+func organizationMatches(stored, requested string) bool {
+	return requested == "" || stored == "" || stored == requested
 }
 
 type fakeOrganizationRepo struct {

@@ -79,11 +79,17 @@ type Repository interface {
 	List(ctx context.Context, query ListQuery) ([]*Verification, int64, error)
 	Create(ctx context.Context, verification *Verification) error
 	UpdateStatus(ctx context.Context, id string, status string) error
-	GetActiveByRecipientAndCode(ctx context.Context, recipient string, code string, verificationType string) (*Verification, error)
+	// GetActiveByRecipientAndCode matches only pending rows in organizationID.
+	// An empty organizationID is reserved for org-agnostic embedded callers;
+	// production authentication and delivery flows must supply the tenant so
+	// MySQL (which has no RLS) cannot mix equal recipient values across tenants.
+	GetActiveByRecipientAndCode(ctx context.Context, organizationID, recipient string, code string, verificationType string) (*Verification, error)
 	// GetActiveByRecipient returns the newest pending verification for a
-	// recipient regardless of code. Provider-managed senders (those with an
-	// empty stored code) need it because the code is generated upstream.
-	GetActiveByRecipient(ctx context.Context, recipient string, verificationType string) (*Verification, error)
+	// recipient regardless of code, scoped to organizationID. Provider-managed
+	// senders (those with an empty stored code) need it because the code is
+	// generated upstream. Empty organizationID has the same legacy meaning as
+	// GetActiveByRecipientAndCode.
+	GetActiveByRecipient(ctx context.Context, organizationID, recipient string, verificationType string) (*Verification, error)
 	// UpdateCode persists a provider-approved code so later checks in the same
 	// flow take the normal code-match path.
 	UpdateCode(ctx context.Context, id string, code string) error

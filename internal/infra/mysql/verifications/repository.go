@@ -27,6 +27,7 @@ type verificationRow struct {
 	Type           string
 	Purpose        string
 	UserID         string
+	ApplicationID  string
 	Recipient      string
 	Code           string
 	Status         string
@@ -130,13 +131,13 @@ func (r Repository) UpdateStatus(ctx context.Context, id, status string) error {
 }
 
 // GetActiveByRecipientAndCode 查活跃的 (pending + 未过期) verification。
-func (r Repository) GetActiveByRecipientAndCode(ctx context.Context, recipient, code, verificationType string) (*domain.Verification, error) {
+func (r Repository) GetActiveByRecipientAndCode(ctx context.Context, organizationID, recipient, code, verificationType string) (*domain.Verification, error) {
 	var row verificationRow
 	err := r.db.QueryRowContext(ctx, queryGetActiveVerificationByRecipientAndCode,
-		recipient, code, verificationType,
+		recipient, code, verificationType, organizationID, organizationID, organizationID,
 	).Scan(
 		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -149,11 +150,11 @@ func (r Repository) GetActiveByRecipientAndCode(ctx context.Context, recipient, 
 }
 
 // GetActiveByRecipient 查活跃的 (pending + 未过期) verification，不要求 code 匹配。
-func (r Repository) GetActiveByRecipient(ctx context.Context, recipient, verificationType string) (*domain.Verification, error) {
+func (r Repository) GetActiveByRecipient(ctx context.Context, organizationID, recipient, verificationType string) (*domain.Verification, error) {
 	var row verificationRow
-	err := r.db.QueryRowContext(ctx, queryGetActiveVerificationByRecipient, recipient, verificationType).Scan(
+	err := r.db.QueryRowContext(ctx, queryGetActiveVerificationByRecipient, recipient, verificationType, organizationID, organizationID, organizationID).Scan(
 		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -198,6 +199,7 @@ func toVerification(row verificationRow) domain.Verification {
 		Type:           row.Type,
 		Purpose:        row.Purpose,
 		UserID:         row.UserID,
+		ApplicationID:  row.ApplicationID,
 		Recipient:      row.Recipient,
 		Code:           row.Code,
 		Status:         row.Status,

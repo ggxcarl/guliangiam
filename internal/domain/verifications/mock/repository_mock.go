@@ -186,33 +186,33 @@ func (mr *MockRepositoryMockRecorder) Create(ctx, verification any) *gomock.Call
 }
 
 // GetActiveByRecipientAndCode mocks base method.
-func (m *MockRepository) GetActiveByRecipientAndCode(ctx context.Context, recipient, code, verificationType string) (*verifications.Verification, error) {
+func (m *MockRepository) GetActiveByRecipientAndCode(ctx context.Context, organizationID, recipient, code, verificationType string) (*verifications.Verification, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetActiveByRecipientAndCode", ctx, recipient, code, verificationType)
+	ret := m.ctrl.Call(m, "GetActiveByRecipientAndCode", ctx, organizationID, recipient, code, verificationType)
 	ret0, _ := ret[0].(*verifications.Verification)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // GetActiveByRecipientAndCode indicates an expected call of GetActiveByRecipientAndCode.
-func (mr *MockRepositoryMockRecorder) GetActiveByRecipientAndCode(ctx, recipient, code, verificationType any) *gomock.Call {
+func (mr *MockRepositoryMockRecorder) GetActiveByRecipientAndCode(ctx, organizationID, recipient, code, verificationType any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetActiveByRecipientAndCode", reflect.TypeOf((*MockRepository)(nil).GetActiveByRecipientAndCode), ctx, recipient, code, verificationType)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetActiveByRecipientAndCode", reflect.TypeOf((*MockRepository)(nil).GetActiveByRecipientAndCode), ctx, organizationID, recipient, code, verificationType)
 }
 
 // GetActiveByRecipient mocks base method.
-func (m *MockRepository) GetActiveByRecipient(ctx context.Context, recipient, verificationType string) (*verifications.Verification, error) {
+func (m *MockRepository) GetActiveByRecipient(ctx context.Context, organizationID, recipient, verificationType string) (*verifications.Verification, error) {
 	m.ctrl.T.Helper()
-	ret := m.ctrl.Call(m, "GetActiveByRecipient", ctx, recipient, verificationType)
+	ret := m.ctrl.Call(m, "GetActiveByRecipient", ctx, organizationID, recipient, verificationType)
 	ret0, _ := ret[0].(*verifications.Verification)
 	ret1, _ := ret[1].(error)
 	return ret0, ret1
 }
 
 // GetActiveByRecipient indicates an expected call of GetActiveByRecipient.
-func (mr *MockRepositoryMockRecorder) GetActiveByRecipient(ctx, recipient, verificationType any) *gomock.Call {
+func (mr *MockRepositoryMockRecorder) GetActiveByRecipient(ctx, organizationID, recipient, verificationType any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
-	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetActiveByRecipient", reflect.TypeOf((*MockRepository)(nil).GetActiveByRecipient), ctx, recipient, verificationType)
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetActiveByRecipient", reflect.TypeOf((*MockRepository)(nil).GetActiveByRecipient), ctx, organizationID, recipient, verificationType)
 }
 
 // UpdateCode mocks base method.

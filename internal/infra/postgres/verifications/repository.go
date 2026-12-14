@@ -100,11 +100,11 @@ func (r Repository) UpdateStatus(ctx context.Context, id, status string) error {
 	return nil
 }
 
-func (r Repository) GetActiveByRecipientAndCode(ctx context.Context, recipient, code, verificationType string) (*domain.Verification, error) {
+func (r Repository) GetActiveByRecipientAndCode(ctx context.Context, organizationID, recipient, code, verificationType string) (*domain.Verification, error) {
 	var row verificationRow
-	err := r.db.QueryRow(ctx, queryGetActiveVerificationByRecipientAndCode, recipient, code, verificationType).Scan(
+	err := r.db.QueryRow(ctx, queryGetActiveVerificationByRecipientAndCode, recipient, code, verificationType, organizationID).Scan(
 		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -120,11 +120,11 @@ func (r Repository) GetActiveByRecipientAndCode(ctx context.Context, recipient, 
 // GetActiveByRecipient returns the newest pending verification for a
 // recipient regardless of the stored code. Provider-managed senders keep an
 // empty code because the vendor generated it.
-func (r Repository) GetActiveByRecipient(ctx context.Context, recipient, verificationType string) (*domain.Verification, error) {
+func (r Repository) GetActiveByRecipient(ctx context.Context, organizationID, recipient, verificationType string) (*domain.Verification, error) {
 	var row verificationRow
-	err := r.db.QueryRow(ctx, queryGetActiveVerificationByRecipient, recipient, verificationType).Scan(
+	err := r.db.QueryRow(ctx, queryGetActiveVerificationByRecipient, recipient, verificationType, organizationID).Scan(
 		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {

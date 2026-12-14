@@ -212,7 +212,7 @@ type historyVerificationRepo struct {
 	statusUpdates int
 }
 
-func (r *historyVerificationRepo) GetActiveByRecipientAndCode(_ context.Context, recipient string, _ string, vType string) (*verificationsdomain.Verification, error) {
+func (r *historyVerificationRepo) GetActiveByRecipientAndCode(_ context.Context, _, recipient string, _ string, vType string) (*verificationsdomain.Verification, error) {
 	r.recipient = recipient
 	r.vType = vType
 	if r.verification == nil {
@@ -227,7 +227,7 @@ func (r *historyVerificationRepo) GetActiveByRecipientAndCode(_ context.Context,
 	return r.verification, nil
 }
 
-func (r *historyVerificationRepo) GetActiveByRecipient(_ context.Context, _ string, _ string) (*verificationsdomain.Verification, error) {
+func (r *historyVerificationRepo) GetActiveByRecipient(_ context.Context, _, _ string, _ string) (*verificationsdomain.Verification, error) {
 	if r.verification != nil {
 		return r.verification, nil
 	}

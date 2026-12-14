@@ -17,7 +17,14 @@ import (
 // otherwise CAPTCHA_STORE_DRIVER=redis or a configured REDIS_ADDR attempts a
 // Redis store, and an unreachable Redis degrades to the in-process MemoryStore
 // with a warning instead of blocking startup or logins.
+// captchaLocalStoreOverride is for isolated HTTP tests that need to solve the
+// same server-generated challenge without OCR. Production leaves it nil.
+var captchaLocalStoreOverride func() captcha.Store
+
 func captchaLocalStore() captcha.Store {
+	if captchaLocalStoreOverride != nil {
+		return captchaLocalStoreOverride()
+	}
 	driver := strings.ToLower(strings.TrimSpace(envOrEmpty("CAPTCHA_STORE_DRIVER")))
 	addr := platformconfig.RedisAddr()
 	if driver == "memory" || addr == "" {

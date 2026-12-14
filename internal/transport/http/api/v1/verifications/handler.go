@@ -40,7 +40,7 @@ func (h Handler) SendVerificationCode(ctx context.Context, request SendVerificat
 	// embedders with no tenant context retain the legacy org-agnostic app
 	// behavior (and the app still enforces a body org when one is explicitly
 	// supplied by a trusted management caller).
-	if orgID, ok := trustedVerificationOrganization(ctx); ok {
+	if orgID, ok := trustedVerificationOrganization(ctx, request.OrganizationID); ok {
 		request.OrganizationID = orgID
 	}
 
@@ -77,15 +77,28 @@ func (h Handler) SendVerificationCode(ctx context.Context, request SendVerificat
 
 // trustedVerificationOrganization returns the middleware-resolved tenant.
 // The boolean is false only for embedded calls with no tenant scope.
-func trustedVerificationOrganization(ctx context.Context) (string, bool) {
+func trustedVerificationOrganization(ctx context.Context, requested ...string) (string, bool) {
 	scope := tenantctx.TenantScopeFromContext(ctx)
 	orgID := strings.TrimSpace(scope.OrganizationID)
-	return orgID, orgID != ""
+	if orgID == "" {
+		return "", false
+	}
+	// The authentication face assigns anonymous pre-login requests a built-in
+	// fallback scope so public discovery endpoints can read their baseline
+	// rows. That fallback must not replace the organization explicitly chosen
+	// by a signup/reset/login form. An authenticated session, or a request
+	// already authorized for a cross-tenant scope, always wins over the body.
+	if _, hasSession := authtransport.SessionContextFromContext(ctx); !hasSession &&
+		len(requested) > 0 && strings.TrimSpace(requested[0]) != "" &&
+		(scope.Mode == tenantctx.TenantFilterOptional || scope.Mode == "") {
+		return "", false
+	}
+	return orgID, true
 }
 
 func (h Handler) VerifyCode(ctx context.Context, request VerifyCodeRequest) error {
 	// See SendVerificationCode: body org is never trusted over TenantScope.
-	if orgID, ok := trustedVerificationOrganization(ctx); ok {
+	if orgID, ok := trustedVerificationOrganization(ctx, request.OrganizationID); ok {
 		request.OrganizationID = orgID
 	}
 	command := appverifications.VerifyCodeCommand{

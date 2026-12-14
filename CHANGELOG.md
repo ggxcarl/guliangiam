@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-14 **fix(auth/verifications)：公共验证码真实 PG/MySQL 链路与租户/应用作用域**：修正匿名 built-in 回退组织覆盖表单 `organizationId`、PG 事务外验证码查询受 RLS 拦截、MySQL 无 RLS 时同收件人跨租户最新码遮蔽，以及跨应用消费缺少校验的问题。活跃查询显式带 `organization_id`，生产组合根为发送/公共验证/消费提供组织事务且不把 SMTP/SMS 网络调用包入数据库事务；登录 OTP/MFA、注册和公共 verify 在显式应用上下文不一致时拒绝，组织级空应用绑定保留给无应用参数的恢复流程。新增可复用隔离 HTTP 矩阵，在真实 PG 非 superuser RLS 库与 MySQL 8.4 库通过用途/组织/应用/主体隔离、历史空用途、自助换绑、唯一与共享联系方式、OTP/MFA、重放和并发重置场景；本机受控 SMTP 完成发码→重置→登录。`OPEN-API-115`/`OPEN-API-116` 因 signup、管理端/MFA setup、完整并发矩阵、历史 TTL、并发重复写入与共享邮箱 HTTP 等证据未完成继续保持 open。
+
 - 2026-12-14 **fix(providers/security)：自定义 HTTP 请求头凭据读取脱敏**：`ProviderDetail.httpHeaders` 对 Authorization、Cookie、X-API-Key 及 token/secret/password/credential/jwt/session 等敏感名称返回固定 `******`，普通租户/追踪头保持可读；统一 PATCH 事务识别掩码回显并恢复数据库旧值，新值可轮换，省略键和空 map 仍按既有整 map 替换语义删除/清空。领域对象与出站请求保持原值，新增 GET 映射、合并规则和完整 GET→PATCH 保留回归；providers app/transport 测试与 credential-masking 门禁通过，`OPEN-API-117` 关闭。
 
 - 2026-12-14 **fix(auth/users)：共享联系方式禁止账号级验证码流程**：按用户裁决对同组织重复邮箱/手机号采用“歧义即拒绝”，登录 OTP、密码重置和 email/SMS MFA 在消费验证码或写入凭据前统计匹配的未删除账号；多于一个时沿用各流程通用失败响应，数据库计数错误不放行，手机号将本地/E.164 多种写法合并到同一次 `COUNT(DISTINCT user_id)`，防止跨格式重复被逐形式误判为唯一。PG/MySQL 新增显式计数查询并同步 gomock 与测试 fake，攻击链单测证明 OTP 不消费、密码不改、MFA 不调用适配器，唯一联系方式与既有 auth/users/jml/tokens 回归通过。该修复不新增唯一索引、不清洗历史重复；真实双方言 HTTP、并发重复与邮箱规范化仍由 `OPEN-API-116`/`OPEN-API-109` 跟踪。

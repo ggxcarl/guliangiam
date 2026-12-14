@@ -117,6 +117,10 @@ func verifyLoginMfaWithRadiusProof(ctx context.Context, tx appuow.UnitOfWork, co
 func verifyLoginMfaInternal(ctx context.Context, tx appuow.UnitOfWork, command LoginCommand, organization *orgdomain.Organization, user *userdomain.User, challenge *mfachallengedomain.Challenge, methods []userdomain.UserMfaMethod, now time.Time, pushNotifier PushNotifier, radiusProof *radiusLoginProof) (loginMfaVerificationResult, error) {
 	reservedAttempt := radiusProof != nil && challenge != nil &&
 		challenge.FailedAttempts == radiusProof.reservedAttempts && challenge.Revision == radiusProof.reservationRevision
+	applicationID := ""
+	if challenge != nil {
+		applicationID = challenge.ApplicationID
+	}
 	if challenge != nil && challenge.FailedAttempts >= maxMfaAttempts && !reservedAttempt {
 		// The delete is applied after the rollback; the marker only records the
 		// intent so the row cannot survive a rejected login transaction.
@@ -170,11 +174,11 @@ func verifyLoginMfaInternal(ctx context.Context, tx appuow.UnitOfWork, command L
 			return rejectMfaAttempt(challenge, mfaTypeTotp, now, apperrors.NewUnauthorized("invalid mfa passcode"))
 		}
 	case mfaTypeEmail:
-		if err := verifyEmailPasscode(ctx, tx.Users(), organization, user, passcode); err != nil {
+		if err := verifyEmailPasscode(ctx, tx.Users(), organization, user, passcode, applicationID); err != nil {
 			return rejectMfaAttempt(challenge, mfaTypeEmail, now, err)
 		}
 	case mfaTypeSms:
-		if err := verifySmsPasscode(ctx, tx.Users(), organization, user, passcode); err != nil {
+		if err := verifySmsPasscode(ctx, tx.Users(), organization, user, passcode, applicationID); err != nil {
 			return rejectMfaAttempt(challenge, mfaTypeSms, now, err)
 		}
 	case mfaTypeRadius:
@@ -206,7 +210,7 @@ func verifyLoginMfaInternal(ctx context.Context, tx appuow.UnitOfWork, command L
 	return loginMfaVerificationResult{Completed: true}, nil
 }
 
-func verifyEmailPasscode(ctx context.Context, users userdomain.Repository, organization *orgdomain.Organization, user *userdomain.User, passcode string) error {
+func verifyEmailPasscode(ctx context.Context, users userdomain.Repository, organization *orgdomain.Organization, user *userdomain.User, passcode string, applicationIDs ...string) error {
 	dest := strings.TrimSpace(user.Profile.Email)
 	if dest == "" {
 		return apperrors.NewUnauthorized("email mfa is not configured for the user")
@@ -222,10 +226,14 @@ func verifyEmailPasscode(ctx context.Context, users userdomain.Repository, organ
 	if !unique {
 		return apperrors.NewUnauthorized("invalid mfa passcode")
 	}
-	return verifyEmailCode(ctx, organizationID, dest, passcode, verificationsdomain.PurposeMFA)
+	applicationID := ""
+	if len(applicationIDs) > 0 {
+		applicationID = applicationIDs[0]
+	}
+	return verifyEmailCode(ctx, organizationID, dest, passcode, verificationsdomain.PurposeMFA, applicationID)
 }
 
-func verifySmsPasscode(ctx context.Context, users userdomain.Repository, organization *orgdomain.Organization, user *userdomain.User, passcode string) error {
+func verifySmsPasscode(ctx context.Context, users userdomain.Repository, organization *orgdomain.Organization, user *userdomain.User, passcode string, applicationIDs ...string) error {
 	phone := strings.TrimSpace(user.Profile.Phone)
 	if phone == "" {
 		return apperrors.NewUnauthorized("sms mfa is not configured for the user")
@@ -241,7 +249,11 @@ func verifySmsPasscode(ctx context.Context, users userdomain.Repository, organiz
 	if !unique {
 		return apperrors.NewUnauthorized("invalid mfa passcode")
 	}
-	return verifySmsCode(ctx, organizationID, phone, user.Profile.CountryCode, passcode, verificationsdomain.PurposeMFA)
+	applicationID := ""
+	if len(applicationIDs) > 0 {
+		applicationID = applicationIDs[0]
+	}
+	return verifySmsCode(ctx, organizationID, phone, user.Profile.CountryCode, passcode, verificationsdomain.PurposeMFA, applicationID)
 }
 
 func verifyPushMfa(ctx context.Context, tx appuow.UnitOfWork, organization *orgdomain.Organization, challenge *mfachallengedomain.Challenge, user *userdomain.User, methods []userdomain.UserMfaMethod, now time.Time, pushNotifier PushNotifier, ipAddress string) (loginMfaVerificationResult, error) {

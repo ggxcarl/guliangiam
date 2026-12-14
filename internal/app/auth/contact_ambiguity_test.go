@@ -39,12 +39,12 @@ func TestVerifyLoginOtpRejectsAmbiguousContactBeforeConsumption(t *testing.T) {
 	consumed := false
 	original := consumeLoginVerificationCode
 	t.Cleanup(func() { consumeLoginVerificationCode = original })
-	consumeLoginVerificationCode = func(context.Context, string, string, string, string, string, string) error {
+	consumeLoginVerificationCode = func(context.Context, string, string, string, string, string, string, string) error {
 		consumed = true
 		return nil
 	}
 
-	err := verifyLoginOtp(context.Background(), repo, testOrgID, user, LoginCommand{
+	err := verifyLoginOtp(context.Background(), repo, testOrgID, testAppID, user, LoginCommand{
 		Username:         "shared@example.com",
 		VerificationType: "email",
 		VerificationCode: "123456",
@@ -75,7 +75,7 @@ func TestVerifyEmailPasscodeRejectsAmbiguousContactBeforeAdapter(t *testing.T) {
 	original := verifyEmailCode
 	t.Cleanup(func() { verifyEmailCode = original })
 	called := false
-	verifyEmailCode = func(context.Context, string, string, string, string) error {
+	verifyEmailCode = func(context.Context, string, string, string, string, string) error {
 		called = true
 		return nil
 	}

@@ -22,10 +22,11 @@ import (
 // roleVerifyDB keeps the HTTP scenario identical across PG and MySQL. All
 // queries below use ? placeholders; the PG adapter rewrites them positionally.
 type roleVerifyDB struct {
-	driver  string
-	exec    func(context.Context, string, ...any) error
-	scanInt func(context.Context, string, ...any) (int, error)
-	roleIDs func(context.Context, string, string) ([]string, error)
+	driver   string
+	exec     func(context.Context, string, ...any) error
+	scanInt  func(context.Context, string, ...any) (int, error)
+	scanText func(context.Context, string, ...any) (string, error)
+	roleIDs  func(context.Context, string, string) ([]string, error)
 }
 
 func (db roleVerifyDB) normalize(query string) string {
@@ -95,6 +96,11 @@ func openRoleVerifyPG(t *testing.T) (roleVerifyDB, string) {
 			err := pool.QueryRow(ctx, query, args...).Scan(&value)
 			return value, err
 		},
+		scanText: func(ctx context.Context, query string, args ...any) (string, error) {
+			var value string
+			err := pool.QueryRow(ctx, query, args...).Scan(&value)
+			return value, err
+		},
 		roleIDs: func(ctx context.Context, orgID, suffix string) ([]string, error) {
 			rows, err := pool.Query(ctx, `SELECT id::text FROM guliangiam.roles
 				WHERE organization_id=$1::uuid AND name LIKE '%' || $2`, orgID, suffix)
@@ -128,6 +134,11 @@ func openRoleVerifyMySQL(t *testing.T) (roleVerifyDB, string) {
 		},
 		scanInt: func(ctx context.Context, query string, args ...any) (int, error) {
 			var value int
+			err := db.QueryRowContext(ctx, query, args...).Scan(&value)
+			return value, err
+		},
+		scanText: func(ctx context.Context, query string, args ...any) (string, error) {
+			var value string
 			err := db.QueryRowContext(ctx, query, args...).Scan(&value)
 			return value, err
 		},

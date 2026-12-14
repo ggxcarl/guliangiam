@@ -14,7 +14,7 @@ import (
 
 // withLoginVerificationConsumer swaps the wired login code consumer for the
 // duration of one test and restores it afterwards.
-func withLoginVerificationConsumer(t *testing.T, consume func(ctx context.Context, organizationID, verificationType, recipient, code, clientIP, purpose string) error) {
+func withLoginVerificationConsumer(t *testing.T, consume func(ctx context.Context, organizationID, verificationType, recipient, code, clientIP, purpose, applicationID string) error) {
 	t.Helper()
 	original := consumeLoginVerificationCode
 	consumeLoginVerificationCode = consume
@@ -57,7 +57,7 @@ func TestOtpLogin_EmailIdentifier_Success(t *testing.T) {
 	svc := newTestService(uow)
 
 	var gotOrg, gotType, gotRecipient, gotCode, gotIP string
-	withLoginVerificationConsumer(t, func(_ context.Context, organizationID, verificationType, recipient, code, clientIP, purpose string) error {
+	withLoginVerificationConsumer(t, func(_ context.Context, organizationID, verificationType, recipient, code, clientIP, purpose, applicationID string) error {
 		if purpose != verificationsdomain.PurposeLogin {
 			t.Fatalf("consumer purpose = %q, want login", purpose)
 		}
@@ -89,7 +89,7 @@ func TestOtpLogin_SmsIdentifier_Success(t *testing.T) {
 	svc := newTestService(uow)
 
 	var gotType string
-	withLoginVerificationConsumer(t, func(_ context.Context, _, verificationType, _, _, _, _ string) error {
+	withLoginVerificationConsumer(t, func(_ context.Context, _, verificationType, _, _, _, _, _ string) error {
 		gotType = verificationType
 		return nil
 	})
@@ -114,7 +114,7 @@ func TestOtpLogin_WrongCode_ReturnsGenericFailureAndCountsFailure(t *testing.T) 
 	uow := newTestUow(org, user, app)
 	svc := newTestService(uow)
 
-	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _ string) error {
+	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _, _ string) error {
 		return apperrors.NewInvalidArgument("verification code is invalid or expired")
 	})
 
@@ -137,7 +137,7 @@ func TestOtpLogin_ExpiredCode_ReturnsGenericFailure(t *testing.T) {
 	uow := newTestUow(org, user, app)
 	svc := newTestService(uow)
 
-	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _ string) error {
+	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _, _ string) error {
 		return apperrors.NewNotFound("verification not found or expired")
 	})
 
@@ -153,7 +153,7 @@ func TestOtpLogin_ReplayedCode_ReturnsGenericFailure(t *testing.T) {
 	svc := newTestService(uow)
 
 	consumed := false
-	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _ string) error {
+	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _, _ string) error {
 		if consumed {
 			return apperrors.NewNotFound("verification already consumed")
 		}
@@ -175,7 +175,7 @@ func TestOtpLogin_RateLimited_ReturnsTooManyRequests(t *testing.T) {
 	uow := newTestUow(org, user, app)
 	svc := newTestService(uow)
 
-	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _ string) error {
+	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _, _ string) error {
 		return apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
 	})
 
@@ -197,7 +197,7 @@ func TestOtpLogin_ContactChannelMismatch_ReturnsGenericFailure(t *testing.T) {
 	svc := newTestService(uow)
 
 	called := false
-	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _ string) error {
+	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _, _ string) error {
 		called = true
 		return nil
 	})
@@ -219,7 +219,7 @@ func TestOtpLogin_UnknownIdentifier_ReturnsGenericFailure(t *testing.T) {
 	svc := newTestService(uow)
 
 	called := false
-	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _ string) error {
+	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _, _ string) error {
 		called = true
 		return nil
 	})
@@ -243,7 +243,7 @@ func TestOtpLogin_LockedAccount_ReturnsGenericFailure(t *testing.T) {
 	svc := newTestService(uow)
 
 	called := false
-	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _ string) error {
+	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _, _ string) error {
 		called = true
 		return nil
 	})
@@ -263,7 +263,7 @@ func TestOtpLogin_PasswordAndCode_ReturnsInvalidArgument(t *testing.T) {
 	svc := newTestService(uow)
 
 	called := false
-	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _ string) error {
+	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _, _ string) error {
 		called = true
 		return nil
 	})
@@ -296,7 +296,7 @@ func TestOtpLogin_MfaStillRequired(t *testing.T) {
 	uow := newTestUow(org, user, app)
 	svc := newTestService(uow)
 
-	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _ string) error {
+	withLoginVerificationConsumer(t, func(_ context.Context, _, _, _, _, _, _, _ string) error {
 		return nil
 	})
 

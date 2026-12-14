@@ -11,6 +11,7 @@ func toVerification(row verificationRow) domain.Verification {
 		Type:           row.Type,
 		Purpose:        row.Purpose,
 		UserID:         row.UserID,
+		ApplicationID:  row.ApplicationID,
 		Recipient:      row.Recipient,
 		Code:           row.Code,
 		Status:         row.Status,

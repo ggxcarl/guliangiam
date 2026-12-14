@@ -8,6 +8,7 @@ type verificationRow struct {
 	Type           string
 	Purpose        string
 	UserID         string
+	ApplicationID  string
 	Recipient      string
 	Code           string
 	Status         string

@@ -295,7 +295,7 @@ func TestVerifyLoginMfaWithEmailPasscode(t *testing.T) {
 	}()
 
 	called := false
-	verifyEmailCode = func(ctx context.Context, organizationID, dest, passcode, purpose string) error {
+	verifyEmailCode = func(ctx context.Context, organizationID, dest, passcode, purpose, applicationID string) error {
 		called = true
 		if purpose != verificationsdomain.PurposeMFA {
 			t.Fatalf("verifyEmailCode purpose = %q, want mfa", purpose)
@@ -347,7 +347,7 @@ func TestVerifyLoginMfaWithSmsPasscode(t *testing.T) {
 	}()
 
 	called := false
-	verifySmsCode = func(ctx context.Context, organizationID, phone, countryCode, passcode, purpose string) error {
+	verifySmsCode = func(ctx context.Context, organizationID, phone, countryCode, passcode, purpose, applicationID string) error {
 		called = true
 		if purpose != verificationsdomain.PurposeMFA {
 			t.Fatalf("verifySmsCode purpose = %q, want mfa", purpose)

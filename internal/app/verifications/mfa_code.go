@@ -13,7 +13,11 @@ import (
 // issue-time digest match and the BE-A-20 tenant binding. Every failure records
 // against the recipient budget so 「失败 3 次即失效」 holds for every caller,
 // including the MFA setup ceremony, which used to bypass this file entirely.
-func (s Service) matchIssuedCode(ctx context.Context, organizationID, expectedUserID, verificationType, recipient, code, clientIP, purpose string) (*verificationsdomain.Verification, error) {
+func (s Service) matchIssuedCode(ctx context.Context, organizationID, expectedUserID, verificationType, recipient, code, clientIP, purpose string, expectedApplicationIDs ...string) (*verificationsdomain.Verification, error) {
+	expectedApplicationID := ""
+	if len(expectedApplicationIDs) > 0 {
+		expectedApplicationID = strings.TrimSpace(expectedApplicationIDs[0])
+	}
 	recipient = strings.TrimSpace(recipient)
 	code = strings.TrimSpace(code)
 	switch verificationType {
@@ -34,10 +38,11 @@ func (s Service) matchIssuedCode(ctx context.Context, organizationID, expectedUs
 		return nil, apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
 	}
 
-	verification, err := s.findActiveVerification(ctx, verificationType, recipient, code, purpose)
+	verification, err := s.findActiveVerification(ctx, organizationID, verificationType, recipient, code, purpose)
 	if err != nil || verification == nil ||
 		(organizationID != "" && !strings.EqualFold(verification.OrganizationID, organizationID)) ||
 		(expectedUserID != "" && verification.UserID != expectedUserID) ||
+		(expectedApplicationID != "" && verification.ApplicationID != "" && !strings.EqualFold(verification.ApplicationID, expectedApplicationID)) ||
 		!verificationsdomain.PurposeMatches(verification.Purpose, purpose) {
 		// A cross-tenant match is indistinguishable from an invalid code so the
 		// caller learns nothing about other tenants.

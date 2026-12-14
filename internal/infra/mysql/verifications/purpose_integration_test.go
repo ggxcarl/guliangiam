@@ -57,7 +57,7 @@ func TestCreateAndReadPurposeUser_RealDB(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.purpose, got.Purpose)
 			require.Equal(t, tc.userID, got.UserID)
-			active, err := repo.GetActiveByRecipientAndCode(ctx, recipient, "hash", "email")
+			active, err := repo.GetActiveByRecipientAndCode(ctx, orgID, recipient, "hash", "email")
 			require.NoError(t, err)
 			require.Equal(t, tc.purpose, active.Purpose)
 			require.Equal(t, tc.userID, active.UserID)

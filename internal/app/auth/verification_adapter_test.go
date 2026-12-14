@@ -44,7 +44,7 @@ type tenantBindingVerificationRepo struct {
 	statusUpdates int
 }
 
-func (r *tenantBindingVerificationRepo) GetActiveByRecipientAndCode(_ context.Context, _, _, _ string) (*verificationsdomain.Verification, error) {
+func (r *tenantBindingVerificationRepo) GetActiveByRecipientAndCode(_ context.Context, _, _, _, _ string) (*verificationsdomain.Verification, error) {
 	return r.verification, nil
 }
 
@@ -94,7 +94,7 @@ func TestVerifyEmailPasscodeBindsResolvedOrganization(t *testing.T) {
 	defer func() { verifyEmailCode = original }()
 
 	var gotOrganizationID string
-	verifyEmailCode = func(_ context.Context, organizationID, _, _, _ string) error {
+	verifyEmailCode = func(_ context.Context, organizationID, _, _, _, _ string) error {
 		gotOrganizationID = organizationID
 		return nil
 	}
@@ -113,7 +113,7 @@ func TestServiceVerifyCodeUsesTrustedTenantScope(t *testing.T) {
 	defer func() { verifyEmailCode = original }()
 
 	var gotOrganizationID string
-	verifyEmailCode = func(_ context.Context, organizationID, _, _, _ string) error {
+	verifyEmailCode = func(_ context.Context, organizationID, _, _, _, _ string) error {
 		gotOrganizationID = organizationID
 		return nil
 	}

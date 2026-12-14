@@ -1,0 +1,752 @@
+package bootstrap
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"golang.org/x/time/rate"
+
+	"github.com/guliangiam/guliangiam/internal/infra/captcha"
+	"github.com/guliangiam/guliangiam/internal/infra/cred"
+	httpmiddleware "github.com/guliangiam/guliangiam/internal/platform/middleware"
+)
+
+const (
+	v30InitialPassword = "V30-Initial-2026!A"
+	v30ResetPassword   = "V30-Reset-2026!B"
+	v30OtherPassword   = "V30-Other-2026!C"
+)
+
+type v30HTTPUser struct {
+	id       string
+	username string
+	email    string
+	phone    string
+}
+
+type v30HTTPClient struct {
+	client  *http.Client
+	csrf    string
+	baseURL string
+}
+
+type v30HTTPFixture struct {
+	t          *testing.T
+	ctx        context.Context
+	db         roleVerifyDB
+	baseURL    string
+	orgID      string
+	orgSlug    string
+	appID      string
+	otherAppID string
+	otherID    string
+	users      map[string]v30HTTPUser
+}
+
+func TestVerificationBoundaryHTTP_PG(t *testing.T) {
+	db, appDSN := openRoleVerifyPG(t)
+	t.Setenv("DB_DRIVER", "pgx")
+	for _, key := range []string{"DB_DSN", "POSTGRES_DSN", "DATABASE_URL"} {
+		t.Setenv(key, appDSN)
+	}
+	runVerificationBoundaryHTTP(t, db)
+}
+
+func TestVerificationBoundaryHTTP_MySQL(t *testing.T) {
+	db, dsn := openRoleVerifyMySQL(t)
+	t.Setenv("DB_DRIVER", "mysql")
+	t.Setenv("MYSQL_DSN", dsn)
+	runVerificationBoundaryHTTP(t, db)
+}
+
+func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+	defer cancel()
+
+	suffix := strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	f := &v30HTTPFixture{
+		t:          t,
+		ctx:        ctx,
+		db:         db,
+		orgID:      uuid.NewString(),
+		orgSlug:    "v30-verify-" + suffix,
+		appID:      uuid.NewString(),
+		otherAppID: uuid.NewString(),
+		otherID:    uuid.NewString(),
+		users:      make(map[string]v30HTTPUser),
+	}
+	passwordHash, err := cred.NewArgon2idProvider().Hash(v30InitialPassword)
+	require.NoError(t, err)
+
+	f.exec(`INSERT INTO organizations (id, slug, display_name, status)
+		VALUES (?, ?, 'V30 Verification Boundary', 'active')`, f.orgID, f.orgSlug)
+	f.exec(`INSERT INTO organizations (id, slug, display_name, status)
+		VALUES (?, ?, 'V30 Other Tenant', 'active')`, f.otherID, "v30-other-"+suffix)
+	f.exec(`INSERT INTO applications
+		(id, organization_id, slug, display_name, category, app_type, status, client_id)
+		VALUES (?, ?, 'v30-verify-app', 'V30 Verify App', 'identity', 'web', 'active', ?)`,
+		f.appID, f.orgID, "v30-client-"+suffix)
+	f.exec(`INSERT INTO applications
+		(id, organization_id, slug, display_name, category, app_type, status, client_id)
+		VALUES (?, ?, 'v30-other-app', 'V30 Other App', 'identity', 'web', 'active', ?)`,
+		f.otherAppID, f.orgID, "v30-other-client-"+suffix)
+
+	newUser := func(key string, withEmail, withPhone bool) v30HTTPUser {
+		t.Helper()
+		u := v30HTTPUser{
+			id:       uuid.NewString(),
+			username: "v30-" + key + "-" + suffix,
+		}
+		if withEmail {
+			u.email = u.username + "@example.test"
+		}
+		if withPhone {
+			u.phone = "+86139" + digitsFromSuffix(suffix, 8)
+		}
+		f.users[key] = u
+		f.exec(`INSERT INTO users (id, organization_id, username, user_type, status, is_admin, is_verified)
+			VALUES (?, ?, ?, 'human', 'active', false, true)`, u.id, f.orgID, u.username)
+		f.exec(`INSERT INTO user_credentials
+			(user_id, password_hash, password_algo, password_updated_at, need_update_password)
+			VALUES (?, ?, 'argon2id', NOW(), false)`, u.id, passwordHash)
+		f.exec(`INSERT INTO user_profiles (user_id, email, email_verified, phone, phone_verified)
+			VALUES (?, ?, ?, ?, ?)`, u.id, nullableContact(u.email), withEmail, nullableContact(u.phone), withPhone)
+		return u
+	}
+	newUser("reset", true, false)
+	newUser("smtp", true, false)
+	newUser("purpose", true, false)
+	newUser("tenant-isolation", true, false)
+	newUser("app-scope", true, false)
+	newUser("legacy", true, false)
+	newUser("replay", true, false)
+	newUser("otp", true, false)
+	newUser("mfa", true, false)
+	newUser("shared-a", false, true)
+	newUser("shared-b", false, true)
+	newUser("subject-a", true, false)
+	newUser("subject-b", true, false)
+	newUser("concurrent", true, false)
+	// Deliberately duplicate the phone after both profiles exist. The shared
+	// contact policy rejects the account-level flow rather than changing data.
+	shared := f.users["shared-a"]
+	sharedB := f.users["shared-b"]
+	f.exec(`UPDATE user_profiles SET phone = ? WHERE user_id = ?`, shared.phone, sharedB.id)
+	for _, key := range []string{"mfa", "shared-a"} {
+		u := f.users[key]
+		mfaID := uuid.NewString()
+		f.exec(`INSERT INTO user_mfa_methods (id, user_id, method_type, enabled, verified, display_name)
+			VALUES (?, ?, 'email', true, true, 'V30 Email OTP')`, mfaID, u.id)
+		if key == "shared-a" {
+			// The shared account's second factor is SMS; its profile has no email.
+			f.exec(`UPDATE user_mfa_methods SET method_type = 'phone' WHERE id = ?`, mfaID)
+		}
+		f.exec(`INSERT INTO user_mfa_config
+			(user_id, preferred_mfa_type, recovery_code_hashes, mfa_radius_provider,
+			 mfa_radius_username, mfa_push_receiver, mfa_push_provider, mfa_push_enabled)
+			VALUES (?, ?, ?, '', '', '', '', ?)`, u.id, map[bool]string{true: "email", false: "phone"}[key == "mfa"], emptyTextArray(f.db.driver), false)
+	}
+
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("preserving failed V30 HTTP fixture org=%s users=%v", f.orgID, f.users)
+			return
+		}
+		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cleanupCancel()
+		ids := make([]string, 0, len(f.users))
+		for _, u := range f.users {
+			ids = append(ids, u.id)
+		}
+		for _, statement := range []struct {
+			query string
+			args  []any
+		}{
+			{`DELETE FROM verifications WHERE organization_id = ?`, []any{f.orgID}},
+			{`DELETE FROM idempotency_keys WHERE organization_id = ?`, []any{f.orgID}},
+			{`DELETE FROM outbox WHERE organization_id = ?`, []any{f.orgID}},
+			{`DELETE FROM authorization_audit_records WHERE source_tenant = ? OR target_tenant = ?`, []any{f.orgID, f.orgID}},
+		} {
+			_ = db.Exec(cleanupCtx, statement.query, statement.args...)
+		}
+		for _, id := range ids {
+			_ = db.Exec(cleanupCtx, `DELETE FROM user_mfa_methods WHERE user_id = ?`, id)
+			_ = db.Exec(cleanupCtx, `DELETE FROM user_mfa_config WHERE user_id = ?`, id)
+			_ = db.Exec(cleanupCtx, `DELETE FROM trusted_devices WHERE user_id = ?`, id)
+			_ = db.Exec(cleanupCtx, `DELETE FROM access_tokens WHERE user_id = ?`, id)
+			_ = db.Exec(cleanupCtx, `DELETE FROM refresh_tokens WHERE user_id = ?`, id)
+			_ = db.Exec(cleanupCtx, `DELETE FROM sessions WHERE user_id = ?`, id)
+			_ = db.Exec(cleanupCtx, `DELETE FROM user_credentials WHERE user_id = ?`, id)
+			_ = db.Exec(cleanupCtx, `DELETE FROM user_profiles WHERE user_id = ?`, id)
+			_ = db.Exec(cleanupCtx, `DELETE FROM users WHERE id = ?`, id)
+		}
+		_ = db.Exec(cleanupCtx, `DELETE FROM applications WHERE id IN (?, ?)`, f.appID, f.otherAppID)
+		_ = db.Exec(cleanupCtx, `DELETE FROM organizations WHERE id IN (?, ?)`, f.orgID, f.otherID)
+	})
+
+	t.Setenv("APP_ENV", "development")
+	t.Setenv("AUTO_MIGRATE", "false")
+	t.Setenv("AUTO_SEED", "false")
+	// These isolated scenario databases contain only the fixture rows, not the
+	// production seed/admin baseline. Keep the warning but allow the HTTP
+	// harness to start; production and strict default remain unchanged.
+	t.Setenv("BOOTSTRAP_INTEGRITY_STRICT", "false")
+	t.Setenv("REDIS_ADDR", "")
+	t.Setenv("RATE_LIMIT_REDIS_ADDR", "")
+	for key, value := range map[string]string{
+		"RATE_LIMIT_AUTH_RATE":            "10000",
+		"RATE_LIMIT_AUTH_BURST":           "10000",
+		"RATE_LIMIT_GLOBAL_RATE":          "10000",
+		"RATE_LIMIT_GLOBAL_BURST":         "10000",
+		"RATE_LIMIT_PASSWORD_RESET_RATE":  "10000",
+		"RATE_LIMIT_PASSWORD_RESET_BURST": "10000",
+		"RATE_LIMIT_PER_IP_REQUESTS":      "10000",
+	} {
+		t.Setenv(key, value)
+	}
+	smtpSink := startV30CaptureSMTP(t)
+	smtpHost, smtpPortText, splitErr := net.SplitHostPort(smtpSink.addr())
+	require.NoError(t, splitErr)
+	smtpPort, atoiErr := strconv.Atoi(smtpPortText)
+	require.NoError(t, atoiErr)
+	t.Setenv("SMTP_HOST", smtpHost)
+	t.Setenv("SMTP_PORT", strconv.Itoa(smtpPort))
+	t.Setenv("SMTP_USERNAME", "")
+	t.Setenv("SMTP_PASSWORD", "")
+	t.Setenv("SMTP_FROM", "v30-verify@example.test")
+	t.Setenv("EMAIL_PROVIDER", "smtp")
+	captchaStore := captcha.NewMemoryStore(10 * time.Minute)
+	previousCaptchaStoreOverride := captchaLocalStoreOverride
+	captchaLocalStoreOverride = func() captcha.Store { return captchaStore }
+	t.Cleanup(func() { captchaLocalStoreOverride = previousCaptchaStoreOverride })
+	// Env-driven rate limits are applied by platform/middleware init before
+	// tests can call t.Setenv. Raise the package-level buckets for this
+	// process only, then restore them so other bootstrap tests keep defaults.
+	originalLimits := []*httpmiddleware.RateLimiterConfig{
+		&httpmiddleware.AuthRateLimit,
+		&httpmiddleware.PasswordResetRateLimit,
+		&httpmiddleware.DefaultAPIRateLimit,
+	}
+	savedRates := make([]rate.Limit, len(originalLimits))
+	savedBursts := make([]int, len(originalLimits))
+	for i, limit := range originalLimits {
+		savedRates[i], savedBursts[i] = limit.Rate, limit.Burst
+		limit.Rate, limit.Burst = 10000, 10000
+	}
+	t.Cleanup(func() {
+		for i, limit := range originalLimits {
+			limit.Rate, limit.Burst = savedRates[i], savedBursts[i]
+		}
+	})
+	runtime, err := NewRuntimeFromEnv(ctx)
+	require.NoError(t, err)
+	t.Cleanup(runtime.Close)
+	server := httptest.NewServer(NewChiRouter(runtime))
+	defer server.Close()
+	f.baseURL = server.URL
+
+	anon := f.newClient()
+	t.Run("public purpose rejects code issued for another flow", func(t *testing.T) {
+		u := f.users["purpose"]
+		id := f.insertCode(u.id, f.orgID, u.email, "login", "654321")
+		status, body := anon.post("/api/v1/auth/verification-code/verify", map[string]any{
+			"organizationId": f.orgID, "type": "email", "recipient": u.email,
+			"code": "654321", "purpose": "password_reset",
+		})
+		require.Equal(t, http.StatusBadRequest, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(id))
+	})
+
+	t.Run("organization binding rejects code from another tenant", func(t *testing.T) {
+		u := f.users["purpose"]
+		id := f.insertCode(u.id, f.orgID, u.email, "login", "111111")
+		status, body := anon.post("/api/v1/auth/verification-code/verify", map[string]any{
+			"organizationId": f.otherID, "type": "email", "recipient": u.email,
+			"code": "111111", "purpose": "login",
+		})
+		require.Equal(t, http.StatusBadRequest, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(id))
+	})
+
+	t.Run("same recipient in another tenant cannot shadow local code", func(t *testing.T) {
+		u := f.users["tenant-isolation"]
+		localID := f.insertCode(u.id, f.orgID, u.email, "login", "888888")
+		otherID := f.insertCode("", f.otherID, u.email, "login", "999999")
+		if f.db.driver == "mysql" {
+			f.exec(`UPDATE verifications SET created_at = DATE_ADD(NOW(6), INTERVAL 1 SECOND) WHERE id = ?`, otherID)
+		} else {
+			f.exec(`UPDATE verifications SET created_at = NOW() + INTERVAL '1' SECOND WHERE id = ?`, otherID)
+		}
+		status, body := anon.post("/api/v1/auth/verification-code/verify", map[string]any{
+			"organizationId": f.orgID, "type": "email", "recipient": u.email,
+			"code": "888888", "purpose": "login",
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "verified", f.codeStatus(localID))
+		require.Equal(t, "pending", f.codeStatus(otherID))
+	})
+
+	t.Run("code issued for application A cannot verify in application B", func(t *testing.T) {
+		u := f.users["app-scope"]
+		id := f.insertCode(u.id, f.orgID, u.email, "login", "898989")
+		f.exec(`UPDATE verifications SET application_id = ? WHERE id = ?`, f.appID, id)
+		payload := map[string]any{
+			"organizationId": f.orgID, "type": "email", "recipient": u.email,
+			"code": "898989", "purpose": "login", "applicationId": f.otherAppID,
+		}
+		status, body := anon.post("/api/v1/auth/verification-code/verify", payload)
+		require.Equal(t, http.StatusBadRequest, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(id))
+		payload["applicationId"] = f.appID
+		status, body = anon.post("/api/v1/auth/verification-code/verify", payload)
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "verified", f.codeStatus(id))
+	})
+
+	t.Run("empty legacy purpose remains general-only", func(t *testing.T) {
+		u := f.users["legacy"]
+		generalID := f.insertCode(u.id, f.orgID, u.email, "", "222222")
+		status, body := anon.post("/api/v1/auth/verification-code/verify", map[string]any{
+			"organizationId": f.orgID, "type": "email", "recipient": u.email,
+			"code": "222222", "purpose": "general",
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "verified", f.codeStatus(generalID))
+
+		resetID := f.insertCode(u.id, f.orgID, u.email, "", "333333")
+		status, body = anon.post("/api/v1/auth/password/reset", f.resetBody(u.username, u.email, "333333", v30ResetPassword))
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(resetID))
+		f.requirePasswordLogin(u, v30InitialPassword, true)
+	})
+
+	t.Run("contact binding requires and enforces authenticated subject", func(t *testing.T) {
+		u := f.users["subject-a"]
+		id := f.insertCode(u.id, f.orgID, u.email, "contact_binding", "444444")
+		payload := map[string]any{
+			"organizationId": f.orgID, "type": "email", "recipient": u.email,
+			"code": "444444", "purpose": "contact_binding",
+		}
+		status, body := anon.post("/api/v1/auth/verification-code/verify", payload)
+		require.Equal(t, http.StatusUnauthorized, status, string(body))
+
+		other := f.users["subject-b"]
+		otherClient := f.login(other.username, v30InitialPassword)
+		status, body = otherClient.post("/api/v1/auth/verification-code/verify", payload)
+		require.NotEqual(t, http.StatusOK, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(id))
+	})
+
+	t.Run("self-service contact binding rejects another subject code then accepts own", func(t *testing.T) {
+		u := f.users["subject-a"]
+		newEmail := "rebound-" + uuid.NewString()[:10] + "@example.test"
+		payload := map[string]any{"email": newEmail, "verificationCode": "343434"}
+		otherCode := f.insertCode(f.users["subject-b"].id, f.orgID, newEmail, "contact_binding", "343434")
+		client := f.login(u.username, v30InitialPassword)
+		status, body := client.patch("/api/v1/auth/account", payload)
+		require.NotEqual(t, http.StatusOK, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(otherCode))
+		require.Equal(t, 0, f.count(`SELECT COUNT(*) FROM user_profiles WHERE user_id = ? AND email = ?`, u.id, newEmail))
+
+		ownCode := f.insertCode(u.id, f.orgID, newEmail, "contact_binding", "454545")
+		payload["verificationCode"] = "454545"
+		status, body = client.patch("/api/v1/auth/account", payload)
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "consumed", f.codeStatus(ownCode))
+		require.Equal(t, 1, f.count(`SELECT COUNT(*) FROM user_profiles WHERE user_id = ? AND email = ? AND email_verified = ?`, u.id, newEmail, trueValue(f.db.driver)))
+	})
+
+	t.Run("unique contact reset consumes code and new password logs in", func(t *testing.T) {
+		u := f.users["reset"]
+		id := f.insertCode(u.id, f.orgID, u.email, "password_reset", "555555")
+		status, body := anon.post("/api/v1/auth/password/reset", f.resetBody(u.username, u.email, "555555", v30ResetPassword))
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "consumed", f.codeStatus(id))
+		f.requirePasswordLogin(u, v30ResetPassword, true)
+
+		status, body = anon.post("/api/v1/auth/password/reset", f.resetBody(u.username, u.email, "555555", v30OtherPassword))
+		require.Equal(t, http.StatusOK, status, string(body))
+		f.requirePasswordLogin(u, v30OtherPassword, false)
+		f.requirePasswordLogin(u, v30ResetPassword, true)
+	})
+
+	t.Run("real SMTP delivery completes reset and normal login", func(t *testing.T) {
+		u := f.users["smtp"]
+		captchaID, captchaAnswer := f.solveCaptcha(anon, captchaStore)
+		status, body := anon.post("/api/v1/auth/verification-code/send", map[string]any{
+			"organizationId": f.orgID,
+			"applicationId":  f.appID,
+			"type":           "email",
+			"purpose":        "password_reset",
+			"recipient":      u.email,
+			"captchaId":      captchaID,
+			"captchaToken":   captchaAnswer,
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		code := smtpSink.waitCode(t)
+		status, body = anon.post("/api/v1/auth/password/reset", f.resetBody(u.username, u.email, code, v30ResetPassword))
+		require.Equal(t, http.StatusOK, status, string(body))
+		f.requirePasswordLogin(u, v30ResetPassword, true)
+	})
+
+	loginOTP := func(u v30HTTPUser, verificationType, recipient, code string, wantOK bool) {
+		t.Helper()
+		client := f.newClient()
+		status, body := client.post("/api/v1/auth/login", map[string]any{
+			"organizationSlug": f.orgSlug,
+			"applicationId":    f.appID,
+			"username":         recipient,
+			"verificationType": verificationType,
+			"verificationCode": code,
+		})
+		if wantOK {
+			require.Equal(t, http.StatusOK, status, string(body))
+			return
+		}
+		require.NotEqual(t, http.StatusOK, status, string(body))
+	}
+
+	t.Run("unique email OTP login succeeds", func(t *testing.T) {
+		u := f.users["otp"]
+		id := f.insertCode(u.id, f.orgID, u.email, "login", "232323")
+		loginOTP(u, "email", u.email, "232323", true)
+		require.Equal(t, "consumed", f.codeStatus(id))
+	})
+
+	t.Run("shared phone OTP login is refused before consumption", func(t *testing.T) {
+		u := f.users["shared-a"]
+		id := f.insertCode(u.id, f.orgID, u.phone, "login", "242424")
+		loginOTP(u, "sms", u.phone, "242424", false)
+		require.Equal(t, "pending", f.codeStatus(id))
+	})
+
+	type mfaChallenge struct {
+		ChallengeID string `json:"challengeId"`
+		Status      string `json:"status"`
+		NextMfa     string `json:"nextMfa"`
+	}
+	firstFactor := func(u v30HTTPUser) mfaChallenge {
+		client := f.newClient()
+		status, body := client.post("/api/v1/auth/login", map[string]any{
+			"organizationSlug": f.orgSlug, "applicationId": f.appID,
+			"username": u.username, "password": v30InitialPassword,
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		var challenge mfaChallenge
+		require.NoError(t, json.Unmarshal(body, &challenge), string(body))
+		require.Equal(t, "mfa_required", challenge.Status, string(body))
+		require.NotEmpty(t, challenge.ChallengeID, string(body))
+		return challenge
+	}
+	secondFactor := func(challengeID, mfaType, code string) (int, []byte) {
+		client := f.newClient()
+		return client.post("/api/v1/auth/login", map[string]any{
+			"challengeId": challengeID, "mfaType": mfaType, "passcode": code,
+		})
+	}
+
+	t.Run("unique email MFA second factor succeeds", func(t *testing.T) {
+		u := f.users["mfa"]
+		challenge := firstFactor(u)
+		id := f.insertCode(u.id, f.orgID, u.email, "mfa", "252525")
+		status, body := secondFactor(challenge.ChallengeID, "email", "252525")
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "consumed", f.codeStatus(id))
+	})
+
+	t.Run("shared phone MFA second factor is refused before consumption", func(t *testing.T) {
+		u := f.users["shared-a"]
+		challenge := firstFactor(u)
+		id := f.insertCode(u.id, f.orgID, u.phone, "mfa", "262626")
+		status, body := secondFactor(challenge.ChallengeID, "phone", "262626")
+		require.NotEqual(t, http.StatusOK, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(id))
+	})
+
+	t.Run("signup accepts application slug against UUID-bound code and new user logs in", func(t *testing.T) {
+		username := "v30-signup-" + uuid.NewString()[:10]
+		email := username + "@example.test"
+		codeID := f.insertCode("", f.orgID, email, "signup", "272727")
+		f.exec(`UPDATE verifications SET application_id = ? WHERE id = ?`, f.appID, codeID)
+		status, body := anon.post("/api/v1/auth/signup", map[string]any{
+			"organizationSlug": f.orgSlug,
+			"signupAppId":      "v30-verify-app",
+			"username":         username,
+			"password":         v30InitialPassword,
+			"email":            email,
+			"verificationCode": "272727",
+		})
+		require.Equal(t, http.StatusCreated, status, string(body))
+		require.Equal(t, "consumed", f.codeStatus(codeID))
+		idExpression := "id"
+		if f.db.driver == "pg" {
+			idExpression = "id::text"
+		}
+		userID, err := f.db.scanText(f.ctx, f.db.normalize(`SELECT `+idExpression+` FROM users WHERE organization_id = ? AND username = ?`), f.orgID, username)
+		require.NoError(t, err)
+		u := v30HTTPUser{id: userID, username: username, email: email}
+		f.users["signup"] = u
+		f.requirePasswordLogin(u, v30InitialPassword, true)
+	})
+
+	t.Run("shared phone reset is refused without consuming code or changing password", func(t *testing.T) {
+		u := f.users["shared-a"]
+		id := f.insertCode(u.id, f.orgID, u.phone, "password_reset", "666666")
+		status, body := anon.post("/api/v1/auth/password/reset", f.resetBody(u.username, u.phone, "666666", v30ResetPassword))
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(id))
+		f.requirePasswordLogin(u, v30InitialPassword, true)
+	})
+
+	t.Run("same code concurrent resets cannot install two passwords", func(t *testing.T) {
+		u := f.users["concurrent"]
+		id := f.insertCode(u.id, f.orgID, u.email, "password_reset", "777777")
+		clients := []*v30HTTPClient{f.newClient(), f.newClient()}
+		passwords := []string{v30ResetPassword, v30OtherPassword}
+		start := make(chan struct{})
+		statuses := make([]int, 2)
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i := range clients {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				status, body, err := clients[i].do(http.MethodPost, "/api/v1/auth/password/reset",
+					f.resetBody(u.username, u.email, "777777", passwords[i]))
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				statuses[i] = status
+				if status >= 500 {
+					errs[i] = fmt.Errorf("status %d: %s", status, body)
+				}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		for i := range errs {
+			require.NoError(t, errs[i])
+		}
+		require.Equal(t, "consumed", f.codeStatus(id))
+		firstOK := f.passwordLoginOK(u, v30ResetPassword)
+		secondOK := f.passwordLoginOK(u, v30OtherPassword)
+		require.NotEqual(t, firstOK, secondOK, "exactly one concurrent reset must win; statuses=%v", statuses)
+		f.requirePasswordLogin(u, v30InitialPassword, false)
+	})
+}
+
+func (f *v30HTTPFixture) exec(query string, args ...any) {
+	f.t.Helper()
+	require.NoError(f.t, f.db.Exec(f.ctx, query, args...))
+}
+
+func (f *v30HTTPFixture) insertCode(userID, orgID, recipient, purpose, code string) string {
+	f.t.Helper()
+	id := uuid.NewString()
+	expires := `NOW() + INTERVAL '10' MINUTE`
+	if f.db.driver == "mysql" {
+		expires = `NOW(6) + INTERVAL 10 MINUTE`
+	}
+	verificationType := "email"
+	if strings.HasPrefix(recipient, "+") {
+		verificationType = "phone"
+	}
+	f.exec(`INSERT INTO verifications
+		(id, organization_id, type, purpose, user_id, recipient, code, status, expires_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', `+expires+`, NOW())`,
+		id, orgID, verificationType, purpose, nullableContact(userID), recipient, code)
+	return id
+}
+
+func (f *v30HTTPFixture) count(query string, args ...any) int {
+	f.t.Helper()
+	value, err := f.db.scanInt(f.ctx, f.db.normalize(query), args...)
+	require.NoError(f.t, err)
+	return value
+}
+
+func emptyTextArray(driver string) any {
+	if driver == "mysql" {
+		return "[]"
+	}
+	return "{}"
+}
+
+func trueValue(driver string) any {
+	if driver == "mysql" {
+		return 1
+	}
+	return true
+}
+
+func (f *v30HTTPFixture) codeStatus(id string) string {
+	f.t.Helper()
+	require.NotNil(f.t, f.db.scanText, "driver text query reader is required")
+	status, err := f.db.scanText(f.ctx, f.db.normalize(`SELECT status FROM verifications WHERE id = ?`), id)
+	require.NoError(f.t, err)
+	return status
+}
+
+func (f *v30HTTPFixture) resetBody(username, recipient, code, password string) map[string]any {
+	return map[string]any{
+		"organizationSlug": f.orgSlug,
+		"username":         username,
+		"verificationCode": code,
+		"newPassword":      password,
+	}
+}
+
+func (f *v30HTTPFixture) solveCaptcha(client *v30HTTPClient, store captcha.Store) (string, string) {
+	f.t.Helper()
+	status, body := client.get("/api/v1/auth/captcha?organizationId=" + f.orgID)
+	require.Equal(f.t, http.StatusOK, status, string(body))
+	var challenge struct {
+		CaptchaID string `json:"captchaId"`
+		ID        string `json:"id"`
+	}
+	require.NoError(f.t, json.Unmarshal(body, &challenge), string(body))
+	id := challenge.CaptchaID
+	if id == "" {
+		id = challenge.ID
+	}
+	require.NotEmpty(f.t, id, string(body))
+	answer, err := store.Get(f.ctx, id)
+	require.NoError(f.t, err)
+	return id, answer
+}
+
+func (c *v30HTTPClient) get(path string) (int, []byte) {
+	if strings.HasPrefix(path, "/") {
+		path = c.baseURL + path
+	}
+	resp, err := c.client.Get(path)
+	if err != nil {
+		return 0, []byte(err.Error())
+	}
+	defer resp.Body.Close()
+	raw, readErr := io.ReadAll(resp.Body)
+	if readErr != nil {
+		return resp.StatusCode, []byte(readErr.Error())
+	}
+	return resp.StatusCode, raw
+}
+
+func (f *v30HTTPFixture) newClient() *v30HTTPClient {
+	f.t.Helper()
+	jar, err := cookiejar.New(nil)
+	require.NoError(f.t, err)
+	client := &http.Client{Jar: jar, Timeout: 30 * time.Second}
+	csrf := primeCSRFCookie(f.t, client, f.baseURL)
+	return &v30HTTPClient{client: client, csrf: csrf, baseURL: f.baseURL}
+}
+
+func (f *v30HTTPFixture) login(username, password string) *v30HTTPClient {
+	f.t.Helper()
+	c := f.newClient()
+	status, body := c.post("/api/v1/auth/login", map[string]any{
+		"organizationSlug": f.orgSlug,
+		"applicationId":    f.appID,
+		"username":         username,
+		"password":         password,
+	})
+	require.Equal(f.t, http.StatusOK, status, string(body))
+	return c
+}
+
+func (f *v30HTTPFixture) passwordLoginOK(u v30HTTPUser, password string) bool {
+	c := f.newClient()
+	status, _ := c.post("/api/v1/auth/login", map[string]any{
+		"organizationSlug": f.orgSlug,
+		"applicationId":    f.appID,
+		"username":         u.username,
+		"password":         password,
+	})
+	return status == http.StatusOK
+}
+
+func (f *v30HTTPFixture) requirePasswordLogin(u v30HTTPUser, password string, want bool) {
+	f.t.Helper()
+	got := f.passwordLoginOK(u, password)
+	require.Equal(f.t, want, got, "password login result for %s", u.username)
+}
+
+func (c *v30HTTPClient) patch(path string, body any) (int, []byte) {
+	status, raw, err := c.do(http.MethodPatch, path, body)
+	if err != nil {
+		return 0, []byte(err.Error())
+	}
+	return status, raw
+}
+
+func (c *v30HTTPClient) post(path string, body any) (int, []byte) {
+	status, raw, err := c.do(http.MethodPost, path, body)
+	if err != nil {
+		return 0, []byte(err.Error())
+	}
+	return status, raw
+}
+
+func (c *v30HTTPClient) do(method, path string, body any) (int, []byte, error) {
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		return 0, nil, err
+	}
+	if strings.HasPrefix(path, "/") {
+		path = c.baseURL + path
+	}
+	req, err := http.NewRequest(method, path, bytes.NewReader(encoded))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.csrf != "" {
+		req.Header.Set("X-CSRF-Token", c.csrf)
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, raw, err
+}
+
+func nullableContact(value string) any {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	return value
+}
+
+func digitsFromSuffix(suffix string, n int) string {
+	var b strings.Builder
+	for _, r := range suffix {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+		if b.Len() == n {
+			return b.String()
+		}
+	}
+	for b.Len() < n {
+		b.WriteByte('7')
+	}
+	return b.String()
+}

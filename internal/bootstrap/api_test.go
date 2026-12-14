@@ -5071,11 +5071,11 @@ func (r *fakeVerificationRepository) UpdateStatus(ctx context.Context, id string
 	return nil
 }
 
-func (r *fakeVerificationRepository) GetActiveByRecipientAndCode(ctx context.Context, recipient string, code string, verificationType string) (*verificationsdomain.Verification, error) {
+func (r *fakeVerificationRepository) GetActiveByRecipientAndCode(ctx context.Context, organizationID, recipient string, code string, verificationType string) (*verificationsdomain.Verification, error) {
 	return nil, apperrors.NewNotFound("verification not found")
 }
 
-func (r *fakeVerificationRepository) GetActiveByRecipient(ctx context.Context, recipient string, verificationType string) (*verificationsdomain.Verification, error) {
+func (r *fakeVerificationRepository) GetActiveByRecipient(ctx context.Context, organizationID, recipient string, verificationType string) (*verificationsdomain.Verification, error) {
 	return nil, apperrors.NewNotFound("verification not found")
 }
 

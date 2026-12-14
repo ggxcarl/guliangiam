@@ -527,11 +527,13 @@ func (s *Service) Signup(ctx context.Context, command SignupCommand) (*SignupRes
 		applicationReference = organization.Slug
 	}
 	captchaVisible := true
+	resolvedSignupAppID := strings.TrimSpace(command.SignupAppID)
 	if applications := s.UOW.Applications(); applications != nil {
 		application, appErr := resolveApplicationReference(ctx, applications, organization, applicationReference)
 		if appErr != nil {
 			return nil, appErr
 		}
+		resolvedSignupAppID = application.ID
 		captchaVisible = application.CaptchaSignupVisible()
 	}
 	if captchaVisible {
@@ -632,7 +634,7 @@ func (s *Service) Signup(ctx context.Context, command SignupCommand) (*SignupRes
 			}
 			verification, err := matchVerificationCodeForPurpose(
 				ctx, tx.Verifications(), organization.ID, recipient, vType, strings.TrimSpace(command.VerificationCode),
-				verificationsdomain.PurposeSignup,
+				verificationsdomain.PurposeSignup, "", resolvedSignupAppID,
 			)
 			if err != nil {
 				return verificationMatchError(err, "verification code is invalid or expired")
@@ -654,7 +656,7 @@ func (s *Service) Signup(ctx context.Context, command SignupCommand) (*SignupRes
 			Username:            strings.TrimSpace(command.Username),
 			UserType:            userTypeNormal,
 			Status:              statusActive,
-			SignupApplicationID: strings.TrimSpace(command.SignupAppID),
+			SignupApplicationID: resolvedSignupAppID,
 			RegisterType:        "Application Signup",
 			RegisterSource:      organization.Slug + "/" + strings.TrimSpace(command.SignupAppID),
 			Score:               organization.InitScore,

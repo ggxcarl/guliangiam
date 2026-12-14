@@ -22,7 +22,7 @@ func TestUpdateAccount_BindsVerifiedContact(t *testing.T) {
 	users := newQRTestUserRepository(user)
 	verifRepo := verifmock.NewMockRepository(ctrl)
 	verifRepo.EXPECT().
-		GetActiveByRecipientAndCode(gomock.Any(), "13800000000", "123456", "phone").
+		GetActiveByRecipientAndCode(gomock.Any(), testOrgID, "13800000000", "123456", "phone").
 		Return(&verificationsdomain.Verification{ID: "verification-1", OrganizationID: testOrgID, Purpose: verificationsdomain.PurposeContactBinding, UserID: user.ID}, nil)
 	verifRepo.EXPECT().UpdateStatus(gomock.Any(), "verification-1", "consumed").Return(nil)
 
@@ -58,7 +58,7 @@ func TestUpdateAccount_BindsVerifiedEmailAndPreservesOtherFlag(t *testing.T) {
 	users := newQRTestUserRepository(user)
 	verifRepo := verifmock.NewMockRepository(ctrl)
 	verifRepo.EXPECT().
-		GetActiveByRecipientAndCode(gomock.Any(), "new@example.com", "654321", "email").
+		GetActiveByRecipientAndCode(gomock.Any(), testOrgID, "new@example.com", "654321", "email").
 		Return(&verificationsdomain.Verification{ID: "verification-2", OrganizationID: testOrgID, Purpose: verificationsdomain.PurposeContactBinding, UserID: user.ID}, nil)
 	verifRepo.EXPECT().UpdateStatus(gomock.Any(), "verification-2", "consumed").Return(nil)
 
