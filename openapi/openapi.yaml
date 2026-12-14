@@ -20263,6 +20263,7 @@ components:
           type: object
           additionalProperties:
             type: string
+          description: Sensitive header values are returned as ******; echo that mask to preserve the stored secret, or send a new value to rotate it. Omitting a key removes it; an empty map clears all headers.
         requireMessageAuthenticator:
           type: boolean
         enableSignAuthnRequest:

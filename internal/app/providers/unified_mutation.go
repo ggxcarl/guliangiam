@@ -57,6 +57,9 @@ func (s *UnifiedService) Patch(ctx context.Context, command PatchProviderCommand
 		if command.Revision > 0 && provider.Registration.Revision != command.Revision {
 			return apperrors.NewRevisionMismatch("provider", provider.Registration.Revision)
 		}
+		if command.HttpHeaders != nil {
+			command.HttpHeaders = mergeProviderHTTPHeaderSecrets(command.HttpHeaders, provider.row.HttpHeaders)
+		}
 		if err := applyProviderPatch(provider, command, s.effectiveAIPort()); err != nil {
 			return err
 		}

@@ -117,7 +117,7 @@ func toDetail(provider *domain.Provider) *ProviderDetail {
 		EmailRegex:                  provider.EmailRegex,
 		EnablePkce:                  provider.EnablePkce,
 		EnableProxy:                 provider.EnableProxy,
-		HttpHeaders:                 provider.HttpHeaders,
+		HttpHeaders:                 maskedProviderHTTPHeaders(provider.HttpHeaders),
 		RequireMessageAuthenticator: provider.RequireMessageAuthenticator,
 		EnableSignAuthnRequest:      provider.EnableSignAuthnRequest,
 		CustomLogoutUrl:             provider.CustomLogoutUrl,

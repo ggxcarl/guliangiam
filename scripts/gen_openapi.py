@@ -1444,6 +1444,8 @@ def provider_request_schema(*, patch: bool) -> str:
             lines.extend(["          type: object", "          additionalProperties:", "            type: string"])
         else:
             lines.append(f"          type: {field_type}")
+        if name == "httpHeaders" and patch:
+            lines.append("          description: Sensitive header values are returned as ******; echo that mask to preserve the stored secret, or send a new value to rotate it. Omitting a key removes it; an empty map clears all headers.")
         if name == "appSecret":
             if patch:
                 description = "Omit to keep the stored secret; a non-empty value rotates it. Blank values are rejected."

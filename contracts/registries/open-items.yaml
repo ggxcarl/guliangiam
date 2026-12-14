@@ -1309,6 +1309,17 @@ items:
     code_reference: internal/app/auth/login_context.go + internal/app/auth/login_mfa.go + internal/app/auth/password_reset_signup.go + internal/infra/postgres/users/repository_read.go + internal/infra/mysql/users/repository_read.go + contracts/schema/20_identity.yaml + OPEN-API-109 + OPEN-API-115
     closed: false
 
+  - id: OPEN-API-117
+    status: closed
+    surface: API
+    severity: high
+    impact: "身份提供商的自定义 httpHeaders 可配置 Authorization、X-API-Key 等出站凭据；原 ProviderDetail 直接回显完整 map，拥有 providers:read 的同租户管理员或被入侵的只读管理会话可读取本应只写的凭据。"
+    gap: "2026-12-14 沿 GET /api/v1/providers/{id} → Handler.Get → UnifiedService.loadProvider → toDetail 确认明文回显；出站 idp.headerInjector 确实使用同一 map。通用 GetConfig 的递归 sanitizeConfig 不覆盖该显式 DTO，check-credential-masking 也未覆盖 map 值。"
+    current_disposition: "已修复并关闭。toDetail 对 Authorization/Proxy-Authorization/Cookie/X-API-Key/token/secret/password/credential/jwt/session 等敏感名称返回 ******，普通 X-Tenant/X-Trace 保留；PATCH 在统一事务内把同键掩码还原为数据库旧值，新值仍可轮换，省略键仍按整 map 替换语义删除，空 map 清空。领域对象和出站请求不被掩码修改。新增 mapper、掩码、保留/轮换/删除单测，providers app/transport 全量测试与 credential-masking 门禁通过。未单独执行真实 HTTP GET/PATCH；关闭依据为可观察 DTO 映射与应用更新回归，而非外部 provider 联调。"
+    close_condition: "读取 ProviderDetail 不明文返回敏感请求头；掩码回显 PATCH 保留原值，新值可轮换，删除/清空语义不退化；非敏感自定义头和真实出站请求保持可用；有回归测试与脱敏门禁证据。"
+    code_reference: internal/app/providers/http_headers.go + internal/app/providers/mapper.go + internal/app/providers/unified_mutation.go + internal/infra/idp/provider_http.go
+    closed: true
+
 
 discipline:
   - "引用形态：代码注释与文档写作 '开放项注册表 OPEN-<面>-<序号>' 或直接写标识"

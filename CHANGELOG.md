@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-14 **fix(providers/security)：自定义 HTTP 请求头凭据读取脱敏**：`ProviderDetail.httpHeaders` 对 Authorization、Cookie、X-API-Key 及 token/secret/password/credential/jwt/session 等敏感名称返回固定 `******`，普通租户/追踪头保持可读；统一 PATCH 事务识别掩码回显并恢复数据库旧值，新值可轮换，省略键和空 map 仍按既有整 map 替换语义删除/清空。领域对象与出站请求保持原值，新增 GET 映射、合并规则和完整 GET→PATCH 保留回归；providers app/transport 测试与 credential-masking 门禁通过，`OPEN-API-117` 关闭。
+
 - 2026-12-14 **fix(auth/users)：共享联系方式禁止账号级验证码流程**：按用户裁决对同组织重复邮箱/手机号采用“歧义即拒绝”，登录 OTP、密码重置和 email/SMS MFA 在消费验证码或写入凭据前统计匹配的未删除账号；多于一个时沿用各流程通用失败响应，数据库计数错误不放行，手机号将本地/E.164 多种写法合并到同一次 `COUNT(DISTINCT user_id)`，防止跨格式重复被逐形式误判为唯一。PG/MySQL 新增显式计数查询并同步 gomock 与测试 fake，攻击链单测证明 OTP 不消费、密码不改、MFA 不调用适配器，唯一联系方式与既有 auth/users/jml/tokens 回归通过。该修复不新增唯一索引、不清洗历史重复；真实双方言 HTTP、并发重复与邮箱规范化仍由 `OPEN-API-116`/`OPEN-API-109` 跟踪。
 
 - 2026-12-14 **fix(auth/users)：验证码用途与账号主体绑定**：V30 为 `verifications` 增加 `purpose` 与可空 `user_id`（含用户 FK），公共发码/验码使用封闭用途白名单，登录、登录 MFA、MFA 启用、密码重置、注册、自助换绑和管理员联系方式验证分别使用固定用途；历史空用途码仅允许 general，不能进入高权限流程。自助换绑与管理端联系方式验证额外要求存储 `user_id` 与可信会话/目标用户一致，防止同地址多账号串用；`contact_binding` 公共发码/验码要求已登录主体，请求体不能选择他人 user。前端六个发码入口与 OpenAPI 的旧 `dest/sms` 模型同步修正。目标 Go、前端相关测试与 typecheck、分层/模块边界、Schema/OpenAPI/迁移链静态门禁通过；全新 PG 库正式 V1→V30 迁移、PG/MySQL 当前态 DDL 与 purpose/user_id 真实仓储读写已补证，HTTP、provider、并发/跨应用和历史码观测仍未完成，`OPEN-API-115` 保持 open。

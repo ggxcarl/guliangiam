@@ -78,6 +78,19 @@ func TestToDetail(t *testing.T) {
 		assert.NotEqual(t, "secret-456", result.ClientSecretMasked, "mask must not equal the plaintext")
 		assert.Equal(t, []string{"openid", "profile"}, result.Scopes)
 	})
+
+	t.Run("sensitive_http_headers_are_masked", func(t *testing.T) {
+		provider := &domain.Provider{HttpHeaders: map[string]string{
+			"Authorization": "Bearer plaintext-token",
+			"X-API-Key":     "plaintext-api-key",
+			"X-Tenant":      "acme",
+		}}
+		result := toDetail(provider)
+		assert.Equal(t, providerHTTPHeaderMask, result.HttpHeaders["Authorization"])
+		assert.Equal(t, providerHTTPHeaderMask, result.HttpHeaders["X-API-Key"])
+		assert.Equal(t, "acme", result.HttpHeaders["X-Tenant"])
+		assert.Equal(t, "Bearer plaintext-token", provider.HttpHeaders["Authorization"])
+	})
 }
 
 func TestToConfigDetail(t *testing.T) {
