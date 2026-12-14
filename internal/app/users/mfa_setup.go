@@ -181,7 +181,7 @@ func (s *Service) VerifyUserMfaSetup(ctx context.Context, command VerifyUserMfaS
 	if setupType != mfaMethodRadius {
 		passcode = strings.TrimSpace(passcode)
 	}
-	return s.verifyUserMfaSetupPasscode(ctx, repository, user.OrganizationID, setupType, config, passcode, false)
+	return s.verifyUserMfaSetupPasscode(ctx, repository, user, setupType, config, passcode, false)
 }
 
 func (s *Service) providerRepository() (providerdomain.Repository, error) {
@@ -205,11 +205,14 @@ func (s *Service) providerRepository() (providerdomain.Repository, error) {
 func (s *Service) verifyUserMfaSetupPasscode(
 	ctx context.Context,
 	repository providerdomain.Repository,
-	organizationID, setupType string,
+	user *userdomain.User,
+	setupType string,
 	config *mfaSetupProps,
 	passcode string,
 	consume bool,
+	tx ...appuow.UnitOfWork,
 ) error {
+	organizationID := user.OrganizationID
 	switch setupType {
 	case mfaMethodRadius:
 		resolved, err := mfa.ResolveRadiusProvider(ctx, repository, config.URL, organizationID)
@@ -223,7 +226,13 @@ func (s *Service) verifyUserMfaSetupPasscode(
 		if consume {
 			check = mfaCodeConsume
 		}
-		return check(ctx, organizationID, channel, config.Secret, passcode)
+		if user == nil || strings.TrimSpace(user.ID) == "" {
+			return apperrors.NewInternal("mfa setup subject is required")
+		}
+		if consume && mfaCodeConsumeTx != nil && len(tx) > 0 && tx[0] != nil {
+			return mfaCodeConsumeTx(ctx, tx[0], organizationID, channel, config.Secret, passcode, user.ID)
+		}
+		return check(ctx, organizationID, channel, config.Secret, passcode, user.ID)
 	}
 
 	verifier, ok := getMfaUtil(setupType, config).(mfaSetupVerifier)
@@ -613,7 +622,7 @@ func (s *Service) verifyUserMfaSetupProof(
 	if passcode == "" && setupType != mfaMethodPush {
 		return nil, apperrors.NewInvalidArgument("passcode is required")
 	}
-	if err := s.verifyUserMfaSetupPasscode(ctx, tx.Providers(), user.OrganizationID, setupType, config, passcode, true); err != nil {
+	if err := s.verifyUserMfaSetupPasscode(ctx, tx.Providers(), user, setupType, config, passcode, true, tx); err != nil {
 		return nil, err
 	}
 	return &userMfaSetupProof{}, nil
@@ -635,14 +644,21 @@ func applyUserMfaSetupProfile(profile *userdomain.UserProfile, setupType, dest, 
 
 	switch setupType {
 	case mfaMethodEmail:
-		if strings.TrimSpace(profile.Email) == "" {
+		existingEmail := strings.TrimSpace(profile.Email)
+		if existingEmail == "" {
 			if trimmedDest == "" {
 				return false, apperrors.NewInvalidArgument("destination is missing")
 			}
 			profile.Email = trimmedDest
+			profile.EmailVerified = true
 			changed = true
+			break
 		}
-		if !profile.EmailVerified {
+		// A setup code proves only the destination that received it. Enabling
+		// MFA for a different address must not mark the pre-existing profile
+		// address as verified; only an exact (case-insensitive) match may flip
+		// the flag. The MFA method itself still retains its own proved dest.
+		if strings.EqualFold(existingEmail, trimmedDest) && !profile.EmailVerified {
 			profile.EmailVerified = true
 			changed = true
 		}

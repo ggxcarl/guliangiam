@@ -142,6 +142,8 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 	newUser("subject-a", true, false)
 	newUser("subject-b", true, false)
 	newUser("concurrent", true, false)
+	newUser("mfa-setup-a", true, false)
+	newUser("mfa-setup-b", true, false)
 	// Deliberately duplicate the phone after both profiles exist. The shared
 	// contact policy rejects the account-level flow rather than changing data.
 	shared := f.users["shared-a"]
@@ -511,6 +513,61 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		require.Equal(t, http.StatusOK, status, string(body))
 		require.Equal(t, "pending", f.codeStatus(id))
 		f.requirePasswordLogin(u, v30InitialPassword, true)
+	})
+
+	t.Run("MFA setup code is bound to target user and destination proof cannot verify another email", func(t *testing.T) {
+		a := f.users["mfa-setup-a"]
+		b := f.users["mfa-setup-b"]
+		// B starts with an unverified profile address. A code issued for A must
+		// not enable B's factor nor mark B's own address verified.
+		f.exec(`UPDATE user_profiles SET email_verified = false WHERE user_id = ?`, b.id)
+		clientA := f.login(a.username, v30InitialPassword)
+		clientB := f.login(b.username, v30InitialPassword)
+		captchaID, captchaAnswer := f.solveCaptcha(clientA, captchaStore)
+		status, body := clientA.post("/api/v1/auth/mfa-setup/send-code", map[string]any{
+			"mfaType": "email", "dest": a.email, "captchaId": captchaID, "captchaToken": captchaAnswer,
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		code := smtpSink.waitCode(t)
+		idExpression := "id"
+		if f.db.driver == "pg" {
+			idExpression = "id::text"
+		}
+		codeID, scanErr := f.db.scanText(f.ctx, f.db.normalize(`SELECT `+idExpression+` FROM verifications
+			WHERE organization_id = ? AND recipient = ? AND purpose = 'mfa_setup'
+			ORDER BY created_at DESC LIMIT 1`), f.orgID, a.email)
+		require.NoError(t, scanErr)
+		status, body = clientB.post("/api/v1/auth/mfa-setup/verify", map[string]any{
+			"mfaType": "email", "dest": a.email, "passcode": code,
+		})
+		require.Equal(t, http.StatusBadRequest, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(codeID))
+
+		// A matching subject passes 验证 without consuming the row, and terminal
+		// enable consumes it in the same transaction as the factor/profile write.
+		status, body = clientA.post("/api/v1/auth/mfa-setup/verify", map[string]any{
+			"mfaType": "email", "dest": a.email, "passcode": code,
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(codeID))
+		status, body = clientA.post("/api/v1/auth/mfa-setup/enable", map[string]any{
+			"mfaType": "email", "dest": a.email, "passcode": code, "recoveryCodes": []string{"recovery-v30-a"},
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "consumed", f.codeStatus(codeID))
+
+		// A separate code for a different destination must not set B's original
+		// unverified profile email flag when B enables that MFA destination.
+		otherEmail := "mfa-setup-other-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10] + "@example.test"
+		codeB := f.insertCode(b.id, f.orgID, otherEmail, "mfa_setup", "353535")
+		status, body = clientB.post("/api/v1/auth/mfa-setup/enable", map[string]any{
+			"mfaType": "email", "dest": otherEmail, "passcode": "353535", "recoveryCodes": []string{"recovery-v30-b"},
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "consumed", f.codeStatus(codeB))
+		verified, scanErr := f.db.scanInt(f.ctx, f.db.normalize(`SELECT CASE WHEN email_verified THEN 1 ELSE 0 END FROM user_profiles WHERE user_id = ?`), b.id)
+		require.NoError(t, scanErr)
+		require.Equal(t, 0, verified, "another destination's setup proof must not verify the stored profile email")
 	})
 
 	t.Run("same code concurrent resets cannot install two passwords", func(t *testing.T) {

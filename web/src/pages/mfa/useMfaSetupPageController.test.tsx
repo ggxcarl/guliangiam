@@ -16,7 +16,7 @@ const mocks = vi.hoisted(() => ({
   getProvidersPaginated: vi.fn<(...args: unknown[]) => unknown>(),
   storePendingMfaSetup: vi.fn<(...args: unknown[]) => unknown>(),
   consumePendingMfaSetup: vi.fn<(...args: unknown[]) => unknown>(),
-  sendVerificationCode: vi.fn<(...args: unknown[]) => unknown>(),
+  sendUserMfaSetupCode: vi.fn<(...args: unknown[]) => unknown>(),
   getCaptchaStatus: vi.fn<(...args: unknown[]) => unknown>(),
   getCaptcha: vi.fn<(...args: unknown[]) => unknown>(),
 }));
@@ -36,6 +36,7 @@ vi.mock("@/shared/api/iam/user", () => ({
   getUserOptions: mocks.getUserOptions,
   getUser: mocks.getUser,
   initiateUserMfaSetup: mocks.initiateUserMfaSetup,
+  sendUserMfaSetupCode: mocks.sendUserMfaSetupCode,
   verifyUserMfaSetup: mocks.verifyUserMfaSetup,
   enableUserMfaSetup: mocks.enableUserMfaSetup,
 }));
@@ -48,10 +49,6 @@ vi.mock("@/shared/lib/auth-mfa-setup", () => ({
   buildCompletedMfaSetupLoginUrl: vi.fn<(...args: unknown[]) => unknown>(),
   consumePendingMfaSetup: mocks.consumePendingMfaSetup,
   storePendingMfaSetup: mocks.storePendingMfaSetup,
-}));
-
-vi.mock("@/shared/lib/auth-verification-shim", () => ({
-  sendVerificationCode: mocks.sendVerificationCode,
 }));
 
 vi.mock("react-i18next", () => ({
@@ -206,7 +203,7 @@ describe("useMfaSetupPageController 验证码发送", () => {
       countryCode: "CN",
       recoveryCodes: ["synthetic-recovery-code"],
     });
-    mocks.sendVerificationCode.mockResolvedValue({ id: "verification-1" });
+    mocks.sendUserMfaSetupCode.mockResolvedValue({ id: "verification-1" });
     // 组织没有启用任何 captcha provider：发码门仍必须出题（内置 default 无需配置）。
     mocks.getCaptchaStatus.mockResolvedValue({
       required: false,
@@ -237,7 +234,7 @@ describe("useMfaSetupPageController 验证码发送", () => {
     });
 
     // 空答确认：既不打服务商，也不关掉弹框（用户还得把题答完）。
-    expect(mocks.sendVerificationCode).not.toHaveBeenCalled();
+    expect(mocks.sendUserMfaSetupCode).not.toHaveBeenCalled();
     expect(result.current.captcha.open).toBe(true);
   });
 
@@ -270,7 +267,7 @@ describe("useMfaSetupPageController 验证码发送", () => {
     await waitFor(() => expect(result.current.captcha.open).toBe(true));
     await waitFor(() => expect(mocks.getCaptcha).toHaveBeenCalledWith({ organizationId: "org-1" }));
     await waitFor(() => expect(result.current.captcha.captchaId).toBe("cap-1"));
-    expect(mocks.sendVerificationCode).not.toHaveBeenCalled();
+    expect(mocks.sendUserMfaSetupCode).not.toHaveBeenCalled();
   });
 
   it("delivers the code with the confirmed challenge and then cools the send down", async () => {
@@ -292,14 +289,17 @@ describe("useMfaSetupPageController 验证码发送", () => {
     });
 
     await waitFor(() =>
-      expect(mocks.sendVerificationCode).toHaveBeenCalledWith({
-        organizationId: "org-1",
-        dest: "+8613800000000",
-        type: "phone",
-        countryCode: "CN",
-        captchaToken: "answer-1",
-        captchaId: "cap-1",
-      }),
+      expect(mocks.sendUserMfaSetupCode).toHaveBeenCalledWith(
+        "user-1",
+        {
+          mfaType: "sms",
+          dest: "+8613800000000",
+          countryCode: "CN",
+          captchaToken: "answer-1",
+          captchaId: "cap-1",
+        },
+        "org-1",
+      ),
     );
     // 60 秒发送间隔：确认成功后按钮立刻进入冷却，二次点击不会打到服务商。
     expect(result.current.captcha.canSend).toBe(false);
@@ -309,11 +309,11 @@ describe("useMfaSetupPageController 验证码发送", () => {
     await act(async () => {
       result.current.requestSendCode();
     });
-    expect(mocks.sendVerificationCode).toHaveBeenCalledTimes(1);
+    expect(mocks.sendUserMfaSetupCode).toHaveBeenCalledTimes(1);
   });
 
   it("keeps the modal open and spends no delivery when the send is refused", async () => {
-    mocks.sendVerificationCode.mockRejectedValueOnce(
+    mocks.sendUserMfaSetupCode.mockRejectedValueOnce(
       Object.assign(new Error("bad captcha"), { status: 400 }),
     );
     const { result } = renderHook(() => useMfaSetupPageController(), { wrapper: smsWrapper() });
@@ -333,7 +333,7 @@ describe("useMfaSetupPageController 验证码发送", () => {
       await expect(result.current.captcha.confirm()).rejects.toBeTruthy();
     });
 
-    expect(mocks.sendVerificationCode).toHaveBeenCalledTimes(1);
+    expect(mocks.sendUserMfaSetupCode).toHaveBeenCalledTimes(1);
     expect(result.current.captcha.open).toBe(true);
     expect(result.current.captcha.token).toBe("");
     expect(result.current.captcha.cooldownSeconds).toBe(0);
@@ -342,7 +342,7 @@ describe("useMfaSetupPageController 验证码发送", () => {
   it("applies the server-side send floor as the resend countdown", async () => {
     const throttled = new HttpError(429, { code: "too_many_requests" });
     throttled.retryAfterSeconds = 37;
-    mocks.sendVerificationCode.mockRejectedValueOnce(throttled);
+    mocks.sendUserMfaSetupCode.mockRejectedValueOnce(throttled);
     const { result } = renderHook(() => useMfaSetupPageController(), { wrapper: smsWrapper() });
     await waitFor(() => expect(result.current.detailQuery.isSuccess).toBe(true));
     act(() => {
@@ -391,14 +391,17 @@ describe("useMfaSetupPageController 验证码发送", () => {
     });
 
     await waitFor(() =>
-      expect(mocks.sendVerificationCode).toHaveBeenCalledWith({
-        organizationId: "org-1",
-        dest: "+8613800000000",
-        type: "phone",
-        countryCode: "CN",
-        captchaToken: "answer-1",
-        captchaId: "cap-1",
-      }),
+      expect(mocks.sendUserMfaSetupCode).toHaveBeenCalledWith(
+        "user-1",
+        {
+          mfaType: "sms",
+          dest: "+8613800000000",
+          countryCode: "CN",
+          captchaToken: "answer-1",
+          captchaId: "cap-1",
+        },
+        "org-1",
+      ),
     );
   });
 
@@ -431,8 +434,10 @@ describe("useMfaSetupPageController 验证码发送", () => {
     });
 
     await waitFor(() =>
-      expect(mocks.sendVerificationCode).toHaveBeenCalledWith(
-        expect.objectContaining({ dest: "13800000000", type: "phone" }),
+      expect(mocks.sendUserMfaSetupCode).toHaveBeenCalledWith(
+        "user-1",
+        expect.objectContaining({ dest: "13800000000", mfaType: "sms" }),
+        "org-1",
       ),
     );
   });
@@ -454,7 +459,7 @@ describe("useMfaSetupPageController 验证码发送", () => {
     // 用户报障文案是 common:required「此字段为必填项」——它既不指向接收方字段也不说明原因。
     await waitFor(() => expect(document.body.textContent).toContain("mfa.codeRecipientMissing"));
     expect(document.body.textContent).not.toMatch(/(^|[^\w.])required([^\w.]|$)/);
-    expect(mocks.sendVerificationCode).not.toHaveBeenCalled();
+    expect(mocks.sendUserMfaSetupCode).not.toHaveBeenCalled();
   });
 
   it("offers the send affordance for code-based factors", async () => {

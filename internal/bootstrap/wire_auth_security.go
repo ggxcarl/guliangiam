@@ -228,7 +228,18 @@ func wireAuthSecurity(
 	// MFA enrollment shares the same code owner: 验证 matches the pending row and
 	// 启用 consumes it, so the recipient failure budget, tenant binding and digest
 	// rotation behave exactly like the login one-time-code channel.
-	appusers.WireMfaCodeVerification(verificationService.VerifyMfaCode, verificationService.ConsumeMfaCode)
+	appusers.WireMfaCodeVerification(
+		func(ctx context.Context, organizationID, verificationType, recipient, code, expectedUserID string) error {
+			return verificationService.VerifyMfaCode(ctx, organizationID, verificationType, recipient, code, expectedUserID)
+		},
+		func(ctx context.Context, organizationID, verificationType, recipient, code, expectedUserID string) error {
+			return verificationService.ConsumeMfaCode(ctx, organizationID, verificationType, recipient, code, expectedUserID)
+		},
+	)
+
+	appusers.WireMfaCodeTransactionConsumer(func(ctx context.Context, tx appuow.AuthUoW, organizationID, verificationType, recipient, code, expectedUserID string) error {
+		return verificationService.ConsumeMfaCodeTx(ctx, tx, organizationID, verificationType, recipient, code, expectedUserID)
+	})
 
 	notificationFactory, notificationWorker := registerNotificationProviders(
 		senderFactory, emailProvider, smsProvider, unitOfWork,

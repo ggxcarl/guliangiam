@@ -23,13 +23,13 @@ func NormalizePurpose(value string) string {
 }
 
 // PublicSendPurpose allows the pre-login/self-service send widget to label the
-// flow it is serving. The management-only contact_verification purpose is not
-// public: only the authenticated users contact gateway may assign it. Unknown
-// values deliberately fall back to general rather than creating a new
-// privileged namespace.
+// flow it is serving. The management-only contact_verification and the
+// subject-bound mfa_setup purposes are not public: only authenticated setup
+// gateways may assign them. Unknown values deliberately fall back to general
+// rather than creating a new privileged namespace.
 func PublicSendPurpose(value string) string {
 	switch NormalizePurpose(value) {
-	case PurposeLogin, PurposeMFA, PurposeMFASetup, PurposePasswordReset, PurposeSignup, PurposeContactBinding:
+	case PurposeLogin, PurposeMFA, PurposePasswordReset, PurposeSignup, PurposeContactBinding:
 		return NormalizePurpose(value)
 	default:
 		return PurposeGeneral

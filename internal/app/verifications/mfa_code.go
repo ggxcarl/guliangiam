@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 
+	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
@@ -58,18 +59,40 @@ func (s Service) matchIssuedCode(ctx context.Context, organizationID, expectedUs
 }
 
 // VerifyMfaCode proves possession of a delivered code without retiring it.
-//
-// The MFA setup ceremony asks for the code twice: 验证 confirms the recipient
-// received it, 启用 writes the factor. Only the terminal step consumes the row;
-// consuming during 验证 left 启用 with no pending row, so every email/SMS factor
-// failed at the last button. A replay after 启用 is still refused because
-// ConsumeMfaCode only accepts a pending row.
-func (s Service) VerifyMfaCode(ctx context.Context, organizationID, verificationType, recipient, code string) error {
-	_, err := s.matchIssuedCode(ctx, strings.TrimSpace(organizationID), "", verificationType, recipient, code, "", verificationsdomain.PurposeMFASetup)
-	return err
+// expectedUserID is mandatory for setup ceremonies: a code issued for one
+// account/recipient must not enroll a factor on another account sharing that
+// recipient. Empty stored subjects (pre-V30 rows) therefore fail closed.
+func (s Service) VerifyMfaCode(ctx context.Context, organizationID, verificationType, recipient, code, expectedUserID string) error {
+	if strings.TrimSpace(expectedUserID) == "" {
+		return apperrors.NewInternal("mfa setup user binding is required")
+	}
+	return s.runInOrganization(ctx, organizationID, func(ctx context.Context, scoped Service) error {
+		_, err := scoped.matchIssuedCode(ctx, strings.TrimSpace(organizationID), expectedUserID, verificationType, recipient, code, "", verificationsdomain.PurposeMFASetup)
+		return err
+	})
+}
+
+// ConsumeMfaCodeTx performs the terminal proof inside the caller's business
+// transaction. A failed user/profile/factor write therefore rolls back the
+// code claim with the rest of the enrollment.
+func (s Service) ConsumeMfaCodeTx(ctx context.Context, tx appuow.AuthUoW, organizationID, verificationType, recipient, code, expectedUserID string) error {
+	if tx == nil {
+		return s.ConsumeMfaCode(ctx, organizationID, verificationType, recipient, code, expectedUserID)
+	}
+	scoped := s
+	scoped.UOW = tx
+	scoped.organizationTxActive = true
+	verification, err := scoped.matchIssuedCode(ctx, strings.TrimSpace(organizationID), expectedUserID, verificationType, recipient, code, "", verificationsdomain.PurposeMFASetup)
+	if err != nil {
+		return err
+	}
+	return tx.Verifications().UpdateStatus(ctx, verification.ID, "consumed")
 }
 
 // ConsumeMfaCode is the terminal proof: match the pending code and retire it.
-func (s Service) ConsumeMfaCode(ctx context.Context, organizationID, verificationType, recipient, code string) error {
-	return s.consumeVerificationCode(ctx, strings.TrimSpace(organizationID), "", verificationType, recipient, code, "", verificationsdomain.PurposeMFASetup)
+func (s Service) ConsumeMfaCode(ctx context.Context, organizationID, verificationType, recipient, code, expectedUserID string) error {
+	if strings.TrimSpace(expectedUserID) == "" {
+		return apperrors.NewInternal("mfa setup user binding is required")
+	}
+	return s.consumeVerificationCode(ctx, strings.TrimSpace(organizationID), expectedUserID, verificationType, recipient, code, "", verificationsdomain.PurposeMFASetup)
 }

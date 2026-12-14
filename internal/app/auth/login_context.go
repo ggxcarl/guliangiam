@@ -61,7 +61,7 @@ func (s *Service) resolveLoginContext(ctx context.Context, tx appuow.UnitOfWork,
 			if err := verifyPassword(command.Password, user.Credentials.PasswordAlgo, user.Credentials.PasswordHash); err != nil {
 				return nil, nil, nil, nil, err
 			}
-		} else if err := verifyLoginOtp(ctx, tx.Users(), organization.ID, application.ID, user, command); err != nil {
+		} else if err := verifyLoginOtp(ctx, tx.Users(), organization.ID, application.ID, user, command, tx.Verifications()); err != nil {
 			return nil, nil, nil, nil, err
 		}
 
@@ -194,7 +194,7 @@ func phoneMatchesUser(identifier, profilePhone, countryCode string) bool {
 // credential-level rejection collapses into the generic login failure so an
 // attacker cannot distinguish a wrong code from an expired, replayed or
 // cross-tenant code. Rate limiting and infrastructure failures stay visible.
-func verifyLoginOtp(ctx context.Context, users userdomain.Repository, organizationID, applicationID string, user *userdomain.User, command LoginCommand) error {
+func verifyLoginOtp(ctx context.Context, users userdomain.Repository, organizationID, applicationID string, user *userdomain.User, command LoginCommand, verificationRepos ...verificationsdomain.Repository) error {
 	tableType, recipient, err := loginOtpRecipient(user, command.Username, command.VerificationType)
 	if err != nil {
 		return genericLoginFailureError()
@@ -206,8 +206,24 @@ func verifyLoginOtp(ctx context.Context, users userdomain.Repository, organizati
 	if !unique {
 		return genericLoginFailureError()
 	}
-	if err := consumeLoginVerificationCode(ctx, organizationID, tableType, recipient,
-		strings.TrimSpace(command.VerificationCode), command.IPAddress, verificationsdomain.PurposeLogin, applicationID); err != nil {
+	if len(verificationRepos) > 0 && verificationRepos[0] != nil {
+		repo := verificationRepos[0]
+		var verification *verificationsdomain.Verification
+		verification, err = matchVerificationCodeForPurpose(ctx, repo, organizationID, recipient, tableType,
+			strings.TrimSpace(command.VerificationCode), verificationsdomain.PurposeLogin, "", applicationID, command.IPAddress)
+		if err == nil {
+			// Consumption participates in the login transaction: a later session,
+			// MFA-challenge or policy failure rolls this UPDATE back together with
+			// the rest of the credential proof.
+			err = repo.UpdateStatus(ctx, verification.ID, "consumed")
+		}
+	} else {
+		// Embedders and focused unit tests may replace the global consumer; the
+		// production login path always supplies tx.Verifications().
+		err = consumeLoginVerificationCode(ctx, organizationID, tableType, recipient,
+			strings.TrimSpace(command.VerificationCode), command.IPAddress, verificationsdomain.PurposeLogin, applicationID)
+	}
+	if err != nil {
 		if typed, ok := err.(*apperrors.Error); ok {
 			switch typed.Code {
 			case apperrors.CodeTooManyRequests, apperrors.CodeUnimplemented, apperrors.CodeInternal:

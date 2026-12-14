@@ -124,7 +124,7 @@
 | 88 | `/login/oauth/authorize` | `web/src/pages/auth/LoginPage.tsx` | `LoginPage` | 协议面 | 非导航（由列表行或主操作进入） | `GET ${ORGANIZATIONS}?page=1&pageSize=50` |
 | 89 | `/login/saml/authorize/:owner/:applicationName` | `web/src/pages/auth/LoginPage.tsx` | `LoginPage` | 协议面 | 非导航（由列表行或主操作进入） | `GET ${ORGANIZATIONS}?page=1&pageSize=50` |
 | 90 | `/metering` | `web/src/pages/metering/MeteringPage.tsx` | `MeteringPage` | 列表工作台 | `business` / `/metering` | — |
-| 91 | `/mfa/setup` | `web/src/pages/mfa/MfaSetupPage.tsx` | `MfaSetupPage` | 列表工作台 | 非导航（由账户页进入） | `POST ${USER_MFA_SETUP_ENABLE(id)}`、`GET ${USER_BY_ID(id)}`、`GET ${USERS}?${query.toString()}`、`POST ${USER_MFA_SETUP_INITIATE(id)}`、`POST ${USER_MFA_SETUP_VERIFY(id)}`、`GET ${PROVIDERS}?${query.toString()}`、`POST ${BASE}/providers`、`POST ${PROVIDERS}` 等 9 个 |
+| 91 | `/mfa/setup` | `web/src/pages/mfa/MfaSetupPage.tsx` | `MfaSetupPage` | 列表工作台 | 非导航（由账户页进入） | `POST ${USER_MFA_SETUP_ENABLE(id)}`、`GET ${USER_BY_ID(id)}`、`GET ${USERS}?${query.toString()}`、`POST ${USER_MFA_SETUP_INITIATE(id)}`、`POST ${USER_MFA_SETUP_SEND_CODE(id)}`、`POST ${USER_MFA_SETUP_VERIFY(id)}`、`GET ${PROVIDERS}?${query.toString()}`、`POST ${BASE}/providers` 等 10 个 |
 | 92 | `/migration` | `web/src/pages/migration/MigrationPage.tsx` | `MigrationPage` | 作业台 | `integration` / `/migration` | `POST ${SYNCER_RUN(id)}`、`POST ${SYNCER_TEST_CONNECTION(id)}`、`DELETE ${SYNCER_BY_ID(id)}` |
 | 93 | `/models` | `web/src/pages/models/ModelsPage.tsx` | `ModelsPage` | 列表工作台 | `authz` / `/models` | （直接使用 http 客户端） |
 | 94 | `/models/:id` | `web/src/pages/models/ModelDetailPage.tsx` | `ModelDetailPage` | 详情与就地编辑 | 非导航（由列表行或主操作进入） | `GET ${ORGANIZATIONS}?page=1&pageSize=50` |

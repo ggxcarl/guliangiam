@@ -100,7 +100,7 @@ func TestVerifyEmailPasscodeBindsResolvedOrganization(t *testing.T) {
 	}
 	org := &orgdomain.Organization{ID: "org-login"}
 	user := &userdomain.User{Profile: userdomain.UserProfile{Email: "jane@example.com"}}
-	if err := verifyEmailPasscode(context.Background(), &loginTestUserRepository{}, org, user, "123456"); err != nil {
+	if err := verifyEmailPasscode(context.Background(), &loginTestUserRepository{}, org, user, "123456", ""); err != nil {
 		t.Fatalf("verifyEmailPasscode() error = %v", err)
 	}
 	if gotOrganizationID != "org-login" {

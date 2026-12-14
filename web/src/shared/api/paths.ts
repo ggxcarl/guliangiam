@@ -112,6 +112,8 @@ export const USER_PREFERRED_MFA = (id: string) =>
   `/api/v1/users/${encodeURIComponent(id)}/preferred-mfa`;
 export const USER_MFA_SETUP_INITIATE = (id: string) =>
   `/api/v1/users/${encodeURIComponent(id)}/mfa-setup/initiate`;
+export const USER_MFA_SETUP_SEND_CODE = (id: string) =>
+  `/api/v1/users/${encodeURIComponent(id)}/mfa-setup/send-code`;
 export const USER_MFA_SETUP_VERIFY = (id: string) =>
   `/api/v1/users/${encodeURIComponent(id)}/mfa-setup/verify`;
 export const USER_MFA_SETUP_ENABLE = (id: string) =>

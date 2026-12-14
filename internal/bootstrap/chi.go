@@ -391,6 +391,7 @@ func NewChiRouter(runtime *Runtime) chi.Router {
 	// management 组会连带继承 ADR-018 的 428 门与管理面 surface 钉，而按声明
 	// 遵循契约的客户端从不发送 Idempotency-Key。
 	verifications.RegisterAuthChiRoutes(authentication, runtime.Handlers.VerificationHandler)
+	userstransport.RegisterSelfServiceChiRoutes(authentication, runtime.Handlers.UserHandler)
 
 	management := protected.Group(nil)
 	management.Use(route.WithSurface(route.SurfaceManagement))
@@ -547,7 +548,7 @@ func RegisterManagementRoutes(router chi.Router, runtime *Runtime) {
 	subscriptions.RegisterChiRoutes(router, runtime.Handlers.SubscriptionHandler)
 	tickets.RegisterChiRoutes(router, runtime.Handlers.TicketHandler)
 	tokens.RegisterChiRoutes(router, runtime.Handlers.TokenHandler)
-	userstransport.RegisterChiRoutes(router, runtime.Handlers.UserHandler)
+	userstransport.RegisterManagementChiRoutes(router, runtime.Handlers.UserHandler)
 	batchtransport.RegisterChiRoutes(router, runtime.Handlers.BatchHandler)
 	coupons.RegisterChiRoutes(router, runtime.Handlers.CouponHandler)
 	dashboard.RegisterChiRoutes(router, runtime.Handlers.DashboardHandler)

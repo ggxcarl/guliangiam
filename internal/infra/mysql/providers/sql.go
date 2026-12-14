@@ -193,7 +193,8 @@ WHERE id = ?
 UPDATE ` + btProviders + ` SET deleted_at = NOW(), updated_at = NOW()
 WHERE id = ?
   AND (? = '' OR organization_id = ?)
-  AND deleted_at IS NULL`
+  AND deleted_at IS NULL
+  AND enabled = 0`
 )
 
 func buildListProviderConfigsByTypeQuery(count int) string {

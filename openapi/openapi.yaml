@@ -3254,6 +3254,22 @@ paths:
                 type: string
         '500':
           $ref: '#/components/responses/ErrorResponse'
+  /api/v1/auth/mfa-setup/send-code:
+    post:
+      tags:
+        - "authentication: users"
+      operationId: SendSelfMfaSetupCode
+      summary: Send a subject-bound email or SMS MFA setup code to the authenticated user
+      x-permission: auth.mfa:write
+      responses:
+        '200':
+          description: Send a subject-bound email or SMS MFA setup code to the authenticated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationStatusResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
   /api/v1/auth/mfa-setup/verify:
     post:
       tags:
@@ -16107,6 +16123,28 @@ paths:
       responses:
         '200':
           description: Initiate user MFA setup
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationStatusResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
+  /api/v1/users/{id}/mfa-setup/send-code:
+    post:
+      tags:
+        - "management: users"
+      operationId: SendUserMfaSetupCode
+      summary: Send a subject-bound email or SMS code for MFA setup
+      x-permission: users:write
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Send a subject-bound email or SMS code for MFA setup
           content:
             application/json:
               schema:

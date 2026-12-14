@@ -82,6 +82,7 @@ describe("AccountContactBindingSection", () => {
     await waitFor(() =>
       expect(mockSendVerificationCode).toHaveBeenCalledWith({
         organizationId: "org-1",
+        purpose: "contact_binding",
         dest: "+8613800000000",
         type: "phone",
         countryCode: "CN",

@@ -273,6 +273,18 @@ func (h Handler) VerifyMfaSetup(ctx context.Context, organizationID, id string, 
 	return h.Service.VerifyUserMfaSetup(ctx, command)
 }
 
+func (h Handler) SendMfaSetupCode(ctx context.Context, organizationID, id string, request SendUserMfaSetupCodeRequest) (*appusers.ContactVerificationTicket, error) {
+	return h.Service.SendUserMfaSetupCode(ctx, appusers.SendUserMfaSetupCodeCommand{
+		OrganizationID: organizationID,
+		UserID:         id,
+		MfaType:        request.MfaType,
+		Dest:           request.Dest,
+		CountryCode:    request.CountryCode,
+		CaptchaID:      request.CaptchaID,
+		CaptchaToken:   request.CaptchaToken,
+	})
+}
+
 func (h Handler) EnableMfaSetup(ctx context.Context, organizationID, id string, previousSessionID string, request EnableUserMfaSetupRequest) (string, error) {
 	cmd := request.toCommand(id)
 	cmd.OrganizationID = organizationID

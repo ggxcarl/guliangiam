@@ -26,7 +26,6 @@ import { AUTH_VERIFICATION_CODE_SEND } from "@/shared/api/paths";
 export type PublicVerificationPurpose =
   | "login"
   | "mfa"
-  | "mfa_setup"
   | "password_reset"
   | "signup"
   | "contact_binding";

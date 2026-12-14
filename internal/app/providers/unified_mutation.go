@@ -60,6 +60,7 @@ func (s *UnifiedService) Patch(ctx context.Context, command PatchProviderCommand
 		if command.HttpHeaders != nil {
 			command.HttpHeaders = mergeProviderHTTPHeaderSecrets(command.HttpHeaders, provider.row.HttpHeaders)
 		}
+		command.CustomHeader = mergeProviderCustomHeaderSecrets(command.CustomHeader, provider.row.CustomHeader)
 		if err := applyProviderPatch(provider, command, s.effectiveAIPort()); err != nil {
 			return err
 		}
@@ -293,6 +294,15 @@ func (s *UnifiedService) Delete(ctx context.Context, id, family, organizationID,
 			}
 		}
 		if err := tx.Providers().Delete(ctx, provider.Registration.ID); err != nil {
+			if apperrors.FromError(err).Code == apperrors.CodeNotFound {
+				// The atomic DELETE includes enabled=FALSE. A concurrent enable can
+				// therefore make the predicate miss after our initial read. Report
+				// that race as a conflict only when the same tenant row is still
+				// live and enabled; a truly foreign/deleted row keeps the 404 shape.
+				if current, readErr := tx.Providers().GetByIDForOrganization(ctx, provider.Registration.ID, organizationID); readErr == nil && current != nil && current.Enabled {
+					return apperrors.NewConflict("provider became active before deletion; disable it and retry")
+				}
+			}
 			return err
 		}
 		deleted = provider

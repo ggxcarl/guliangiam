@@ -4,14 +4,14 @@ import "testing"
 
 func TestPublicSendPurposeClosedAllowlist(t *testing.T) {
 	for _, purpose := range []string{
-		PurposeLogin, PurposeMFA, PurposeMFASetup, PurposePasswordReset,
+		PurposeLogin, PurposeMFA, PurposePasswordReset,
 		PurposeSignup, PurposeContactBinding,
 	} {
 		if got := PublicSendPurpose("  " + purpose + " "); got != purpose {
 			t.Fatalf("PublicSendPurpose(%q) = %q, want %q", purpose, got, purpose)
 		}
 	}
-	for _, value := range []string{"", PurposeGeneral, PurposeContactVerification, "admin", "../../etc/passwd"} {
+	for _, value := range []string{"", PurposeGeneral, PurposeMFASetup, PurposeContactVerification, "admin", "../../etc/passwd"} {
 		if got := PublicSendPurpose(value); got != PurposeGeneral {
 			t.Fatalf("PublicSendPurpose(%q) = %q, want general", value, got)
 		}

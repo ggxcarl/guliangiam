@@ -8,8 +8,17 @@ import (
 	"github.com/guliangiam/guliangiam/internal/transport/http/route"
 )
 
-// RegisterChiRoutes registers all /api/v1/users/* management routes.
+// RegisterChiRoutes registers both management and self-service routes for
+// standalone/embedded routers. Production mounts the two groups on their
+// respective faces via RegisterManagementChiRoutes and
+// RegisterSelfServiceChiRoutes.
 func RegisterChiRoutes(router chi.Router, handler Handler) {
+	RegisterManagementChiRoutes(router, handler)
+	RegisterSelfServiceChiRoutes(router, handler)
+}
+
+// RegisterManagementChiRoutes registers /api/v1/users/* management routes.
+func RegisterManagementChiRoutes(router chi.Router, handler Handler) {
 	registerCRUDRoutes(router, handler)
 	registerCustomAttributeRoutes(router, handler)
 	registerProfileRoutes(router, handler)
@@ -22,6 +31,13 @@ func RegisterChiRoutes(router chi.Router, handler Handler) {
 	registerContactVerificationRoutes(router, handler)
 	registerIdentityDocumentRoutes(router, handler)
 	registerFaceIDRoutes(router, handler)
+}
+
+// RegisterSelfServiceChiRoutes mounts session-bound /api/v1/auth/* user routes
+// on the authentication face. They must not inherit management idempotency-key
+// enforcement: browser auth clients intentionally omit that private header,
+// and these operations already have their own one-time proof/revocation rules.
+func RegisterSelfServiceChiRoutes(router chi.Router, handler Handler) {
 	registerSelfServiceRoutes(router, handler)
 }
 

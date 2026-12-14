@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/guliangiam/guliangiam/internal/app/uow"
 	organizationdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	"github.com/guliangiam/guliangiam/internal/platform/config"
@@ -998,6 +999,26 @@ func (s Service) ConsumeVerificationCodeForPurposeAndUser(ctx context.Context, o
 	}
 	return s.consumeVerificationCode(ctx, strings.TrimSpace(organizationID), strings.TrimSpace(expectedUserID),
 		verificationType, recipient, code, strings.TrimSpace(clientIP), purpose)
+}
+
+// ConsumeVerificationCodeForPurposeAndUserTx is the transaction-scoped form
+// used by management contact verification, where the profile flag update must
+// commit or roll back together with the code claim.
+func (s Service) ConsumeVerificationCodeForPurposeAndUserTx(ctx context.Context, tx uow.AuthUoW, organizationID, expectedUserID, verificationType, recipient, code, clientIP, purpose string) error {
+	if strings.TrimSpace(expectedUserID) == "" {
+		return apperrors.NewInternal("verification user binding is required")
+	}
+	if tx == nil {
+		return s.ConsumeVerificationCodeForPurposeAndUser(ctx, organizationID, expectedUserID, verificationType, recipient, code, clientIP, purpose)
+	}
+	scoped := s
+	scoped.UOW = tx
+	scoped.organizationTxActive = true
+	verification, err := scoped.matchIssuedCode(ctx, strings.TrimSpace(organizationID), expectedUserID, verificationType, recipient, code, clientIP, purpose)
+	if err != nil {
+		return err
+	}
+	return tx.Verifications().UpdateStatus(ctx, verification.ID, "consumed")
 }
 
 func (s Service) consumeVerificationCode(ctx context.Context, organizationID, expectedUserID, verificationType, recipient, code, clientIP, purpose string, applicationIDs ...string) error {

@@ -105,6 +105,7 @@ type mockProviderRepo struct {
 	createErr    error
 	updateErr    error
 	rotationErr  error
+	deleteErr    error
 }
 
 func (r *mockProviderRepo) GetByID(ctx context.Context, id string) (*domain.Provider, error) {
@@ -151,6 +152,9 @@ func (r *mockProviderRepo) Update(ctx context.Context, provider *domain.Provider
 }
 
 func (r *mockProviderRepo) Delete(ctx context.Context, id string) error {
+	if r.deleteErr != nil {
+		return r.deleteErr
+	}
 	for i, p := range r.providers {
 		if p.ID == id {
 			r.providers = append(r.providers[:i], r.providers[i+1:]...)
@@ -559,6 +563,16 @@ func TestService_UpdateProviderConfig_Validation(t *testing.T) {
 			},
 			wantErr: true,
 		},
+		{
+			name: "case variants cannot bypass reserved prefix on case-insensitive MySQL",
+			command: UpdateProviderConfigCommand{
+				ProviderID:     "prov-1",
+				OrganizationID: "org-1",
+				ConfigType:     "_Provider_Registry_v1",
+				Config:         map[string]any{"detailId": "other-provider"},
+			},
+			wantErr: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -670,6 +684,27 @@ func TestService_DeleteProvider_NotFound(t *testing.T) {
 	err := svc.DeleteProvider(context.Background(), "nonexistent", "org-1", "")
 	if err == nil {
 		t.Error("expected error for nonexistent provider, got nil")
+	}
+}
+
+func TestService_DeleteProvider_EnabledDuringAtomicDeleteIsConflict(t *testing.T) {
+	repo := &mockProviderRepo{
+		providers: []*domain.Provider{
+			{ID: "prov-1", OrganizationID: "org-1", Name: "test-provider", Enabled: true},
+		},
+		deleteErr: apperrors.NewNotFound("provider not found"),
+	}
+	svc := Service{
+		Clock: fakeClock{fixedTime: time.Now()},
+		UOW:   &testUnitOfWork{providerRepo: repo},
+	}
+
+	err := svc.DeleteProvider(context.Background(), "prov-1", "org-1", "")
+	if code := apperrors.FromError(err).Code; code != apperrors.CodeConflict {
+		t.Fatalf("delete error code = %q, want conflict", code)
+	}
+	if len(repo.providers) != 1 {
+		t.Fatalf("providers left = %d, want 1; concurrently enabled provider was deleted", len(repo.providers))
 	}
 }
 

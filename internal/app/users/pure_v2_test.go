@@ -50,17 +50,17 @@ func TestWireMfaCodeVerification_KeepsDefaultsWhenIncomplete(t *testing.T) {
 	t.Cleanup(func() {
 		mfaCodeVerify, mfaCodeConsume = originalVerify, originalConsume
 	})
-	noop := func(context.Context, string, string, string, string) error { return nil }
+	noop := func(context.Context, string, string, string, string, string) error { return nil }
 
 	// A half-wired ceremony would let one stage silently retire a code, so an
 	// incomplete call must leave both stages untouched.
 	WireMfaCodeVerification(noop, nil)
-	require.Error(t, mfaCodeVerify(ctx(), "org-1", "email", "alice@example.com", "123456"))
+	require.Error(t, mfaCodeVerify(ctx(), "org-1", "email", "alice@example.com", "123456", "user-1"))
 	WireMfaCodeVerification(nil, noop)
-	require.Error(t, mfaCodeConsume(ctx(), "org-1", "email", "alice@example.com", "123456"))
+	require.Error(t, mfaCodeConsume(ctx(), "org-1", "email", "alice@example.com", "123456", "user-1"))
 
 	WireMfaCodeVerification(noop, noop)
-	require.NoError(t, mfaCodeVerify(ctx(), "org-1", "email", "alice@example.com", "123456"))
+	require.NoError(t, mfaCodeVerify(ctx(), "org-1", "email", "alice@example.com", "123456", "user-1"))
 }
 
 // 凭证状态机（§31.3.3）：revoked 是终态，只有三条合法迁移。

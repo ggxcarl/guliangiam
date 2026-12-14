@@ -81,7 +81,7 @@ func TestRepository_Delete_TenantScopedMySQL(t *testing.T) {
 	mock, repo := newMockDB(t)
 	defer func() { assert.NoError(t, mock.ExpectationsWereMet()) }()
 
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE `providers` SET deleted_at = NOW(), updated_at = NOW() WHERE id = ? AND (? = '' OR organization_id = ?) AND deleted_at IS NULL")).
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE `providers` SET deleted_at = NOW(), updated_at = NOW() WHERE id = ? AND (? = '' OR organization_id = ?) AND deleted_at IS NULL AND enabled = 0")).
 		WithArgs("prov-1", "org-1", "org-1").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
@@ -92,7 +92,7 @@ func TestRepository_Delete_ZeroRowsIsNotFoundMySQL(t *testing.T) {
 	mock, repo := newMockDB(t)
 	defer func() { assert.NoError(t, mock.ExpectationsWereMet()) }()
 
-	mock.ExpectExec(regexp.QuoteMeta("UPDATE `providers` SET deleted_at = NOW(), updated_at = NOW() WHERE id = ? AND (? = '' OR organization_id = ?) AND deleted_at IS NULL")).
+	mock.ExpectExec(regexp.QuoteMeta("UPDATE `providers` SET deleted_at = NOW(), updated_at = NOW() WHERE id = ? AND (? = '' OR organization_id = ?) AND deleted_at IS NULL AND enabled = 0")).
 		WithArgs("prov-1", "org-1", "org-1").
 		WillReturnResult(sqlmock.NewResult(0, 0))
 

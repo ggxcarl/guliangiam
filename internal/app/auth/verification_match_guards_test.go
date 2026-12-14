@@ -14,9 +14,11 @@ import (
 
 // stubAttemptLimiter 记录失败预算的三类调用，供 B06 断言。
 type stubAttemptLimiter struct {
-	allowed  bool
-	recorded []string
-	resets   int
+	allowed     bool
+	ipAllowed   bool
+	recorded    []string
+	recordedIPs []string
+	resets      int
 }
 
 func (s *stubAttemptLimiter) CheckAttempt(verificationType, recipient string) bool {
@@ -30,6 +32,10 @@ func (s *stubAttemptLimiter) RecordFailedAttempt(verificationType, recipient str
 func (s *stubAttemptLimiter) ResetAttempts(verificationType, recipient string) {
 	s.resets++
 }
+
+func (s *stubAttemptLimiter) CheckIP(string) bool { return s.ipAllowed }
+
+func (s *stubAttemptLimiter) RecordIPAttempt(ip string) { s.recordedIPs = append(s.recordedIPs, ip) }
 
 func useStubLimiter(t *testing.T, limiter *stubAttemptLimiter) {
 	t.Helper()
@@ -119,6 +125,36 @@ func TestVerificationMatchError_PreservesExhaustedBudget(t *testing.T) {
 	if err := verificationMatchError(apperrors.NewNotFound("gone"), "generic"); apperrors.FromError(err).Code != apperrors.CodeInvalidArgument {
 		t.Fatalf("other failures must collapse to invalid argument, got %v", err)
 	}
+}
+
+func TestMatchVerificationCode_TransactionalLoginKeepsIPBudget(t *testing.T) {
+	t.Run("exhausted IP budget refuses before repository", func(t *testing.T) {
+		limiter := &stubAttemptLimiter{allowed: true, ipAllowed: false}
+		useStubLimiter(t, limiter)
+		_, err := matchVerificationCodeForPurpose(context.Background(), nil, testOrgID,
+			"user@example.com", verificationTypeEmail, "123456", verificationsdomain.PurposeLogin,
+			"", testAppID, "203.0.113.9")
+		if code := apperrors.FromError(err).Code; code != apperrors.CodeTooManyRequests {
+			t.Fatalf("error code = %q, want too_many_requests", code)
+		}
+	})
+
+	t.Run("failed match records recipient and source IP", func(t *testing.T) {
+		limiter := &stubAttemptLimiter{allowed: true, ipAllowed: true}
+		useStubLimiter(t, limiter)
+		repo := &historyVerificationRepo{verification: &verificationsdomain.Verification{
+			ID: "verification-1", OrganizationID: testOrgID, Purpose: verificationsdomain.PurposeLogin,
+		}}
+		_, err := matchVerificationCodeForPurpose(context.Background(), repo, testOrgID,
+			"user@example.com", verificationTypeEmail, "123456", verificationsdomain.PurposeMFA,
+			"", testAppID, "203.0.113.9")
+		if err == nil {
+			t.Fatal("expected purpose mismatch")
+		}
+		if len(limiter.recorded) != 1 || len(limiter.recordedIPs) != 1 || limiter.recordedIPs[0] != "203.0.113.9" {
+			t.Fatalf("failures recipient=%v IP=%v, want one each", limiter.recorded, limiter.recordedIPs)
+		}
+	})
 }
 
 // ── B07：重置后轮换会话的 TTL 跟随应用的 EnableSigninSession ──────────

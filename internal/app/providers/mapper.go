@@ -102,7 +102,7 @@ func toDetail(provider *domain.Provider) *ProviderDetail {
 		UserMapping:                 provider.UserMapping,
 		Template:                    provider.Template,
 		CustomApi:                   provider.CustomApi,
-		CustomHeader:                provider.CustomHeader,
+		CustomHeader:                maskProviderCustomHeaders(provider.CustomHeader),
 		CustomBody:                  provider.CustomBody,
 		Admin:                       provider.Admin,
 		PasswordSet:                 provider.Password != "",

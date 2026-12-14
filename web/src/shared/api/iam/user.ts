@@ -19,6 +19,7 @@ import {
   USER_MFA_METHODS,
   USER_MFA_SETUP_ENABLE,
   USER_MFA_SETUP_INITIATE,
+  USER_MFA_SETUP_SEND_CODE,
   USER_MFA_SETUP_VERIFY,
   USER_ORDERS,
   USER_PAYMENTS,
@@ -648,6 +649,28 @@ export async function initiateUserMfaSetup(
   );
 
   return userMfaSetupInitiateResultSchema.parse(response);
+}
+
+export async function sendUserMfaSetupCode(
+  id: string,
+  payload: {
+    mfaType: string;
+    dest?: string;
+    countryCode?: string;
+    captchaId?: string;
+    captchaToken?: string;
+  },
+  organizationId?: string,
+): Promise<ContactVerificationTicket> {
+  const response = await requestDocumentJson<ContactVerificationTicket>(
+    withOrgQuery(USER_MFA_SETUP_SEND_CODE(id), organizationId),
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+      headers: { "Content-Type": "application/json" },
+    },
+  );
+  return response as ContactVerificationTicket;
 }
 
 export async function verifyUserMfaSetup(

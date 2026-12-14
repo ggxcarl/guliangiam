@@ -279,6 +279,16 @@ type InitiateUserMfaSetupRequest struct {
 	ProviderID string `json:"providerId,omitempty"`
 }
 
+// SendUserMfaSetupCodeRequest carries only delivery inputs. Purpose and the
+// target user come from server-side route/context, never this body.
+type SendUserMfaSetupCodeRequest struct {
+	MfaType      string `json:"mfaType"`
+	Dest         string `json:"dest,omitempty"`
+	CountryCode  string `json:"countryCode,omitempty"`
+	CaptchaID    string `json:"captchaId,omitempty"`
+	CaptchaToken string `json:"captchaToken,omitempty"`
+}
+
 type VerifyUserMfaSetupRequest struct {
 	MfaType     string `json:"mfaType"`
 	Passcode    string `json:"passcode"`

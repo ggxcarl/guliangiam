@@ -469,6 +469,7 @@ func isAuthRequiringSession(path string) bool {
 		// 强制要求 session 存在但跳过 Casbin（无需 users:* 管理权限）。
 		// 注意：mfa-setup/* 与 mfa/push/* 均为精确匹配，互不串扰。
 		path == "/api/v1/auth/mfa-setup/initiate",
+		path == "/api/v1/auth/mfa-setup/send-code",
 		path == "/api/v1/auth/mfa-setup/verify",
 		path == "/api/v1/auth/mfa-setup/enable",
 		path == "/api/v1/auth/mfa-methods",

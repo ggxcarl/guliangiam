@@ -48,7 +48,7 @@ func TestVerifyLoginOtpRejectsAmbiguousContactBeforeConsumption(t *testing.T) {
 		Username:         "shared@example.com",
 		VerificationType: "email",
 		VerificationCode: "123456",
-	})
+	}, nil)
 	require.Error(t, err)
 	require.Equal(t, apperrors.CodeUnauthorized, apperrors.FromError(err).Code)
 	require.False(t, consumed, "an ambiguous contact must not consume the code or authenticate")
@@ -82,7 +82,7 @@ func TestVerifyEmailPasscodeRejectsAmbiguousContactBeforeAdapter(t *testing.T) {
 	repo := &loginTestUserRepository{contactCount: 2}
 	user := &userdomain.User{Profile: userdomain.UserProfile{Email: "shared@example.com"}}
 
-	err := verifyEmailPasscode(context.Background(), repo, newTestOrg(), user, "123456")
+	err := verifyEmailPasscode(context.Background(), repo, newTestOrg(), user, "123456", "")
 	require.Error(t, err)
 	require.False(t, called)
 }

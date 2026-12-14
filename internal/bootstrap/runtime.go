@@ -575,6 +575,7 @@ func NewRuntime(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, driver
 	// 用户详情页的「当前联系方式验证」复用同一条真实发送/校验链路；
 	// 适配器放在 bootstrap，避免 app/users 直接 import app/verifications。
 	services.UserService.ContactVerification = newContactVerificationAdapter(&verificationService)
+	services.UserService.MfaSetupCodeSender = contactVerificationAdapter{service: &verificationService}
 	captchaFactory := authDeps.Captcha
 	notificationFactory := authDeps.Notification
 	notificationWorker := authDeps.NotificationWorker

@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	appusers "github.com/guliangiam/guliangiam/internal/app/users"
 	appverifications "github.com/guliangiam/guliangiam/internal/app/verifications"
 	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
@@ -46,4 +47,30 @@ func (a contactVerificationAdapter) Send(ctx context.Context, organizationID, us
 
 func (a contactVerificationAdapter) Consume(ctx context.Context, organizationID, userID, channel, recipient, code string) error {
 	return a.service.ConsumeVerificationCodeForPurposeAndUser(ctx, organizationID, userID, channel, recipient, code, "", verificationsdomain.PurposeContactVerification)
+}
+
+func (a contactVerificationAdapter) ConsumeTx(ctx context.Context, tx appuow.AuthUoW, organizationID, userID, channel, recipient, code string) error {
+	return a.service.ConsumeVerificationCodeForPurposeAndUserTx(ctx, tx, organizationID, userID, channel, recipient, code, "", verificationsdomain.PurposeContactVerification)
+}
+
+// SendMfaSetupCode implements appusers.MfaSetupCodeGateway. Purpose and subject
+// are fixed here, never accepted from the HTTP request body.
+func (a contactVerificationAdapter) SendMfaSetupCode(ctx context.Context, organizationID, userID, channel, recipient, captchaID, captchaToken string) (appusers.ContactVerificationTicket, error) {
+	result, err := a.service.SendVerification(ctx, appverifications.SendVerificationCommand{
+		OrganizationID: organizationID,
+		Type:           channel,
+		Purpose:        verificationsdomain.PurposeMFASetup,
+		UserID:         userID,
+		Recipient:      recipient,
+		CaptchaID:      captchaID,
+		CaptchaToken:   captchaToken,
+	})
+	if err != nil {
+		return appusers.ContactVerificationTicket{}, err
+	}
+	ticket := appusers.ContactVerificationTicket{Channel: channel, Recipient: recipient, ExpiresAt: result.ExpiresAt}
+	if ticket.ExpiresAt.IsZero() {
+		ticket.ExpiresAt = time.Now().Add(10 * time.Minute)
+	}
+	return ticket, nil
 }

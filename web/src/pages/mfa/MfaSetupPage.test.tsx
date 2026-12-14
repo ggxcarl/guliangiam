@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   enableUserMfaSetup: vi.fn<(...args: unknown[]) => unknown>(),
   getProvidersPaginated: vi.fn<(...args: unknown[]) => unknown>(),
   consumePendingMfaSetup: vi.fn<(...args: unknown[]) => unknown>(),
-  sendVerificationCode: vi.fn<(...args: unknown[]) => unknown>(),
+  sendUserMfaSetupCode: vi.fn<(...args: unknown[]) => unknown>(),
   getCaptchaStatus: vi.fn<(...args: unknown[]) => unknown>(),
   getCaptcha: vi.fn<(...args: unknown[]) => unknown>(),
   translate: vi.fn<(key: string, options?: Record<string, unknown>) => string>(),
@@ -34,6 +34,7 @@ vi.mock("@/shared/api/iam/user", () => ({
   getUserOptions: mocks.getUserOptions,
   getUser: mocks.getUser,
   initiateUserMfaSetup: mocks.initiateUserMfaSetup,
+  sendUserMfaSetupCode: mocks.sendUserMfaSetupCode,
   verifyUserMfaSetup: mocks.verifyUserMfaSetup,
   enableUserMfaSetup: mocks.enableUserMfaSetup,
 }));
@@ -46,10 +47,6 @@ vi.mock("@/shared/lib/auth-mfa-setup", () => ({
   buildCompletedMfaSetupLoginUrl: vi.fn<(...args: unknown[]) => unknown>(),
   consumePendingMfaSetup: mocks.consumePendingMfaSetup,
   storePendingMfaSetup: vi.fn<(...args: unknown[]) => unknown>(),
-}));
-
-vi.mock("@/shared/lib/auth-verification-shim", () => ({
-  sendVerificationCode: mocks.sendVerificationCode,
 }));
 
 vi.mock("@/shared/i18n", () => ({
@@ -285,7 +282,7 @@ describe("MfaSetupPage 验证码下发", () => {
       countryCode: "CN",
       recoveryCodes: ["synthetic-recovery-code"],
     });
-    mocks.sendVerificationCode.mockResolvedValue({ id: "verification-1" });
+    mocks.sendUserMfaSetupCode.mockResolvedValue({ id: "verification-1" });
     // 组织未启用任何 captcha provider：内置 default 仍必须出题（服务端发码门不可关）。
     stubCaptchaEndpoints();
   });
@@ -316,7 +313,7 @@ describe("MfaSetupPage 验证码下发", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "sendMfaCode" }));
     const captchaField = await waitFor(() => screen.getByPlaceholderText("enterCaptcha"));
-    expect(mocks.sendVerificationCode).not.toHaveBeenCalled();
+    expect(mocks.sendUserMfaSetupCode).not.toHaveBeenCalled();
 
     const confirm = screen.getByRole("button", { name: "captchaGateConfirm" });
     expect(confirm).toBeDisabled();
@@ -325,14 +322,17 @@ describe("MfaSetupPage 验证码下发", () => {
     fireEvent.click(confirm);
 
     await waitFor(() =>
-      expect(mocks.sendVerificationCode).toHaveBeenCalledWith({
-        organizationId: "org-1",
-        dest: "13900000000",
-        type: "phone",
-        countryCode: "CN",
-        captchaId: "cap-1",
-        captchaToken: "answer-1",
-      }),
+      expect(mocks.sendUserMfaSetupCode).toHaveBeenCalledWith(
+        "user-1",
+        {
+          mfaType: "sms",
+          dest: "13900000000",
+          countryCode: "CN",
+          captchaId: "cap-1",
+          captchaToken: "answer-1",
+        },
+        "org-1",
+      ),
     );
     // 60 秒最小发送间隔：成功后按钮变成倒计时，无法再次点击（弹框节点由 AntD 保留，
     // 关闭状态由 gate.open 的用例覆盖）。

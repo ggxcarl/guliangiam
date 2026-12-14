@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
@@ -75,6 +76,18 @@ func (s *Service) VerifyUserContactVerification(ctx context.Context, organizatio
 	}
 	if s.ContactVerification == nil {
 		return apperrors.NewUnavailable("contact verification provider is not configured")
+	}
+	// ContactVerificationGateway delivers and consumes codes outside the
+	// user transaction. Production additionally implements Tx.
+	if txGateway, ok := s.ContactVerification.(interface {
+		ConsumeTx(ctx context.Context, tx appuow.AuthUoW, organizationID, userID, channel, recipient, code string) error
+	}); ok {
+		return runInTx(ctx, s.UOW, func(ctx context.Context, tx appuow.UnitOfWork) error {
+			if err := txGateway.ConsumeTx(ctx, tx, organizationID, userID, normalized, recipient, code); err != nil {
+				return err
+			}
+			return tx.Users().MarkContactVerifiedForOrganization(ctx, userID, organizationID, normalized, recipient)
+		})
 	}
 	if err := s.ContactVerification.Consume(ctx, organizationID, userID, normalized, recipient, code); err != nil {
 		return err

@@ -132,6 +132,19 @@ func matchVerificationCodeWithBudget(ctx context.Context, repo verificationsdoma
 
 func matchVerificationCodeWithBudgetAndPurpose(ctx context.Context, repo verificationsdomain.Repository,
 	organizationID, recipient, verificationType, code string, countFailure bool, purpose string, bindings ...string) (*verificationsdomain.Verification, error) {
+	expectedUserID, expectedApplicationID, clientIP := "", "", ""
+	if len(bindings) > 0 {
+		expectedUserID = strings.TrimSpace(bindings[0])
+	}
+	if len(bindings) > 1 {
+		expectedApplicationID = strings.TrimSpace(bindings[1])
+	}
+	if len(bindings) > 2 {
+		clientIP = strings.TrimSpace(bindings[2])
+	}
+	if countFailure && clientIP != "" && !verificationIPAllowed(clientIP) {
+		return nil, apperrors.NewTooManyRequests("too many attempts from this address, please try again later")
+	}
 	if countFailure && verificationAttemptLimiter != nil && !verificationAttemptLimiter.CheckAttempt(verificationType, recipient) {
 		return nil, apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
 	}
@@ -145,29 +158,22 @@ func matchVerificationCodeWithBudgetAndPurpose(ctx context.Context, repo verific
 	}
 	if err != nil {
 		if countFailure {
-			recordVerificationFailure(verificationType, recipient)
+			recordVerificationMatchFailure(verificationType, recipient, clientIP)
 		}
 		return nil, err
 	}
 
 	if organizationID != "" && !strings.EqualFold(verification.OrganizationID, organizationID) {
 		if countFailure {
-			recordVerificationFailure(verificationType, recipient)
+			recordVerificationMatchFailure(verificationType, recipient, clientIP)
 		}
 		return nil, apperrors.NewNotFound("verification not found or expired")
-	}
-	expectedUserID, expectedApplicationID := "", ""
-	if len(bindings) > 0 {
-		expectedUserID = strings.TrimSpace(bindings[0])
-	}
-	if len(bindings) > 1 {
-		expectedApplicationID = strings.TrimSpace(bindings[1])
 	}
 	if !verificationsdomain.PurposeMatches(verification.Purpose, purpose) ||
 		!verificationUserMatches(verification.UserID, []string{expectedUserID}) ||
 		!verificationApplicationMatches(verification, expectedApplicationID) {
 		if countFailure {
-			recordVerificationFailure(verificationType, recipient)
+			recordVerificationMatchFailure(verificationType, recipient, clientIP)
 		}
 		return nil, apperrors.NewNotFound("verification not found or expired")
 	}
@@ -213,6 +219,14 @@ type VerificationAttemptLimiter interface {
 	ResetAttempts(verificationType, recipient string)
 }
 
+// VerificationIPAttemptLimiter is the optional per-source-IP capability of
+// the same verification rate limiter. Keeping it separate preserves the small
+// test fake surface while production wires both budgets.
+type VerificationIPAttemptLimiter interface {
+	CheckIP(ip string) bool
+	RecordIPAttempt(ip string)
+}
+
 var verificationAttemptLimiter VerificationAttemptLimiter
 
 // WireVerificationAttemptLimiter connects the code failure budget to the
@@ -224,6 +238,20 @@ func WireVerificationAttemptLimiter(limiter VerificationAttemptLimiter) {
 func recordVerificationFailure(verificationType, recipient string) {
 	if verificationAttemptLimiter != nil {
 		verificationAttemptLimiter.RecordFailedAttempt(verificationType, recipient)
+	}
+}
+
+func verificationIPAllowed(clientIP string) bool {
+	limiter, ok := verificationAttemptLimiter.(VerificationIPAttemptLimiter)
+	return !ok || limiter.CheckIP(clientIP)
+}
+
+func recordVerificationMatchFailure(verificationType, recipient, clientIP string) {
+	recordVerificationFailure(verificationType, recipient)
+	if clientIP != "" {
+		if limiter, ok := verificationAttemptLimiter.(VerificationIPAttemptLimiter); ok {
+			limiter.RecordIPAttempt(clientIP)
+		}
 	}
 }
 

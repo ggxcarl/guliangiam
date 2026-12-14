@@ -57,8 +57,16 @@ func TestApplyUserMfaSetupProfile_Email_ExistingEmailNotVerified(t *testing.T) {
 	profile := &userdomain.UserProfile{Email: "existing@example.com", EmailVerified: false}
 	changed, err := applyUserMfaSetupProfile(profile, "email", "new@example.com", "")
 	assert.NoError(t, err)
-	assert.True(t, changed)
+	assert.False(t, changed, "a code for another destination must not verify the old profile address")
 	assert.Equal(t, "existing@example.com", profile.Email)
+	assert.False(t, profile.EmailVerified)
+}
+
+func TestApplyUserMfaSetupProfile_Email_MatchingDestinationVerifies(t *testing.T) {
+	profile := &userdomain.UserProfile{Email: "Existing@Example.com", EmailVerified: false}
+	changed, err := applyUserMfaSetupProfile(profile, "email", "existing@example.com", "")
+	assert.NoError(t, err)
+	assert.True(t, changed)
 	assert.True(t, profile.EmailVerified)
 }
 

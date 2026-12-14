@@ -287,6 +287,19 @@ func (s *Service) ResetPassword(ctx context.Context, command ResetPasswordComman
 		if err != nil {
 			return classifyResetVerificationError(err)
 		}
+		// Claim the code with a current-row conditional UPDATE before touching
+		// the user credential row. Besides making one-time use atomic, this
+		// establishes a single lock ordering for concurrent resets on MySQL:
+		// the loser waits here and then affects zero rows instead of holding an
+		// S lock on the user while attempting an X upgrade (InnoDB deadlock).
+		// Any later failure rolls this claim back, so a rejected password
+		// policy or audit write does not consume the code.
+		if err := tx.Verifications().UpdateStatus(ctx, verification.ID, "consumed"); err != nil {
+			if apperrors.FromError(err).Code == apperrors.CodeConflict {
+				return errResetCodeMismatch
+			}
+			return err
+		}
 
 		// Resolve rotation context BEFORE any credential/audit write and before
 		// RevokeByUser removes the caller's row. A real read/application-policy
@@ -390,10 +403,8 @@ func (s *Service) ResetPassword(ctx context.Context, command ResetPasswordComman
 			_ = tx.Users().DeletePasswordHistoryBeyond(ctx, user.ID, policy.PasswordHistoryCount)
 		}
 
-		// Consume the verification code within the same transaction.
-		if err := tx.Verifications().UpdateStatus(ctx, verification.ID, "consumed"); err != nil {
-			return err
-		}
+		// The verification code was claimed immediately after matching so that
+		// concurrent resets serialize on its row before user-row writes.
 
 		// AC-AUTH-009: password reset is a credential-changing operation. Cascade
 		// revoke the user's ENTIRE session set + refresh family + access tokens.

@@ -36,6 +36,10 @@ type Service struct {
 	// ContactVerification sends and consumes email/phone verification codes.
 	// Nil means messaging is not wired; callers get 503 instead of a fake pass.
 	ContactVerification ContactVerificationGateway
+	// MfaSetupCodeSender issues subject-bound mfa_setup codes for the
+	// management-side ceremony. Nil keeps standalone tests/embedders working;
+	// the HTTP send endpoint fails closed with 503.
+	MfaSetupCodeSender MfaSetupCodeGateway
 	// DocumentRecognizer runs OCR on uploaded identity documents. Nil means OCR
 	// is not wired; callers get 503 instead of fabricated fields.
 	DocumentRecognizer IdentityDocumentRecognizer

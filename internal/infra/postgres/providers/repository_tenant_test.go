@@ -111,6 +111,7 @@ func TestRepository_Delete_TenantScoped(t *testing.T) {
 	db := &shared.MockDBTX{
 		ExecFn: func(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 			assert.Contains(t, sql, "organization_id = guliangiam.resolve_org_id($2)")
+			assert.Contains(t, sql, "enabled = FALSE")
 			captured = append([]any(nil), args...)
 			return pgconn.NewCommandTag("UPDATE 1"), nil
 		},

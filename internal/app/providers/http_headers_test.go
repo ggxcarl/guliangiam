@@ -2,6 +2,7 @@ package providers
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -59,6 +60,29 @@ func TestMergeProviderHTTPHeaderSecrets(t *testing.T) {
 	})
 }
 
+func TestMaskAndMergeProviderCustomHeaders(t *testing.T) {
+	stored := `{"Authorization":"Bearer legacy-secret","X-Tenant":"acme"}`
+	masked := maskProviderCustomHeaders(stored)
+	require.Contains(t, masked, providerHTTPHeaderMask)
+	require.NotContains(t, masked, "legacy-secret")
+	require.Contains(t, masked, "acme")
+
+	var maskedHeaders map[string]string
+	require.NoError(t, json.Unmarshal([]byte(masked), &maskedHeaders))
+	echoed := masked
+	merged := mergeProviderCustomHeaderSecrets(&echoed, stored)
+	require.NotNil(t, merged)
+	require.JSONEq(t, stored, *merged)
+
+	rotated := `{"Authorization":"Bearer new-secret","X-Tenant":"acme"}`
+	require.JSONEq(t, rotated, *mergeProviderCustomHeaderSecrets(&rotated, stored))
+
+	malformed := "Authorization: Bearer raw-legacy-secret"
+	require.Equal(t, providerCustomHeaderMask, maskProviderCustomHeaders(malformed))
+	echoMask := providerCustomHeaderMask
+	require.Equal(t, malformed, *mergeProviderCustomHeaderSecrets(&echoMask, malformed), "whole-value echo must preserve an unparseable legacy value")
+}
+
 func TestUnifiedPatchHTTPHeaderMaskPreservesStoredSecret(t *testing.T) {
 	now := time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)
 	svc, repo, _, _ := newUnifiedTestService(now)
@@ -68,6 +92,7 @@ func TestUnifiedPatchHTTPHeaderMaskPreservesStoredSecret(t *testing.T) {
 		"Authorization": "Bearer stored-secret",
 		"X-Tenant":      "acme",
 	}
+	repo.providers[0].CustomHeader = `{"X-API-Key":"legacy-custom-secret","X-Tenant":"acme"}`
 	settings, err := settingsFromProvider(repo.providers[0]).config("provider-1")
 	require.NoError(t, err)
 	repo.configs = append(repo.configs, settings)
@@ -75,12 +100,16 @@ func TestUnifiedPatchHTTPHeaderMaskPreservesStoredSecret(t *testing.T) {
 	masked, err := svc.GetProvider(context.Background(), "provider-1", "org-1")
 	require.NoError(t, err)
 	require.Equal(t, providerHTTPHeaderMask, masked.HttpHeaders["Authorization"])
+	require.Contains(t, masked.CustomHeader, providerHTTPHeaderMask)
+	require.NotContains(t, masked.CustomHeader, "legacy-custom-secret")
 
 	_, err = svc.Unified.Patch(context.Background(), PatchProviderCommand{
 		ID: "provider-1", OrganizationID: "org-1", Revision: 1,
-		HttpHeaders: masked.HttpHeaders,
+		HttpHeaders:  masked.HttpHeaders,
+		CustomHeader: &masked.CustomHeader,
 	})
 	require.NoError(t, err)
 	require.Equal(t, "Bearer stored-secret", repo.providers[0].HttpHeaders["Authorization"])
 	require.Equal(t, "acme", repo.providers[0].HttpHeaders["X-Tenant"])
+	require.JSONEq(t, `{"X-API-Key":"legacy-custom-secret","X-Tenant":"acme"}`, repo.providers[0].CustomHeader)
 }

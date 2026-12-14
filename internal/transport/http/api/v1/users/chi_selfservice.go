@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	appusers "github.com/guliangiam/guliangiam/internal/app/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/transport/http/api/v1/auth"
 	"github.com/guliangiam/guliangiam/internal/transport/http/presenter"
@@ -64,6 +65,32 @@ func registerSelfServiceRoutes(router chi.Router, handler Handler) {
 				return
 			}
 			route.WriteJSON(w, http.StatusOK, response)
+		})
+
+		r.Post("/api/v1/auth/mfa-setup/send-code", func(w http.ResponseWriter, req *http.Request) {
+			orgID, userID, ok := selfServicePrincipal(w, req)
+			if !ok {
+				return
+			}
+			var request SendUserMfaSetupCodeRequest
+			if err := route.DecodeJSON(req, &request); err != nil {
+				route.WriteError(w, req, err)
+				return
+			}
+			ticket, err := handler.Service.SendSelfMfaSetupCode(req.Context(), appusers.SendUserMfaSetupCodeCommand{
+				OrganizationID: orgID,
+				UserID:         userID,
+				MfaType:        request.MfaType,
+				Dest:           request.Dest,
+				CountryCode:    request.CountryCode,
+				CaptchaID:      request.CaptchaID,
+				CaptchaToken:   request.CaptchaToken,
+			})
+			if err != nil {
+				route.WriteError(w, req, err)
+				return
+			}
+			route.WriteJSON(w, http.StatusOK, ticket)
 		})
 
 		r.Post("/api/v1/auth/mfa-setup/verify", func(w http.ResponseWriter, req *http.Request) {
