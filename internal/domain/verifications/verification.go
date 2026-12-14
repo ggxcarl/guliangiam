@@ -6,6 +6,8 @@ type Verification struct {
 	ID             string    `json:"id"`
 	OrganizationID string    `json:"organizationId"`
 	Type           string    `json:"type"`
+	Purpose        string    `json:"purpose,omitempty"`
+	UserID         string    `json:"userId,omitempty"`
 	Recipient      string    `json:"recipient"`
 	Code           string    `json:"code"`
 	Status         string    `json:"status"`

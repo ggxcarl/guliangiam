@@ -2,17 +2,17 @@ package verifications
 
 const (
 	queryGetVerificationByID = `
-SELECT id, organization_id, type, recipient, code, status, expires_at, created_at
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id::text, '')
 FROM "guliangiam".verifications
 WHERE id = $1::uuid`
 
 	queryGetVerificationByIDForOrganization = `
-SELECT id, organization_id, type, recipient, code, status, expires_at, created_at
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id::text, '')
 FROM "guliangiam".verifications
 WHERE id = $1::uuid AND organization_id = guliangiam.resolve_org_id($2)`
 
 	queryListVerifications = `
-SELECT id, organization_id, type, recipient, code, status, expires_at, created_at
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id::text, '')
 FROM "guliangiam".verifications
 WHERE (CASE WHEN $1 = '' THEN TRUE ELSE organization_id = guliangiam.resolve_org_id($1) END)
   AND ($2 = '' OR type = $2)
@@ -30,8 +30,8 @@ WHERE (CASE WHEN $1 = '' THEN TRUE ELSE organization_id = guliangiam.resolve_org
   AND ($4 = '' OR recipient ILIKE '%' || $4 || '%')`
 
 	queryCreateVerification = `
-INSERT INTO "guliangiam".verifications (id, organization_id, type, recipient, code, status, expires_at, created_at)
-VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8)`
+INSERT INTO "guliangiam".verifications (id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, user_id)
+VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, '')::uuid)`
 
 	queryUpdateVerificationStatus = `
 UPDATE "guliangiam".verifications
@@ -40,7 +40,7 @@ WHERE id = $1::uuid
   AND status = 'pending'`
 
 	queryGetActiveVerificationByRecipientAndCode = `
-SELECT id, organization_id, type, recipient, code, status, expires_at, created_at
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id::text, '')
 FROM "guliangiam".verifications
 WHERE recipient = $1
   AND code = $2
@@ -51,7 +51,7 @@ ORDER BY created_at DESC
 LIMIT 1`
 
 	queryGetActiveVerificationByRecipient = `
-SELECT id, organization_id, type, recipient, code, status, expires_at, created_at
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id::text, '')
 FROM "guliangiam".verifications
 WHERE recipient = $1
   AND type = $2

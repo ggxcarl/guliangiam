@@ -34,8 +34,8 @@ type ContactVerificationTicket struct {
 // service as the public code endpoint, whose gate is fail-close: without an
 // answer the send can never reach the provider.
 type ContactVerificationGateway interface {
-	Send(ctx context.Context, organizationID, channel, recipient, captchaID, captchaToken string) (ContactVerificationTicket, error)
-	Consume(ctx context.Context, organizationID, channel, recipient, code string) error
+	Send(ctx context.Context, organizationID, userID, channel, recipient, captchaID, captchaToken string) (ContactVerificationTicket, error)
+	Consume(ctx context.Context, organizationID, userID, channel, recipient, code string) error
 }
 
 func (s *Service) SendUserContactVerification(ctx context.Context, organizationID, userID, channel, captchaID, captchaToken string) (*ContactVerificationTicket, error) {
@@ -50,7 +50,7 @@ func (s *Service) SendUserContactVerification(ctx context.Context, organizationI
 		return nil, apperrors.NewUnavailable("contact verification provider is not configured")
 	}
 
-	ticket, err := s.ContactVerification.Send(ctx, organizationID, normalized, recipient, captchaID, captchaToken)
+	ticket, err := s.ContactVerification.Send(ctx, organizationID, userID, normalized, recipient, captchaID, captchaToken)
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +76,7 @@ func (s *Service) VerifyUserContactVerification(ctx context.Context, organizatio
 	if s.ContactVerification == nil {
 		return apperrors.NewUnavailable("contact verification provider is not configured")
 	}
-	if err := s.ContactVerification.Consume(ctx, organizationID, normalized, recipient, code); err != nil {
+	if err := s.ContactVerification.Consume(ctx, organizationID, userID, normalized, recipient, code); err != nil {
 		return err
 	}
 

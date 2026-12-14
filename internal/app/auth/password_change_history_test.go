@@ -289,7 +289,7 @@ func newHistoryStack(historyCount int) (*Service, *historyUoW) {
 		apps:          &loginTestAppRepository{apps: map[string]*applicationsdomain.Application{app.ID: app}},
 		sessions:      &historySessionRepo{},
 		tokens:        &historyTokenRepo{},
-		verifications: &historyVerificationRepo{verification: &verificationsdomain.Verification{ID: "verification-1", OrganizationID: testOrgID}},
+		verifications: &historyVerificationRepo{verification: &verificationsdomain.Verification{ID: "verification-1", OrganizationID: testOrgID, Purpose: verificationsdomain.PurposePasswordReset}},
 		records:       &historyRecordRepo{},
 		outbox:        &historyOutboxRepo{},
 		invitations:   &historyInvitationRepo{},

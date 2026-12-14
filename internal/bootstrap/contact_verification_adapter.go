@@ -6,6 +6,7 @@ import (
 
 	appusers "github.com/guliangiam/guliangiam/internal/app/users"
 	appverifications "github.com/guliangiam/guliangiam/internal/app/verifications"
+	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 )
 
 // contactVerificationAdapter bridges app/users to the verification service so
@@ -18,10 +19,12 @@ func newContactVerificationAdapter(service *appverifications.Service) appusers.C
 	return contactVerificationAdapter{service: service}
 }
 
-func (a contactVerificationAdapter) Send(ctx context.Context, organizationID, channel, recipient, captchaID, captchaToken string) (appusers.ContactVerificationTicket, error) {
+func (a contactVerificationAdapter) Send(ctx context.Context, organizationID, userID, channel, recipient, captchaID, captchaToken string) (appusers.ContactVerificationTicket, error) {
 	result, err := a.service.SendVerification(ctx, appverifications.SendVerificationCommand{
 		OrganizationID: organizationID,
 		Type:           channel,
+		Purpose:        verificationsdomain.PurposeContactVerification,
+		UserID:         userID,
 		Recipient:      recipient,
 		CaptchaID:      captchaID,
 		CaptchaToken:   captchaToken,
@@ -41,6 +44,6 @@ func (a contactVerificationAdapter) Send(ctx context.Context, organizationID, ch
 	return ticket, nil
 }
 
-func (a contactVerificationAdapter) Consume(ctx context.Context, organizationID, channel, recipient, code string) error {
-	return a.service.ConsumeVerificationCodeWithClientIP(ctx, organizationID, channel, recipient, code, "")
+func (a contactVerificationAdapter) Consume(ctx context.Context, organizationID, userID, channel, recipient, code string) error {
+	return a.service.ConsumeVerificationCodeForPurposeAndUser(ctx, organizationID, userID, channel, recipient, code, "", verificationsdomain.PurposeContactVerification)
 }

@@ -9,6 +9,8 @@ func toVerification(row verificationRow) domain.Verification {
 		ID:             row.ID,
 		OrganizationID: row.OrganizationID,
 		Type:           row.Type,
+		Purpose:        row.Purpose,
+		UserID:         row.UserID,
 		Recipient:      row.Recipient,
 		Code:           row.Code,
 		Status:         row.Status,

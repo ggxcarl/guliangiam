@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
@@ -71,7 +72,7 @@ func (s *Service) UpdateAccount(ctx context.Context, command UpdateAccountComman
 			if email == "" {
 				return apperrors.NewInvalidArgument("email is required")
 			}
-			if err := s.consumeContactVerification(ctx, tx, organization.ID, email, "email", command.VerificationCode); err != nil {
+			if err := s.consumeContactVerification(ctx, tx, organization.ID, user.ID, email, "email", command.VerificationCode); err != nil {
 				return err
 			}
 			profile.Email = email
@@ -86,7 +87,7 @@ func (s *Service) UpdateAccount(ctx context.Context, command UpdateAccountComman
 			if phone == "" {
 				return apperrors.NewInvalidArgument("phone is required")
 			}
-			if err := s.consumeContactVerification(ctx, tx, organization.ID, phone, "phone", command.VerificationCode); err != nil {
+			if err := s.consumeContactVerification(ctx, tx, organization.ID, user.ID, phone, "phone", command.VerificationCode); err != nil {
 				return err
 			}
 			profile.Phone = phone
@@ -151,13 +152,13 @@ func (s *Service) UpdateAccount(ctx context.Context, command UpdateAccountComman
 
 // consumeContactVerification 校验并消费「发给待绑定联系方式」的验证码（一次性）。
 // organizationID 绑定码的签发租户：他组织码与本组织无效码同形拒绝（BE-A-20）。
-func (s *Service) consumeContactVerification(ctx context.Context, tx appuow.UnitOfWork, organizationID, recipient, verificationType, code string) error {
+func (s *Service) consumeContactVerification(ctx context.Context, tx appuow.UnitOfWork, organizationID, userID, recipient, verificationType, code string) error {
 	code = strings.TrimSpace(code)
 	if code == "" {
 		return apperrors.NewInvalidArgument("verificationCode is required to bind a contact")
 	}
 
-	verification, err := matchVerificationCode(ctx, tx.Verifications(), organizationID, recipient, verificationType, code)
+	verification, err := matchVerificationCodeForPurpose(ctx, tx.Verifications(), organizationID, recipient, verificationType, code, verificationsdomain.PurposeContactBinding, userID)
 	if err != nil {
 		return verificationMatchError(err, "verification code is invalid or expired")
 	}

@@ -53,6 +53,21 @@ func (r *tenantBindingVerificationRepo) UpdateStatus(_ context.Context, _, _ str
 	return nil
 }
 
+func TestVerificationUserMatches(t *testing.T) {
+	if !verificationUserMatches("", nil) {
+		t.Fatal("flows without an expected subject preserve legacy matching")
+	}
+	if verificationUserMatches("", []string{"user-a"}) {
+		t.Fatal("a legacy/unbound code must not satisfy a user-specific flow")
+	}
+	if verificationUserMatches("user-b", []string{"user-a"}) {
+		t.Fatal("a code issued to another user must be rejected")
+	}
+	if !verificationUserMatches("user-a", []string{" user-a "}) {
+		t.Fatal("the expected subject should be trimmed before exact comparison")
+	}
+}
+
 func TestVerifyEmailCodeWithRepoRejectsOtherOrganizationWithoutConsuming(t *testing.T) {
 	repo := &tenantBindingVerificationRepo{verification: &verificationsdomain.Verification{
 		ID:             "verification-1",
@@ -79,7 +94,7 @@ func TestVerifyEmailPasscodeBindsResolvedOrganization(t *testing.T) {
 	defer func() { verifyEmailCode = original }()
 
 	var gotOrganizationID string
-	verifyEmailCode = func(_ context.Context, organizationID, _, _ string) error {
+	verifyEmailCode = func(_ context.Context, organizationID, _, _, _ string) error {
 		gotOrganizationID = organizationID
 		return nil
 	}
@@ -98,7 +113,7 @@ func TestServiceVerifyCodeUsesTrustedTenantScope(t *testing.T) {
 	defer func() { verifyEmailCode = original }()
 
 	var gotOrganizationID string
-	verifyEmailCode = func(_ context.Context, organizationID, _, _ string) error {
+	verifyEmailCode = func(_ context.Context, organizationID, _, _, _ string) error {
 		gotOrganizationID = organizationID
 		return nil
 	}

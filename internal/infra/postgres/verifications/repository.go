@@ -30,7 +30,7 @@ func (r Repository) scanVerification(row pgx.Row) (*domain.Verification, error) 
 	var scanned verificationRow
 	err := row.Scan(
 		&scanned.ID, &scanned.OrganizationID, &scanned.Type, &scanned.Recipient, &scanned.Code,
-		&scanned.Status, &scanned.ExpiresAt, &scanned.CreatedAt,
+		&scanned.Status, &scanned.ExpiresAt, &scanned.CreatedAt, &scanned.Purpose, &scanned.UserID,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -56,7 +56,7 @@ func (r Repository) List(ctx context.Context, query domain.ListQuery) ([]*domain
 		var row verificationRow
 		if err := rows.Scan(
 			&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-			&row.Status, &row.ExpiresAt, &row.CreatedAt,
+			&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -79,7 +79,7 @@ func (r Repository) Create(ctx context.Context, verification *domain.Verificatio
 	_, err := r.db.Exec(ctx, queryCreateVerification,
 		verification.ID, verification.OrganizationID, verification.Type,
 		verification.Recipient, verification.Code, verification.Status,
-		verification.ExpiresAt, verification.CreatedAt,
+		verification.ExpiresAt, verification.CreatedAt, verification.Purpose, verification.UserID,
 	)
 	return err
 }
@@ -104,7 +104,7 @@ func (r Repository) GetActiveByRecipientAndCode(ctx context.Context, recipient, 
 	var row verificationRow
 	err := r.db.QueryRow(ctx, queryGetActiveVerificationByRecipientAndCode, recipient, code, verificationType).Scan(
 		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-		&row.Status, &row.ExpiresAt, &row.CreatedAt,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -124,7 +124,7 @@ func (r Repository) GetActiveByRecipient(ctx context.Context, recipient, verific
 	var row verificationRow
 	err := r.db.QueryRow(ctx, queryGetActiveVerificationByRecipient, recipient, verificationType).Scan(
 		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-		&row.Status, &row.ExpiresAt, &row.CreatedAt,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {

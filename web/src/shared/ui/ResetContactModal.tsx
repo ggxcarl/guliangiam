@@ -172,6 +172,7 @@ const ResetContactModal: FC<ResetContactModalProps> = ({
             method: "POST",
             body: JSON.stringify({
               organizationId,
+              purpose: "contact_binding",
               type: mode === "email" ? "email" : "phone",
               recipient,
               captchaId: answer.captchaId,
@@ -207,6 +208,7 @@ const ResetContactModal: FC<ResetContactModalProps> = ({
             type: mode === "email" ? "email" : "phone",
             recipient,
             code,
+            purpose: "contact_binding",
           }),
         });
       } catch {

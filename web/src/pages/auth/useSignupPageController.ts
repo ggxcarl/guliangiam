@@ -191,6 +191,7 @@ export function useSignupPageController() {
           await sendVerificationCode({
             organizationId: entryOrganizationSlug,
             applicationId: application?.id,
+            purpose: "signup",
             dest,
             type: email ? "email" : "phone",
             countryCode: email ? undefined : countryCode,

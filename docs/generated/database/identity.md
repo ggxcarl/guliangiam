@@ -1650,6 +1650,8 @@
 | id | UUID | UUID | CHAR(36) | 否 | — | — | 否 | — |
 | organization_id | UUID | UUID | CHAR(36) | 否 | — | — | 否 | — |
 | type | TEXT | TEXT | TEXT | 否 | — | — | 否 | — |
+| purpose | VARCHAR(32) | VARCHAR(32) | VARCHAR(32) | 否 | '' | Flow binding: login, mfa, mfa_setup, password_reset, signup, contact_binding, contact_verification, general; empty only for pre-purpose legacy rows | 否 | — |
+| user_id | UUID | UUID | CHAR(36) | 是 | — | Optional subject binding for user-specific ceremonies such as management contact verification | 否 | — |
 | recipient | TEXT | TEXT | TEXT | 否 | — | — | 否 | — |
 | code | TEXT | TEXT | TEXT | 否 | — | — | 否 | — |
 | status | VARCHAR(64) | VARCHAR(64) | VARCHAR(64) | 否 | 'pending' | — | 否 | — |
@@ -1678,6 +1680,7 @@
 | fk_verifications_organization_id_organizations | organization_id | guliangiam.organizations | id | CASCADE | — |
 | fk_verifications_application_id_applications | application_id | guliangiam.applications | id | CASCADE | — |
 | fk_verifications_provider_id_providers | provider_id | guliangiam.providers | id | CASCADE | — |
+| fk_verifications_user_id_users | user_id | guliangiam.users | id | CASCADE | — |
 
 ## guliangiam.web3_identity_mappings
 

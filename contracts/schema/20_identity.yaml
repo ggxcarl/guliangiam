@@ -2065,6 +2065,15 @@ columns:
 - name: type
   type: TEXT
   nullable: false
+- name: purpose
+  type: VARCHAR(32)
+  nullable: false
+  default: ''''''
+  comment: "Flow binding: login, mfa, mfa_setup, password_reset, signup, contact_binding, contact_verification, general; empty only for pre-purpose legacy rows"
+- name: user_id
+  type: UUID
+  nullable: true
+  comment: "Optional subject binding for user-specific ceremonies such as management contact verification"
 - name: recipient
   type: TEXT
   nullable: false
@@ -2118,6 +2127,9 @@ fk_constraints:
   on_delete: CASCADE
 - column: provider_id
   ref_table: guliangiam.providers
+  on_delete: CASCADE
+- column: user_id
+  ref_table: guliangiam.users
   on_delete: CASCADE
 ---
 table_name: guliangiam.captcha_providers

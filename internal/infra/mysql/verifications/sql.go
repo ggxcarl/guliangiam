@@ -11,13 +11,13 @@ const btVerifications = "`verifications`"
 
 // queryGetVerificationByID: id(1)
 const queryGetVerificationByID = `
-SELECT id, organization_id, type, recipient, code, status, expires_at, created_at
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id, '')
 FROM ` + btVerifications + `
 WHERE id = ?`
 
 // queryGetVerificationByIDForOrganization: id(1)、organization_id(2)
 const queryGetVerificationByIDForOrganization = `
-SELECT id, organization_id, type, recipient, code, status, expires_at, created_at
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id, '')
 FROM ` + btVerifications + `
 WHERE id = ? AND organization_id = ?`
 
@@ -30,7 +30,7 @@ WHERE id = ? AND organization_id = ?`
 //	limit, offset                                            → 2
 //	总计：11
 const queryListVerifications = `
-SELECT id, organization_id, type, recipient, code, status, expires_at, created_at
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id, '')
 FROM ` + btVerifications + `
 WHERE (CASE WHEN ? = '' THEN TRUE ELSE organization_id = ? END)
   AND (? = '' OR type = ?)
@@ -48,9 +48,9 @@ WHERE (CASE WHEN ? = '' THEN TRUE ELSE organization_id = ? END)
   AND (? = '' OR status = ?)
   AND (? = '' OR recipient LIKE CONCAT('%', ?, '%'))`
 
-// queryCreateVerification: 8 个占位符
+// queryCreateVerification: 10 个占位符
 const queryCreateVerification = `
-INSERT INTO ` + btVerifications + ` (id, organization_id, type, recipient, code, status, expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+INSERT INTO ` + btVerifications + ` (id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, ''))`
 
 // queryUpdateVerificationStatus: status(1), id(1) → 2
 // WHERE 要求旧值 status='pending' → 让一次性码真正一次性
@@ -62,7 +62,7 @@ WHERE id = ?
 
 // queryGetActiveVerificationByRecipientAndCode: recipient(1), code(1), type(1) → 3
 const queryGetActiveVerificationByRecipientAndCode = `
-SELECT id, organization_id, type, recipient, code, status, expires_at, created_at
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id, '')
 FROM ` + btVerifications + `
 WHERE recipient = ?
   AND code = ?
@@ -74,7 +74,7 @@ LIMIT 1`
 
 // queryGetActiveVerificationByRecipient: recipient(1), type(1) → 2
 const queryGetActiveVerificationByRecipient = `
-SELECT id, organization_id, type, recipient, code, status, expires_at, created_at
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id, '')
 FROM ` + btVerifications + `
 WHERE recipient = ?
   AND type = ?

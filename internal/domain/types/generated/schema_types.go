@@ -2821,6 +2821,8 @@ type Verifications struct {
 	ID             string    `db:"id"`              // NOT NULL
 	OrganizationID string    `db:"organization_id"` // NOT NULL
 	Type           string    `db:"type"`            // NOT NULL
+	Purpose        string    `db:"purpose"`         // NOT NULL
+	UserID         *string   `db:"user_id"`         // nullable
 	Recipient      string    `db:"recipient"`       // NOT NULL
 	Code           string    `db:"code"`            // NOT NULL
 	Status         string    `db:"status"`          // NOT NULL

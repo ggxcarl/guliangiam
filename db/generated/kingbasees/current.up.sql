@@ -1807,6 +1807,8 @@ CREATE TABLE IF NOT EXISTS guliangiam.verifications (
     id UUID NOT NULL PRIMARY KEY,
     organization_id UUID NOT NULL,
     type TEXT NOT NULL,
+    purpose VARCHAR(32) NOT NULL DEFAULT '',
+    user_id UUID,
     recipient TEXT NOT NULL,
     code TEXT NOT NULL,
     status VARCHAR(64) NOT NULL DEFAULT 'pending',
@@ -1816,12 +1818,15 @@ CREATE TABLE IF NOT EXISTS guliangiam.verifications (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT fk_verifications_organization_id_organizations FOREIGN KEY (organization_id) REFERENCES guliangiam.organizations(id) ON DELETE CASCADE,
     CONSTRAINT fk_verifications_application_id_applications FOREIGN KEY (application_id) REFERENCES guliangiam.applications(id) ON DELETE CASCADE,
-    CONSTRAINT fk_verifications_provider_id_providers FOREIGN KEY (provider_id) REFERENCES guliangiam.providers(id) ON DELETE CASCADE
+    CONSTRAINT fk_verifications_provider_id_providers FOREIGN KEY (provider_id) REFERENCES guliangiam.providers(id) ON DELETE CASCADE,
+    CONSTRAINT fk_verifications_user_id_users FOREIGN KEY (user_id) REFERENCES guliangiam.users(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_verifications_org_created_at_desc ON guliangiam.verifications (organization_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_verifications_recipient ON guliangiam.verifications (recipient);
 CREATE INDEX IF NOT EXISTS idx_verifications_type_status ON guliangiam.verifications (type, status);
 CREATE INDEX IF NOT EXISTS idx_verifications_recipient_code_type_pending ON guliangiam.verifications (recipient, code, type) WHERE status = 'pending';
+COMMENT ON COLUMN guliangiam.verifications.purpose IS 'Flow binding: login, mfa, mfa_setup, password_reset, signup, contact_binding, contact_verification, general; empty only for pre-purpose legacy rows';
+COMMENT ON COLUMN guliangiam.verifications.user_id IS 'Optional subject binding for user-specific ceremonies such as management contact verification';
 COMMENT ON COLUMN guliangiam.verifications.application_id IS 'Application context used when the code was sent; drives provider resend resolution';
 COMMENT ON COLUMN guliangiam.verifications.provider_id IS 'Unified provider selected for this send (application binding or organization fallback)';
 ALTER TABLE guliangiam.verifications ENABLE ROW LEVEL SECURITY;

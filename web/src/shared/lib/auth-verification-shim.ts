@@ -23,10 +23,20 @@ import { AUTH_VERIFICATION_CODE_SEND } from "@/shared/api/paths";
  * (`86` / `+86`); a local number without either is rejected instead of being
  * sent as an unprefixed recipient.
  */
+export type PublicVerificationPurpose =
+  | "login"
+  | "mfa"
+  | "mfa_setup"
+  | "password_reset"
+  | "signup"
+  | "contact_binding";
+
 export async function sendVerificationCode(values: {
   organizationId: string;
   /** 当前登录/注册的应用；后端据此优先使用该应用绑定的短信/邮件提供商。 */
   applicationId?: string;
+  /** 必须与后续消费流程一致；未知值由后端归一为 general。 */
+  purpose?: PublicVerificationPurpose;
   dest: string;
   type: "email" | "phone";
   countryCode?: string;
@@ -48,6 +58,7 @@ export async function sendVerificationCode(values: {
     body: JSON.stringify({
       organizationId: values.organizationId,
       applicationId: values.applicationId || undefined,
+      purpose: values.purpose,
       type: values.type,
       recipient,
       captchaToken: values.captchaToken,

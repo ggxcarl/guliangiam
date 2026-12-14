@@ -21,6 +21,7 @@ func issuedMfaCode(t *testing.T, service *Service, repo *fakeVerificationRepo) s
 	_, err := service.SendVerification(context.Background(), SendVerificationCommand{
 		OrganizationID: testOrganizationID,
 		Type:           VerificationTypePhone,
+		Purpose:        verificationsdomain.PurposeMFASetup,
 		Recipient:      mfaCodeRecipient,
 	})
 	require.NoError(t, err)

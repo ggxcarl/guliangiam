@@ -2817,6 +2817,8 @@ export type Verifications = {
   id: string; // NOT NULL
   organization_id: string; // NOT NULL
   type: string; // NOT NULL
+  purpose: string; // NOT NULL
+  user_id: string | null;
   recipient: string; // NOT NULL
   code: string; // NOT NULL
   status: string; // NOT NULL

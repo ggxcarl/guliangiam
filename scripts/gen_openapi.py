@@ -3681,25 +3681,65 @@ def generate_component_schemas():
           type: string""",
         "SendVerificationCodeRequest": """      type: object
       required:
-        - dest
+        - recipient
         - type
       properties:
-        dest:
+        organizationId:
+          type: string
+          description: Tenant slug or UUID; ignored in favour of trusted TenantScope when one exists.
+        applicationId:
           type: string
         type:
           type: string
           enum:
             - email
-            - sms""",
+            - phone
+        purpose:
+          type: string
+          description: Public flow label. contact_binding requires an authenticated self-service session. Unknown values normalize to general.
+          enum:
+            - login
+            - mfa
+            - mfa_setup
+            - password_reset
+            - signup
+            - contact_binding
+        recipient:
+          type: string
+          description: Email address or E.164 phone number.
+        captchaToken:
+          type: string
+        captchaId:
+          type: string""",
         "VerifyVerificationCodeRequest": """      type: object
       required:
-        - dest
+        - recipient
         - code
+        - type
       properties:
-        dest:
+        organizationId:
+          type: string
+          description: Never widens the trusted tenant resolved by middleware.
+        applicationId:
+          type: string
+        type:
+          type: string
+          enum:
+            - email
+            - phone
+        recipient:
           type: string
         code:
-          type: string""",
+          type: string
+        purpose:
+          type: string
+          enum:
+            - login
+            - mfa
+            - mfa_setup
+            - password_reset
+            - signup
+            - contact_binding""",
         "CreateTicketRequest": """      type: object
       required:
         - title

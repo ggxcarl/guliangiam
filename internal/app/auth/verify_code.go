@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 
+	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
@@ -25,11 +26,11 @@ func (s *Service) VerifyCode(ctx context.Context, cmd VerifyCodeCommand) error {
 	organizationID := tenantctx.TenantScopeFromContext(ctx).OrganizationID
 	switch cmd.Type {
 	case contactEmail:
-		if err := verifyEmailCode(ctx, organizationID, cmd.Dest, cmd.Code); err != nil {
+		if err := verifyEmailCode(ctx, organizationID, cmd.Dest, cmd.Code, verificationsdomain.PurposeGeneral); err != nil {
 			return err
 		}
 	case contactSMS:
-		if err := verifySmsCode(ctx, organizationID, cmd.Phone, cmd.CountryCode, cmd.Code); err != nil {
+		if err := verifySmsCode(ctx, organizationID, cmd.Phone, cmd.CountryCode, cmd.Code, verificationsdomain.PurposeGeneral); err != nil {
 			return err
 		}
 	default:

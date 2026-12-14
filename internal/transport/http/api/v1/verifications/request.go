@@ -16,10 +16,14 @@ type SendVerificationCodeRequest struct {
 	// through a dedicated provider account.
 	ApplicationID string `json:"applicationId,omitempty"`
 	Type          string `json:"type"`
-	Recipient     string `json:"recipient"`
-	CaptchaToken  string `json:"captchaToken,omitempty"`
-	CaptchaID     string `json:"captchaId,omitempty"`
-	ClientIP      string `json:"-"` // set from HTTP request, not from JSON body
+	// Purpose identifies the public flow requesting delivery. It is normalized
+	// against a closed allowlist server-side; authenticated/admin flows use
+	// fixed internal purposes and never trust this field for authorization.
+	Purpose      string `json:"purpose,omitempty"`
+	Recipient    string `json:"recipient"`
+	CaptchaToken string `json:"captchaToken,omitempty"`
+	CaptchaID    string `json:"captchaId,omitempty"`
+	ClientIP     string `json:"-"` // set from HTTP request, not from JSON body
 }
 
 type VerifyCodeRequest struct {
@@ -33,5 +37,9 @@ type VerifyCodeRequest struct {
 	// ApplicationID is accepted for symmetry with the send request; verification
 	// itself resolves the provider from the binding recorded at send time.
 	ApplicationID string `json:"applicationId,omitempty"`
-	ClientIP      string `json:"-"` // set from HTTP request, not from JSON body
+	// Purpose selects the same public flow label supplied at send time. It is
+	// not an authorization capability; internal flows never accept it from this
+	// request type. Empty/general preserves the generic verify-modal contract.
+	Purpose  string `json:"purpose,omitempty"`
+	ClientIP string `json:"-"` // set from HTTP request, not from JSON body
 }

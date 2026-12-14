@@ -11,6 +11,7 @@ import (
 	mfachallengedomain "github.com/guliangiam/guliangiam/internal/domain/mfachallenges"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
+	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/platform/phonefmt"
 )
@@ -199,7 +200,7 @@ func verifyLoginOtp(ctx context.Context, organizationID string, user *userdomain
 		return genericLoginFailureError()
 	}
 	if err := consumeLoginVerificationCode(ctx, organizationID, tableType, recipient,
-		strings.TrimSpace(command.VerificationCode), command.IPAddress); err != nil {
+		strings.TrimSpace(command.VerificationCode), command.IPAddress, verificationsdomain.PurposeLogin); err != nil {
 		if typed, ok := err.(*apperrors.Error); ok {
 			switch typed.Code {
 			case apperrors.CodeTooManyRequests, apperrors.CodeUnimplemented, apperrors.CodeInternal:

@@ -18,25 +18,27 @@ type recordingContactGateway struct {
 	sent         int
 }
 
-func (g *recordingContactGateway) Send(_ context.Context, _, _, _, captchaID, captchaToken string) (ContactVerificationTicket, error) {
+func (g *recordingContactGateway) Send(_ context.Context, _, _, _, _, captchaID, captchaToken string) (ContactVerificationTicket, error) {
 	g.sent++
 	g.captchaID = captchaID
 	g.captchaToken = captchaToken
 	return ContactVerificationTicket{Channel: "email", ExpiresAt: time.Now().Add(time.Minute)}, nil
 }
 
-func (g *recordingContactGateway) Consume(_ context.Context, _, _, _, _ string) error { return nil }
+func (g *recordingContactGateway) Consume(_ context.Context, _, _, _, _, _ string) error { return nil }
 
 type recordingConsumeContactGateway struct {
 	recordingContactGateway
 	organizationID string
+	userID         string
 	channel        string
 	recipient      string
 	code           string
 }
 
-func (g *recordingConsumeContactGateway) Consume(_ context.Context, organizationID, channel, recipient, code string) error {
+func (g *recordingConsumeContactGateway) Consume(_ context.Context, organizationID, userID, channel, recipient, code string) error {
 	g.organizationID = organizationID
+	g.userID = userID
 	g.channel = channel
 	g.recipient = recipient
 	g.code = code
@@ -68,9 +70,9 @@ func TestVerifyUserContactVerification_MarksOnlyMatchingChannel(t *testing.T) {
 	if err := svc.VerifyUserContactVerification(context.Background(), testOrganizationID, testUserID, " EMAIL ", "123456"); err != nil {
 		t.Fatalf("VerifyUserContactVerification: %v", err)
 	}
-	if gateway.organizationID != testOrganizationID || gateway.channel != "email" ||
+	if gateway.organizationID != testOrganizationID || gateway.userID != testUserID || gateway.channel != "email" ||
 		gateway.recipient != user.Profile.Email || gateway.code != "123456" {
-		t.Fatalf("gateway consume = (%q,%q,%q,%q)", gateway.organizationID, gateway.channel, gateway.recipient, gateway.code)
+		t.Fatalf("gateway consume = (%q,%q,%q,%q,%q)", gateway.organizationID, gateway.userID, gateway.channel, gateway.recipient, gateway.code)
 	}
 	if markedUser != testUserID || markedOrg != testOrganizationID || markedChannel != "email" || markedRecipient != user.Profile.Email {
 		t.Fatalf("mark contact = (%q,%q,%q,%q)", markedUser, markedOrg, markedChannel, markedRecipient)
@@ -106,7 +108,7 @@ func TestVerifyUserContactVerification_DoesNotMarkWhenCodeConsumeFails(t *testin
 
 type failingConsumeContactGateway struct{ recordingContactGateway }
 
-func (g *failingConsumeContactGateway) Consume(context.Context, string, string, string, string) error {
+func (g *failingConsumeContactGateway) Consume(context.Context, string, string, string, string, string) error {
 	return apperrors.NewUnauthorized("invalid code")
 }
 

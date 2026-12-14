@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-14 **fix(auth/users)：验证码用途与账号主体绑定**：V30 为 `verifications` 增加 `purpose` 与可空 `user_id`（含用户 FK），公共发码/验码使用封闭用途白名单，登录、登录 MFA、MFA 启用、密码重置、注册、自助换绑和管理员联系方式验证分别使用固定用途；历史空用途码仅允许 general，不能进入高权限流程。自助换绑与管理端联系方式验证额外要求存储 `user_id` 与可信会话/目标用户一致，防止同地址多账号串用；`contact_binding` 公共发码/验码要求已登录主体，请求体不能选择他人 user。前端六个发码入口与 OpenAPI 的旧 `dest/sms` 模型同步修正。目标 Go、前端相关测试与 typecheck、分层/模块边界、Schema/OpenAPI/迁移链静态门禁通过；真实 PG/MySQL 迁移与 HTTP、provider、并发/跨应用和历史码观测仍未完成，`OPEN-API-115` 保持 open。
+
 - 2026-12-14 **fix(auth/verifications)：公共验证码校验绑定可信租户上下文**：`/api/v1/auth/verification-code/verify` 不再让请求体 `organizationId` 覆盖中间件解析出的租户；存在可信 TenantScope 时一律以 scope 为准，只有无租户上下文的嵌入调用保留 legacy 应用行为。新增 scope 解析测试，verifications 与 app/verifications 全量测试通过。静态审查同时确认验证码缺少 purpose/flow/user 维度，登录、MFA、重置和联系方式绑定共用码池；该用途隔离缺口及匿名发送端组织选择已登记 `OPEN-API-115`，未在本批声称完成。
 
 - 2026-12-14 **fix(resources)：上传与读取权限跟随业务对象**：上传端点不再把所有表单统一钉在 `resources:write`，而是按已知 tag 选择 `users:write`/`tickets:write`/`products:write`，未知 tag 保持 `resources:write`；对象读取对非上传者按 `users`/`tickets`/`resources` 分别校验 read，并在资源查询前完成跨租户 ScopeAuthorizer。新增中间件与对象处理器正负矩阵，证明仅持有泛资源写权限不能上传工单附件、非 owner 无业务读权限不能下载证件/工单。真实普通用户 HTTP、历史对象业务归属与读取审计仍由 `OPEN-API-114` 跟踪。

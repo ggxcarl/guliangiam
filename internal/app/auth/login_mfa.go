@@ -10,6 +10,7 @@ import (
 	mfachallengedomain "github.com/guliangiam/guliangiam/internal/domain/mfachallenges"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
+	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	"github.com/guliangiam/guliangiam/internal/platform/auditdenial"
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
 	"github.com/guliangiam/guliangiam/internal/platform/crypto"
@@ -214,7 +215,7 @@ func verifyEmailPasscode(ctx context.Context, organization *orgdomain.Organizati
 	if organization != nil {
 		organizationID = organization.ID
 	}
-	return verifyEmailCode(ctx, organizationID, dest, passcode)
+	return verifyEmailCode(ctx, organizationID, dest, passcode, verificationsdomain.PurposeMFA)
 }
 
 func verifySmsPasscode(ctx context.Context, organization *orgdomain.Organization, user *userdomain.User, passcode string) error {
@@ -226,7 +227,7 @@ func verifySmsPasscode(ctx context.Context, organization *orgdomain.Organization
 	if organization != nil {
 		organizationID = organization.ID
 	}
-	return verifySmsCode(ctx, organizationID, phone, user.Profile.CountryCode, passcode)
+	return verifySmsCode(ctx, organizationID, phone, user.Profile.CountryCode, passcode, verificationsdomain.PurposeMFA)
 }
 
 func verifyPushMfa(ctx context.Context, tx appuow.UnitOfWork, organization *orgdomain.Organization, challenge *mfachallengedomain.Challenge, user *userdomain.User, methods []userdomain.UserMfaMethod, now time.Time, pushNotifier PushNotifier, ipAddress string) (loginMfaVerificationResult, error) {

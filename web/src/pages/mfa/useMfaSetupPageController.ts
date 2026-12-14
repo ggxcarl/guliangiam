@@ -255,6 +255,7 @@ export function useMfaSetupPageController() {
       if (captcha.required && !answer?.token) throw new Error(tr("mfa.captchaRequired"));
       return sendVerificationCode({
         organizationId,
+        purpose: "mfa_setup",
         dest,
         type: mfaType === "email" ? "email" : "phone",
         countryCode:

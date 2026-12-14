@@ -1127,6 +1127,8 @@ CREATE TABLE IF NOT EXISTS `verifications` (
     `id` CHAR(36) NOT NULL PRIMARY KEY,
     `organization_id` CHAR(36) NOT NULL,
     `type` TEXT NOT NULL,
+    `purpose` VARCHAR(32) NOT NULL DEFAULT '' COMMENT 'Flow binding: login, mfa, mfa_setup, password_reset, signup, contact_binding, contact_verification, general; empty only for pre-purpose legacy rows',
+    `user_id` CHAR(36) COMMENT 'Optional subject binding for user-specific ceremonies such as management contact verification',
     `recipient` TEXT NOT NULL,
     `code` TEXT NOT NULL,
     `status` VARCHAR(64) NOT NULL DEFAULT 'pending',
@@ -1136,7 +1138,8 @@ CREATE TABLE IF NOT EXISTS `verifications` (
     `created_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     CONSTRAINT fk_verifications_organization_id_organizations FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE,
     CONSTRAINT fk_verifications_application_id_applications FOREIGN KEY (`application_id`) REFERENCES `applications`(`id`) ON DELETE CASCADE,
-    CONSTRAINT fk_verifications_provider_id_providers FOREIGN KEY (`provider_id`) REFERENCES `providers`(`id`) ON DELETE CASCADE
+    CONSTRAINT fk_verifications_provider_id_providers FOREIGN KEY (`provider_id`) REFERENCES `providers`(`id`) ON DELETE CASCADE,
+    CONSTRAINT fk_verifications_user_id_users FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 SET @_idx_exists := (SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'verifications' AND INDEX_NAME = 'idx_verifications_org_created_at_desc' LIMIT 1);
 SET @_sql := IF(@_idx_exists IS NULL, 'CREATE INDEX `idx_verifications_org_created_at_desc` ON `verifications` (`organization_id`, `created_at`)', 'SELECT 1');

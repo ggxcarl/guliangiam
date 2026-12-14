@@ -106,6 +106,9 @@ var schemaDDLV28 string
 //go:embed schema_sql/V29__resources_resources.sql
 var schemaDDLV29 string
 
+//go:embed schema_sql/V30__verifications_verifications.sql
+var schemaDDLV30 string
+
 //go:embed rollback_sql/V27__add_session_credentials.down.sql
 var schemaDownV27 string
 
@@ -196,6 +199,7 @@ var migrations = []db.Migration{
 	{Kind: db.KindStructure, Version: 27, Name: "add_session_credentials", SQL: schemaDDLV27, DownSQL: schemaDownV27},
 	{Kind: db.KindStructure, Version: 28, Name: "app_form_config", SQL: schemaDDLV28},
 	{Kind: db.KindStructure, Version: 29, Name: "resources_resources", SQL: schemaDDLV29},
+	{Kind: db.KindStructure, Version: 30, Name: "verifications_verifications", SQL: schemaDDLV30},
 	{Kind: db.KindData, Version: 1, Name: "guliangiam_seed_init", SQL: seedDML},
 	{Kind: db.KindData, Version: 2, Name: "admin_profile_enrich", SQL: dataEnrichV2},
 }

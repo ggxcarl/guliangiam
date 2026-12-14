@@ -203,7 +203,9 @@ func wireAuthSecurity(
 	)
 	// Login one-time-code channel shares the verification service so expiry,
 	// one-time consumption and recipient/per-IP rate limits stay identical.
-	appauth.WireLoginVerificationConsumer(verificationService.ConsumeVerificationCodeWithClientIP)
+	appauth.WireLoginVerificationConsumer(func(ctx context.Context, organizationID, verificationType, recipient, code, clientIP, purpose string) error {
+		return verificationService.ConsumeVerificationCodeForPurpose(ctx, organizationID, verificationType, recipient, code, clientIP, purpose)
+	})
 	// 事务内码匹配（重置/注册/联系方式绑定）与服务侧消费共用同一失败预算
 	// （「失败 3 次即失效该码」，B06）。
 	appauth.WireVerificationAttemptLimiter(verificationService.RateLimiter)

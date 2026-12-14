@@ -25,6 +25,8 @@ type verificationRow struct {
 	ID             string
 	OrganizationID string
 	Type           string
+	Purpose        string
+	UserID         string
 	Recipient      string
 	Code           string
 	Status         string
@@ -46,7 +48,7 @@ func (r Repository) scanVerification(scanner interface{ Scan(...any) error }) (*
 	var row verificationRow
 	if err := scanner.Scan(
 		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-		&row.Status, &row.ExpiresAt, &row.CreatedAt,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID,
 	); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, apperrors.NewNotFound("verification not found")
@@ -87,7 +89,7 @@ func (r Repository) List(ctx context.Context, query domain.ListQuery) ([]*domain
 		var row verificationRow
 		if err := rows.Scan(
 			&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-			&row.Status, &row.ExpiresAt, &row.CreatedAt,
+			&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -105,7 +107,7 @@ func (r Repository) Create(ctx context.Context, verification *domain.Verificatio
 	_, err := r.db.ExecContext(ctx, queryCreateVerification,
 		verification.ID, verification.OrganizationID, verification.Type,
 		verification.Recipient, verification.Code, verification.Status,
-		verification.ExpiresAt, verification.CreatedAt,
+		verification.ExpiresAt, verification.CreatedAt, verification.Purpose, verification.UserID,
 	)
 	return err
 }
@@ -134,7 +136,7 @@ func (r Repository) GetActiveByRecipientAndCode(ctx context.Context, recipient, 
 		recipient, code, verificationType,
 	).Scan(
 		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-		&row.Status, &row.ExpiresAt, &row.CreatedAt,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -151,7 +153,7 @@ func (r Repository) GetActiveByRecipient(ctx context.Context, recipient, verific
 	var row verificationRow
 	err := r.db.QueryRowContext(ctx, queryGetActiveVerificationByRecipient, recipient, verificationType).Scan(
 		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-		&row.Status, &row.ExpiresAt, &row.CreatedAt,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -194,6 +196,8 @@ func toVerification(row verificationRow) domain.Verification {
 		ID:             row.ID,
 		OrganizationID: row.OrganizationID,
 		Type:           row.Type,
+		Purpose:        row.Purpose,
+		UserID:         row.UserID,
 		Recipient:      row.Recipient,
 		Code:           row.Code,
 		Status:         row.Status,

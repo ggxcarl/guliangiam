@@ -479,7 +479,7 @@ func TestLoginRadiusOtpFirstFactorIsConsumedOnce(t *testing.T) {
 				providerRepo:        &radiusLoginProviderRepository{config: &providerdomain.ProviderConfig{ProviderID: "radius-provider-1"}},
 			}
 			otpCalls := 0
-			withLoginVerificationConsumer(t, func(context.Context, string, string, string, string, string) error {
+			withLoginVerificationConsumer(t, func(context.Context, string, string, string, string, string, string) error {
 				otpCalls++
 				if otpCalls > 1 {
 					return apperrors.NewUnauthorized("one-time code already consumed")

@@ -15,6 +15,7 @@ import (
 	sessionsdomain "github.com/guliangiam/guliangiam/internal/domain/sessions"
 	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
+	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
@@ -270,8 +271,9 @@ func (s *Service) ResetPassword(ctx context.Context, command ResetPasswordComman
 	err = s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
 		// Verify the verification code WITHIN the transaction to prevent TOCTOU attacks.
 		// A concurrent request cannot consume the same code between validation and consumption.
-		verification, err := matchVerificationCode(
+		verification, err := matchVerificationCodeForPurpose(
 			ctx, tx.Verifications(), organization.ID, recipient, vType, strings.TrimSpace(command.VerificationCode),
+			verificationsdomain.PurposePasswordReset,
 		)
 		if err != nil {
 			return classifyResetVerificationError(err)
@@ -619,8 +621,9 @@ func (s *Service) Signup(ctx context.Context, command SignupCommand) (*SignupRes
 			if recipient == "" {
 				return apperrors.NewInvalidArgument("email or phone is required when providing a verification code")
 			}
-			verification, err := matchVerificationCode(
+			verification, err := matchVerificationCodeForPurpose(
 				ctx, tx.Verifications(), organization.ID, recipient, vType, strings.TrimSpace(command.VerificationCode),
+				verificationsdomain.PurposeSignup,
 			)
 			if err != nil {
 				return verificationMatchError(err, "verification code is invalid or expired")

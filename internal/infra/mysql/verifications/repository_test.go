@@ -21,6 +21,7 @@ var (
 	fixedExpiry = time.Date(2026, 9, 25, 10, 0, 0, 0, time.UTC)
 	testOrgID   = "00000000-0000-0000-0000-000000000001"
 	testVerID   = "00000000-0000-0000-0000-000000000002"
+	testUserID  = "00000000-0000-0000-0000-000000000003"
 )
 
 func newMockDB(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
@@ -30,17 +31,17 @@ func newMockDB(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
 	return db, mock
 }
 
-// verCols: 8 列
+// verCols: 10 列，顺序与 sql.go 的 SELECT 一致。
 func verCols() []string {
 	return []string{
-		"id", "organization_id", "type", "recipient", "code", "status", "expires_at", "created_at",
+		"id", "organization_id", "type", "recipient", "code", "status", "expires_at", "created_at", "purpose", "user_id",
 	}
 }
 
 func newVerRow() []driver.Value {
 	return []driver.Value{
 		testVerID, testOrgID, "email", "user@example.com", "123456", "pending",
-		fixedExpiry, fixedNow,
+		fixedExpiry, fixedNow, "general", testUserID,
 	}
 }
 
@@ -60,6 +61,7 @@ func TestRepository_GetByID_Found(t *testing.T) {
 	assert.NotNil(t, v)
 	assert.Equal(t, testVerID, v.ID)
 	assert.Equal(t, "pending", v.Status)
+	assert.Equal(t, testUserID, v.UserID)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -172,7 +174,7 @@ func TestRepository_Create(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(queryCreateVerification)).
 		WithArgs(
 			testVerID, testOrgID, "email", "user@example.com", "123456", "pending",
-			fixedExpiry, fixedNow,
+			fixedExpiry, fixedNow, "general", testUserID,
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
@@ -181,6 +183,8 @@ func TestRepository_Create(t *testing.T) {
 		ID:             testVerID,
 		OrganizationID: testOrgID,
 		Type:           "email",
+		Purpose:        "general",
+		UserID:         testUserID,
 		Recipient:      "user@example.com",
 		Code:           "123456",
 		Status:         "pending",

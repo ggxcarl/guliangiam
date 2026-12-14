@@ -117,6 +117,7 @@ describe("ResetContactModal 发码弹框门", () => {
     expect(path).toBe("/api/v1/auth/verification-code/send");
     expect(JSON.parse(init.body)).toMatchObject({
       organizationId: "org-1",
+      purpose: "contact_binding",
       type: "email",
       recipient: "user@example.com",
       captchaId: "cap-1",
