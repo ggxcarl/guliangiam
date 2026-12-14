@@ -98,19 +98,20 @@ func TestPatchUserRequest_ToCommand(t *testing.T) {
 func TestUpdateUserProfileRequest_ToCommand(t *testing.T) {
 	t.Run("maps_all_fields", func(t *testing.T) {
 		r := UpdateUserProfileRequest{
-			DisplayName: "Updated Name",
-			FirstName:   "First",
-			LastName:    "Last",
-			Email:       "updated@example.com",
-			Phone:       "+8613800138001",
-			CountryCode: "CN",
-			Region:      "Beijing",
-			Gender:      "female",
-			Bio:         "Updated bio",
-			RealName:    "Zhang San",
-			IDCardType:  "idcard",
-			IDCard:      "110101199001011234",
-			Properties:  map[string]any{"theme": "dark"},
+			DisplayName:      "Updated Name",
+			FirstName:        "First",
+			LastName:         "Last",
+			Email:            "updated@example.com",
+			Phone:            "+8613800138001",
+			VerificationCode: "123456",
+			CountryCode:      "CN",
+			Region:           "Beijing",
+			Gender:           "female",
+			Bio:              "Updated bio",
+			RealName:         "Zhang San",
+			IDCardType:       "idcard",
+			IDCard:           "110101199001011234",
+			Properties:       map[string]any{"theme": "dark"},
 		}
 
 		cmd := r.toCommand("user-001")
@@ -118,6 +119,7 @@ func TestUpdateUserProfileRequest_ToCommand(t *testing.T) {
 		assert.Equal(t, "user-001", cmd.UserID)
 		assert.Equal(t, "Updated Name", cmd.DisplayName)
 		assert.Equal(t, "updated@example.com", cmd.Email)
+		assert.Equal(t, "123456", cmd.VerificationCode)
 		assert.Equal(t, "Zhang San", cmd.RealName)
 		assert.Equal(t, "idcard", cmd.IDCardType)
 		assert.Equal(t, map[string]any{"theme": "dark"}, cmd.Properties)

@@ -21,7 +21,7 @@ func TestCountLoginContactsPassesOrgAndNormalizedValue(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(2), count)
 
-	mock.ExpectQuery(regexp.QuoteMeta(queryCountLoginPhoneUsersPrefix+"?,?)")).
+	mock.ExpectQuery(regexp.QuoteMeta(queryCountLoginPhoneUsersPrefix+"?,?) FOR UPDATE")).
 		WithArgs("org-1", "org-1", "13800000000", "+8613800000000").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(2))
 	count, err = repo.CountLoginPhoneUsers(context.Background(), "org-1", []string{"13800000000", " +8613800000000 "})

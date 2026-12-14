@@ -452,6 +452,8 @@ export async function sendUserContactVerification(
   channel: ContactVerificationChannel,
   organizationId?: string,
   answer?: { captchaId: string; token: string },
+  destination?: string,
+  countryCode?: string,
 ): Promise<ContactVerificationTicket> {
   const response = await requestDocumentJson<ContactVerificationTicket>(
     withOrgQuery(USER_CONTACT_VERIFICATION_SEND(id), organizationId),
@@ -459,6 +461,8 @@ export async function sendUserContactVerification(
       method: "POST",
       body: JSON.stringify({
         channel,
+        destination: destination ?? "",
+        countryCode: countryCode ?? "",
         captchaId: answer?.captchaId ?? "",
         captchaToken: answer?.token ?? "",
       }),

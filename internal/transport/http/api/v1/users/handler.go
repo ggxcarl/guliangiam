@@ -3,6 +3,7 @@ package users
 import (
 	"context"
 	"io"
+	"strings"
 
 	appauth "github.com/guliangiam/guliangiam/internal/app/auth"
 	apporders "github.com/guliangiam/guliangiam/internal/app/orders"
@@ -164,6 +165,10 @@ func (h Handler) UpdateCollections(ctx context.Context, organizationID, id strin
 // SendContactVerification sends a verification code to the profile's current
 // email or phone. Returns the masked destination only.
 func (h Handler) SendContactVerification(ctx context.Context, organizationID, id string, request ContactVerificationSendRequest) (*appusers.ContactVerificationTicket, error) {
+	if strings.TrimSpace(request.Destination) != "" {
+		return h.Service.SendUserContactBindingCode(ctx, organizationID, id, request.Channel,
+			request.Destination, request.CountryCode, request.CaptchaID, request.CaptchaToken)
+	}
 	return h.Service.SendUserContactVerification(ctx, organizationID, id, request.Channel, request.CaptchaID, request.CaptchaToken)
 }
 

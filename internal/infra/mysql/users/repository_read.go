@@ -218,7 +218,11 @@ func (r Repository) CountLoginPhoneUsers(ctx context.Context, organizationID str
 		return 0, nil
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(normalized)), ",")
-	query := queryCountLoginPhoneUsersPrefix + placeholders + ")"
+	// FOR UPDATE makes the ambiguity count a current read. OTP/MFA contexts may
+	// have loaded the user before waiting for the organization contact lock;
+	// a consistent snapshot count could otherwise miss a duplicate committed
+	// after that first read. The lock is held through code consumption.
+	query := queryCountLoginPhoneUsersPrefix + placeholders + ") FOR UPDATE"
 	args := make([]any, 0, len(normalized)+2)
 	args = append(args, organizationID, organizationID)
 	for _, phone := range normalized {

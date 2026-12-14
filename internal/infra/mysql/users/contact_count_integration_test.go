@@ -2,11 +2,15 @@ package users
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 )
 
 func TestLoginContactCounts_RealDB(t *testing.T) {
@@ -64,4 +68,79 @@ func TestLoginContactCounts_RealDB(t *testing.T) {
 	emailCount, err = repo.CountLoginEmailUsers(ctx, otherOrg, sharedEmail)
 	require.NoError(t, err)
 	require.Zero(t, emailCount)
+}
+
+// TestContactLockCurrentReadSeesConcurrentBind reproduces the REPEATABLE READ
+// race directly: the account-level transaction establishes its snapshot before
+// a second transaction binds the same phone. After waiting for the organization
+// lock, the count must be a current read and observe both accounts. The writer
+// uses the same repository profile path as normal management/LDAP/JIT writes.
+func TestContactLockCurrentReadSeesConcurrentBind(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx := context.Background()
+	orgID := uuid.NewString()
+	phone := "+86137" + strings.ReplaceAll(orgID, "-", "")[:8]
+	firstID := uuid.NewString()
+	secondID := uuid.NewString()
+	_, err := db.ExecContext(ctx, `INSERT INTO organizations (id, slug, display_name, status) VALUES (?, ?, ?, 'active')`,
+		orgID, "lock-"+orgID[:8], "Contact Lock Verify")
+	require.NoError(t, err)
+	for _, id := range []string{firstID, secondID} {
+		_, err = db.ExecContext(ctx, "INSERT INTO `users` (id, organization_id, username) VALUES (?, ?, ?)", id, orgID, "lock-"+id[:8])
+		require.NoError(t, err)
+	}
+	_, err = db.ExecContext(ctx, "INSERT INTO `user_profiles` (user_id, email, phone) VALUES (?, ?, ?)", firstID, "lock-first-"+orgID[:8]+"@example.test", phone)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM `users` WHERE organization_id = ?", orgID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM `organizations` WHERE id = ?", orgID)
+	})
+
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	txRepo := NewRepository(tx)
+	// Establish the consistent-read snapshot BEFORE the competing commit.
+	_, err = tx.ExecContext(ctx, "SELECT id FROM users WHERE id = ?", firstID)
+	require.NoError(t, err)
+	var snapshotCount int64
+	require.NoError(t, tx.QueryRowContext(ctx,
+		`SELECT COUNT(DISTINCT u.id) FROM users u JOIN user_profiles p ON p.user_id=u.id
+		 WHERE u.organization_id=? AND u.deleted_at IS NULL AND p.phone IN (?)`, orgID, phone).Scan(&snapshotCount)) //nolint:gocritic // deliberate consistent snapshot before FOR UPDATE
+	require.Equal(t, int64(1), snapshotCount)
+
+	// The competing writer commits a duplicate without waiting for the first
+	// transaction (which has not taken the contact lock yet).
+	_, err = db.ExecContext(ctx, "INSERT INTO `user_profiles` (user_id, email, phone) VALUES (?, ?, ?)",
+		secondID, "lock-second-"+orgID[:8]+"@example.test", phone)
+	require.NoError(t, err)
+
+	require.NoError(t, txRepo.LockContactMutations(ctx, orgID))
+	currentCount, err := txRepo.CountLoginPhoneUsers(ctx, orgID, []string{phone})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), currentCount, "FOR UPDATE must read the competing committed row despite the earlier RR snapshot")
+
+	// A normal profile write takes the same organization lock and therefore
+	// cannot interleave between the ambiguity COUNT and the caller's terminal
+	// proof write/commit.
+	writerDone := make(chan error, 1)
+	go func() {
+		writerDone <- NewRepository(db).UpdateProfile(ctx, &userdomain.UserProfile{
+			UserID: secondID, DisplayName: "locked-writer",
+			Email: "lock-second-" + orgID[:8] + "@example.test", Phone: phone,
+			Properties: map[string]any{},
+		}) //nolint:govet // intentionally concurrent with the locked transaction
+	}()
+	select {
+	case err := <-writerDone:
+		require.FailNow(t, "profile write completed while the account-level transaction held the contact lock", "err=%v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	require.NoError(t, tx.Commit())
+	select {
+	case err := <-writerDone:
+		require.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("profile write did not resume after the contact lock was released")
+	}
 }

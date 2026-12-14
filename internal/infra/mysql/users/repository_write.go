@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/users"
 	mysqlshared "github.com/guliangiam/guliangiam/internal/infra/mysql/shared"
@@ -68,6 +69,11 @@ func (r Repository) Create(ctx context.Context, user *domain.User) error {
 			return err
 		}
 
+		if strings.TrimSpace(user.OrganizationID) != "" {
+			if err := r.lockContactMutationsTx(ctx, tx, user.OrganizationID); err != nil {
+				return err
+			}
+		}
 		if err := r.createProfileTx(ctx, tx, &user.Profile); err != nil {
 			return err
 		}
@@ -230,7 +236,12 @@ func (r Repository) upsertUserSubtables(ctx context.Context, tx mysqlshared.DBTX
 }
 
 func (r Repository) UpdateProfile(ctx context.Context, profile *domain.UserProfile) error {
-	return r.updateProfileCtx(ctx, r.db, profile)
+	return r.withinTransaction(ctx, func(ctx context.Context, tx mysqlshared.DBTX) error {
+		if err := r.lockContactMutationForUserTx(ctx, tx, profile.UserID); err != nil {
+			return err
+		}
+		return r.updateProfileCtx(ctx, tx, profile)
+	})
 }
 
 func (r Repository) createProfileTx(ctx context.Context, tx mysqlshared.DBTX, profile *domain.UserProfile) error {

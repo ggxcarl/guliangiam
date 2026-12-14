@@ -113,6 +113,7 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		VALUES (?, ?, 'v30-other-app', 'V30 Other App', 'identity', 'web', 'active', ?)`,
 		f.otherAppID, f.orgID, "v30-other-client-"+suffix)
 
+	phoneSeq := 0
 	newUser := func(key string, withEmail, withPhone bool) v30HTTPUser {
 		t.Helper()
 		u := v30HTTPUser{
@@ -123,7 +124,10 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 			u.email = u.username + "@example.test"
 		}
 		if withPhone {
-			u.phone = "+86139" + digitsFromSuffix(suffix, 8)
+			phoneSeq++
+			// Unique per fixture unless a subtest deliberately duplicates it
+			// (the shared-contact attack matrix).
+			u.phone = "+86139" + digitsFromSuffix(suffix, 6) + fmt.Sprintf("%02d", phoneSeq)
 		}
 		f.users[key] = u
 		f.exec(`INSERT INTO users (id, organization_id, username, user_type, status, is_admin, is_verified)
@@ -143,18 +147,22 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 	newUser("legacy", true, false)
 	newUser("replay", true, false)
 	newUser("otp", true, false)
+	newUser("sms-reset", false, true)
 	newUser("mfa", true, false)
 	newUser("shared-a", false, true)
 	newUser("shared-b", false, true)
 	newUser("subject-a", true, false)
 	newUser("subject-b", true, false)
 	newUser("concurrent", true, false)
+	newUser("concurrent-profile", true, false)
+	newUser("cross-purpose", true, false)
 	newUser("mfa-setup-a", true, false)
 	newUser("mfa-setup-b", true, false)
 	newUser("contact-admin", true, false)
 	newUser("contact-unauthorized", true, false)
 	newUser("contact-target", true, false)
 	newUser("contact-other", true, false)
+	newUser("contact-bind", true, false)
 	// Non-admin management authorization comes from a real direct user→role
 	// grouping and a users:write policy, matching the seeded RBAC model.
 	f.exec(`INSERT INTO models (id, organization_id, name, display_name, model_text)
@@ -200,6 +208,9 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 			query string
 			args  []any
 		}{
+			{`DELETE FROM application_provider_bindings WHERE organization_id = ?`, []any{f.orgID}},
+			{`DELETE FROM provider_configs WHERE organization_id = ?`, []any{f.orgID}},
+			{`DELETE FROM providers WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM verifications WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM idempotency_keys WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM outbox WHERE organization_id = ?`, []any{f.orgID}},
@@ -256,6 +267,7 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 	t.Setenv("SMTP_PASSWORD", "")
 	t.Setenv("SMTP_FROM", "v30-verify@example.test")
 	t.Setenv("EMAIL_PROVIDER", "smtp")
+	t.Setenv("SMS_PROVIDER", "mock")
 	captchaStore := captcha.NewMemoryStore(10 * time.Minute)
 	previousCaptchaStoreOverride := captchaLocalStoreOverride
 	captchaLocalStoreOverride = func() captcha.Store { return captchaStore }
@@ -282,6 +294,11 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 	runtime, err := NewRuntimeFromEnv(ctx)
 	require.NoError(t, err)
 	t.Cleanup(runtime.Close)
+	smsSink := &v30CaptureSMS{}
+	// The verification resolver retained the same factory and selected "mock"
+	// during wiring; replacing that registration captures real deliveries while
+	// keeping the production resolution/fallback path unchanged.
+	runtime.Infra.SenderFactory.RegisterSmsSender("mock", smsSink)
 	server := httptest.NewServer(NewChiRouter(runtime))
 	defer server.Close()
 	f.baseURL = server.URL
@@ -465,6 +482,31 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		}
 		require.NotEqual(t, http.StatusOK, status, string(body))
 	}
+
+	t.Run("controlled SMS delivery completes phone reset and normal login", func(t *testing.T) {
+		u := f.users["sms-reset"]
+		captchaID, captchaAnswer := f.solveCaptcha(anon, captchaStore)
+		status, body := anon.post("/api/v1/auth/verification-code/send", map[string]any{
+			"organizationId": f.orgID,
+			"applicationId":  f.appID,
+			"type":           "phone",
+			"purpose":        "password_reset",
+			"recipient":      u.phone,
+			"captchaId":      captchaID,
+			"captchaToken":   captchaAnswer,
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		phone, code := smsSink.wait(t)
+		require.Equal(t, u.phone, phone)
+		status, body = anon.post("/api/v1/auth/password/reset", map[string]any{
+			"organizationSlug": f.orgSlug,
+			"username":         u.username,
+			"verificationCode": code,
+			"newPassword":      v30ResetPassword,
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		f.requirePasswordLogin(u, v30ResetPassword, true)
+	})
 
 	t.Run("unique email OTP login succeeds", func(t *testing.T) {
 		u := f.users["otp"]
@@ -660,6 +702,133 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		require.Equal(t, 0, verified, "another destination's setup proof must not verify the stored profile email")
 	})
 
+	t.Run("admin contact binding proof follows target user and is consumed by profile write", func(t *testing.T) {
+		target := f.users["contact-bind"]
+		other := f.users["contact-other"]
+		admin := f.login(f.users["contact-admin"].username, v30InitialPassword)
+		newEmail := "admin-bound-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:10] + "@example.test"
+		sendPath := "/api/v1/users/" + target.id + "/contact-verification/send?organizationId=" + f.orgID
+		profilePath := "/api/v1/users/" + target.id + "/profile?organizationId=" + f.orgID
+
+		captchaID, captchaAnswer := f.solveCaptcha(admin, captchaStore)
+		status, body := admin.post(sendPath, map[string]any{
+			"channel": "email", "destination": newEmail,
+			"captchaId": captchaID, "captchaToken": captchaAnswer,
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		code := smtpSink.waitCode(t)
+		codeID := f.latestVerificationID(newEmail, "contact_binding")
+
+		// A proof issued for the target cannot be consumed by updating another
+		// account even when that account has the same requested email.
+		otherProfilePath := "/api/v1/users/" + other.id + "/profile?organizationId=" + f.orgID
+		status, body = admin.put(otherProfilePath, map[string]any{
+			"email": newEmail, "verificationCode": code,
+		})
+		require.NotEqual(t, http.StatusOK, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(codeID))
+
+		status, body = admin.put(profilePath, map[string]any{
+			"email": newEmail, "verificationCode": code,
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "consumed", f.codeStatus(codeID))
+		verified := f.count(`SELECT COUNT(*) FROM user_profiles WHERE user_id = ? AND email = ? AND email_verified = `+fmt.Sprint(trueValue(f.db.driver)), target.id, newEmail)
+		require.Equal(t, 1, verified)
+
+		status, body = admin.put(profilePath, map[string]any{
+			"email": "replayed-" + newEmail, "verificationCode": code,
+		})
+		require.NotEqual(t, http.StatusOK, status, string(body))
+		require.Equal(t, 0, f.count(`SELECT COUNT(*) FROM user_profiles WHERE user_id = ? AND email = ?`, target.id, "replayed-"+newEmail))
+	})
+
+	t.Run("cross purpose rejection does not consume the original login proof", func(t *testing.T) {
+		u := f.users["cross-purpose"]
+		id := f.insertCode(u.id, f.orgID, u.email, "login", "767676")
+		status, body := anon.post("/api/v1/auth/password/reset", f.resetBody(u.username, u.email, "767676", v30ResetPassword))
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(id))
+		loginOTP(u, "email", u.email, "767676", true)
+		require.Equal(t, "consumed", f.codeStatus(id))
+	})
+
+	t.Run("same binding code concurrent profile writes have one winner", func(t *testing.T) {
+		u := f.users["concurrent-profile"]
+		admin := f.login(f.users["contact-admin"].username, v30InitialPassword)
+		newEmail := "concurrent-binding-" + suffix + "@example.test"
+		codeID := f.insertCode(u.id, f.orgID, newEmail, "contact_binding", "787878")
+		path := "/api/v1/users/" + u.id + "/profile?organizationId=" + f.orgID
+		displayNames := []string{"Concurrent A", "Concurrent B"}
+		start := make(chan struct{})
+		statuses := make([]int, 2)
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i := range displayNames {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				status, body, err := admin.do(http.MethodPut, path, map[string]any{
+					"email": newEmail, "displayName": displayNames[i], "verificationCode": "787878",
+				})
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				statuses[i] = status
+				if status >= 500 {
+					errs[i] = fmt.Errorf("status %d: %s", status, body)
+				}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		for i := range errs {
+			require.NoError(t, errs[i])
+		}
+		require.Equal(t, "consumed", f.codeStatus(codeID))
+		success := 0
+		for _, status := range statuses {
+			if status == http.StatusOK {
+				success++
+			}
+		}
+		require.Equal(t, 1, success, "exactly one profile write may claim the code; statuses=%v", statuses)
+		storedEmail, scanErr := f.db.scanText(f.ctx, f.db.normalize(`SELECT email FROM user_profiles WHERE user_id = ?`), u.id)
+		require.NoError(t, scanErr)
+		require.Equal(t, newEmail, storedEmail)
+		storedName, scanErr := f.db.scanText(f.ctx, f.db.normalize(`SELECT display_name FROM user_profiles WHERE user_id = ?`), u.id)
+		require.NoError(t, scanErr)
+		require.Contains(t, displayNames, storedName)
+	})
+
+	t.Run("admin phone binding normalizes ISO country selector and verifies target", func(t *testing.T) {
+		u := f.users["contact-target"]
+		admin := f.login(f.users["contact-admin"].username, v30InitialPassword)
+		sendPath := "/api/v1/users/" + u.id + "/contact-verification/send?organizationId=" + f.orgID
+		// Distinct from the shared phone assigned by the preceding management
+		// contact-verification subtest for this same target user.
+		phone := "135" + digitsFromSuffix(suffix, 8)
+		e164Phone := "+86" + phone
+		captchaID, captchaAnswer := f.solveCaptcha(admin, captchaStore)
+		status, body := admin.post(sendPath, map[string]any{
+			"channel": "phone", "destination": phone, "countryCode": "CN",
+			"captchaId": captchaID, "captchaToken": captchaAnswer,
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		_, code := smsSink.wait(t)
+		codeID := f.latestVerificationID(e164Phone, "contact_binding")
+		profilePath := "/api/v1/users/" + u.id + "/profile?organizationId=" + f.orgID
+		status, body = admin.put(profilePath, map[string]any{
+			"email": u.email, "phone": e164Phone, "countryCode": "CN", "verificationCode": code,
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "consumed", f.codeStatus(codeID))
+		require.Equal(t, 1, f.count(`SELECT COUNT(*) FROM user_profiles
+			WHERE user_id = ? AND phone = ? AND phone_verified = `+fmt.Sprint(trueValue(f.db.driver)), u.id, e164Phone))
+	})
+
 	t.Run("same code concurrent resets cannot install two passwords", func(t *testing.T) {
 		u := f.users["concurrent"]
 		id := f.insertCode(u.id, f.orgID, u.email, "password_reset", "777777")
@@ -741,6 +910,19 @@ func trueValue(driver string) any {
 		return 1
 	}
 	return true
+}
+
+func (f *v30HTTPFixture) latestVerificationID(recipient, purpose string) string {
+	f.t.Helper()
+	idExpression := "id"
+	if f.db.driver == "pg" {
+		idExpression = "id::text"
+	}
+	id, err := f.db.scanText(f.ctx, f.db.normalize(`SELECT `+idExpression+` FROM verifications
+		WHERE organization_id = ? AND recipient = ? AND purpose = ?
+		ORDER BY created_at DESC LIMIT 1`), f.orgID, recipient, purpose)
+	require.NoError(f.t, err)
+	return id
 }
 
 func (f *v30HTTPFixture) codeStatus(id string) string {
@@ -834,6 +1016,14 @@ func (f *v30HTTPFixture) requirePasswordLogin(u v30HTTPUser, password string, wa
 	require.Equal(f.t, want, got, "password login result for %s", u.username)
 }
 
+func (c *v30HTTPClient) put(path string, body any) (int, []byte) {
+	status, raw, err := c.do(http.MethodPut, path, body)
+	if err != nil {
+		return 0, []byte(err.Error())
+	}
+	return status, raw
+}
+
 func (c *v30HTTPClient) patch(path string, body any) (int, []byte) {
 	status, raw, err := c.do(http.MethodPatch, path, body)
 	if err != nil {
@@ -863,7 +1053,7 @@ func (c *v30HTTPClient) do(method, path string, body any) (int, []byte, error) {
 		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if method == http.MethodPost || method == http.MethodPatch {
+	if method == http.MethodPost || method == http.MethodPut || method == http.MethodPatch {
 		id, idErr := uuid.NewV7()
 		require.NoError(c.t, idErr)
 		req.Header.Set("Idempotency-Key", id.String())

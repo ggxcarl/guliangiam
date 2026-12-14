@@ -81,14 +81,15 @@ SELECT COUNT(DISTINCT u.id)
 FROM ` + "`users`" + ` u
 JOIN ` + "`user_profiles`" + ` p ON p.user_id = u.id AND p.deleted_at IS NULL
 WHERE (? = '' OR u.organization_id = ?) AND u.deleted_at IS NULL
-  AND LOWER(p.email) = LOWER(?)`
+  AND LOWER(p.email) = LOWER(?)
+FOR UPDATE`
 
 	queryCountLoginPhoneUsersPrefix = `
 SELECT COUNT(DISTINCT u.id)
 FROM ` + "`users`" + ` u
 JOIN ` + "`user_profiles`" + ` p ON p.user_id = u.id AND p.deleted_at IS NULL
 WHERE (? = '' OR u.organization_id = ?) AND u.deleted_at IS NULL
-  AND p.phone IN (`
+  AND p.phone IN (` // closing ")" plus FOR UPDATE is appended by the repository
 
 	queryListUsers = `SELECT ` + userAggregateColumns + userAggregateFrom + `
 WHERE (? = '' OR u.organization_id = ?)

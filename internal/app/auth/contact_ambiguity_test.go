@@ -31,6 +31,24 @@ func TestLoginContactIsUniqueRejectsSharedPhoneAndDBFailure(t *testing.T) {
 	require.Error(t, err, "infrastructure failure must not fail open")
 }
 
+type lockErrorContactRepository struct {
+	*loginTestUserRepository
+	lockCalls int
+}
+
+func (r *lockErrorContactRepository) LockContactMutations(context.Context, string) error {
+	r.lockCalls++
+	return apperrors.NewUnavailable("contact lock unavailable")
+}
+
+func TestLoginContactIsUniqueFailsClosedWhenContactLockFails(t *testing.T) {
+	repo := &lockErrorContactRepository{loginTestUserRepository: &loginTestUserRepository{contactCount: 1}}
+	_, err := loginContactIsUnique(context.Background(), repo, testOrgID, verificationTypeEmail, "user@example.com", nil)
+	require.Error(t, err)
+	require.Equal(t, 1, repo.lockCalls)
+	require.Equal(t, apperrors.CodeUnavailable, apperrors.FromError(err).Code)
+}
+
 func TestVerifyLoginOtpRejectsAmbiguousContactBeforeConsumption(t *testing.T) {
 	repo := &loginTestUserRepository{contactCount: 2}
 	user := newTestUser(func(u *userdomain.User) {

@@ -2732,6 +2732,17 @@ def generate_component_schemas():
         bio:
           type: string
         avatarUrl:
+          type: string
+        email:
+          type: string
+          description: New email; when changed and verificationCode is supplied the code must be a target-user contact_binding proof for this exact recipient.
+        phone:
+          type: string
+          description: New phone; verificationCode, when supplied, must prove this exact recipient and phone channel.
+        verificationCode:
+          type: string
+          description: Optional one-time contact_binding proof consumed atomically with a single changed email or phone. Empty preserves the trusted admin edit and marks the changed contact unverified.
+        countryCode:
           type: string""",
         "ReplaceUserRoleBindingsRequest": """      type: object
       properties:
@@ -2828,6 +2839,12 @@ def generate_component_schemas():
         channel:
           type: string
           enum: [email, phone]
+        destination:
+          type: string
+          description: Optional NEW contact for the pre-update binding ceremony; empty verifies the stored contact.
+        countryCode:
+          type: string
+          description: ISO country code used to normalize a new phone destination.
         captchaId:
           type: string
         captchaToken:

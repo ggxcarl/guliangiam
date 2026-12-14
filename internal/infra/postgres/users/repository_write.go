@@ -3,6 +3,7 @@ package users
 import (
 	"context"
 	"errors"
+	"strings"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/users"
 	"github.com/guliangiam/guliangiam/internal/infra/postgres/shared"
@@ -67,6 +68,11 @@ func (r Repository) Create(ctx context.Context, user *domain.User) error {
 			return err
 		}
 
+		if strings.TrimSpace(user.OrganizationID) != "" {
+			if err := r.lockContactMutationsDBTX(ctx, tx, user.OrganizationID); err != nil {
+				return err
+			}
+		}
 		// Create profile within the same transaction
 		if err := r.createProfileTx(ctx, tx, &user.Profile); err != nil {
 			return err
@@ -287,21 +293,20 @@ func (r Repository) upsertUserSubtables(ctx context.Context, tx shared.DBTX, use
 }
 
 func (r Repository) UpdateProfile(ctx context.Context, profile *domain.UserProfile) error {
-	properties, err := shared.MarshalJSON(profile.Properties)
-	if err != nil {
-		return err
-	}
-	idCardSealed, passportNoSealed, driverLicenseNoSealed, err := sealProfileDocuments(profile.UserID, profile)
-	if err != nil {
-		return err
-	}
-
-	_, err = r.db.Exec(ctx, queryUpsertUserProfile, profile.UserID, profile.DisplayName, profile.FirstName, profile.LastName, profile.AvatarURL, nullableString(profile.Email), profile.EmailVerified, nullableString(profile.Phone), profile.PhoneVerified, profile.CountryCode, profile.Region, profile.Location, nullableString(profile.Birthday), profile.Gender, profile.Bio, profile.RealName, profile.IDCardType, profile.IDCard, nullableString(profile.PassportNo), nullableString(profile.DriverLicenseNo), nullableString(profile.IDCardExpiry), nullableString(profile.IssueCountry), nullableString(profile.IssuingAuthority), nullableString(profile.PassportPhotoURL), nullableString(profile.DriverLicenseFrontURL), nullableString(profile.DriverLicenseBackURL), properties, idCardSealed, passportNoSealed, driverLicenseNoSealed)
-	return err
+	return r.withinTransaction(ctx, func(ctx context.Context, tx shared.DBTX) error {
+		if err := r.lockContactMutationForUserTx(ctx, tx, profile.UserID); err != nil {
+			return err
+		}
+		return r.updateProfileTx(ctx, tx, profile)
+	})
 }
 
 // createProfileTx creates a user profile within an existing transaction.
 func (r Repository) createProfileTx(ctx context.Context, tx shared.DBTX, profile *domain.UserProfile) error {
+	return r.updateProfileTx(ctx, tx, profile)
+}
+
+func (r Repository) updateProfileTx(ctx context.Context, tx shared.DBTX, profile *domain.UserProfile) error {
 	properties, err := shared.MarshalJSON(profile.Properties)
 	if err != nil {
 		return err

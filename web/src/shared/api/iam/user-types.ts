@@ -316,6 +316,8 @@ export type UpdateUserProfilePayload = {
   avatarUrl?: string;
   email?: string;
   phone?: string;
+  /** One-time contact_binding proof for a changed email/phone. */
+  verificationCode?: string;
   countryCode?: string;
   region?: string;
   location?: string;

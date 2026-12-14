@@ -18,6 +18,12 @@ type ContactVerificationSendRequest struct {
 	Channel      string `json:"channel"`
 	CaptchaToken string `json:"captchaToken,omitempty"`
 	CaptchaID    string `json:"captchaId,omitempty"`
+	// Destination is optional. When supplied by the management "reset contact"
+	// ceremony it names the NEW address to prove; empty verifies the address
+	// currently stored on the target profile. The server never trusts a userId
+	// from this body: the route id remains the target subject.
+	Destination string `json:"destination,omitempty"`
+	CountryCode string `json:"countryCode,omitempty"`
 }
 
 // ContactVerificationVerifyRequest consumes a code for the stored contact.
@@ -158,6 +164,7 @@ type UpdateUserProfileRequest struct {
 	AvatarURL             string         `json:"avatarUrl,omitempty"`
 	Email                 string         `json:"email,omitempty"`
 	Phone                 string         `json:"phone,omitempty"`
+	VerificationCode      string         `json:"verificationCode,omitempty"`
 	CountryCode           string         `json:"countryCode,omitempty"`
 	Region                string         `json:"region,omitempty"`
 	Location              string         `json:"location,omitempty"`
@@ -529,6 +536,7 @@ func (r UpdateUserProfileRequest) toCommand(userID string) appusers.UpdateUserPr
 		AvatarURL:             r.AvatarURL,
 		Email:                 r.Email,
 		Phone:                 r.Phone,
+		VerificationCode:      r.VerificationCode,
 		CountryCode:           r.CountryCode,
 		Region:                r.Region,
 		Location:              r.Location,

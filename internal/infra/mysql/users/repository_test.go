@@ -194,6 +194,7 @@ func TestRepositoryCreateBackfillsProfileUserID(t *testing.T) {
 		WithArgs(anyArgs(8)...).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_custom_attributes`")).
 		WithArgs(anyArgs(11)...).WillReturnResult(sqlmock.NewResult(1, 1))
+	expectMySQLContactLock(mock, "org-1")
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_profiles`")).
 		WithArgs("user-ldap", "LDAP User", nil, nil, nil, nil, false, nil, false,
 			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
@@ -417,6 +418,7 @@ func TestRepository_Create(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_custom_attributes`")).
 		WithArgs(anyArgs(11)...).
 		WillReturnResult(sqlmock.NewResult(1, 1))
+	expectMySQLContactLock(mock, "org-1")
 
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_profiles`")).
 		WithArgs(
@@ -480,6 +482,7 @@ func TestRepository_Create_ProfileFailureRollsBack(t *testing.T) {
 		mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `" + table + "`")).
 			WillReturnResult(sqlmock.NewResult(1, 1))
 	}
+	expectMySQLContactLock(mock, "org-1")
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_profiles`")).
 		WillReturnError(errors.New("user_profiles insert failed"))
 	mock.ExpectRollback()
@@ -670,6 +673,9 @@ func TestRepository_UpdateProfile(t *testing.T) {
 	db, mock := newMockDB(t)
 	defer db.Close()
 
+	mock.ExpectBegin()
+	expectMySQLProfileOrganizationLookup(mock, "user-1", "org-1")
+	expectMySQLContactLock(mock, "org-1")
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_profiles`")).
 		WithArgs(
 			"user-1", "Alice Renamed", nil, nil, nil,
@@ -679,6 +685,7 @@ func TestRepository_UpdateProfile(t *testing.T) {
 			[]byte("{}"),
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
 
 	r := NewRepository(db)
 	err := r.UpdateProfile(context.Background(), &domain.UserProfile{

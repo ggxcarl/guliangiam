@@ -17,6 +17,19 @@ import (
 // returned to the caller; callers must not turn it into a successful proof.
 func loginContactIsUnique(ctx context.Context, users userdomain.Repository, organizationID, verificationType, identifier string, user *userdomain.User) (bool, error) {
 	identifier = strings.TrimSpace(identifier)
+	// Serialize the COUNT with every production contact create/update. The lock
+	// must be held by the caller's transaction through code consumption and any
+	// credential/session write; otherwise a concurrent rebind could insert a
+	// duplicate immediately after this read. Production PG/MySQL implement the
+	// capability. Lightweight/embedded stores that do not implement it retain
+	// their previous behavior; production PG/MySQL always take the lock and
+	// fail closed if the database lock cannot be acquired. The remaining
+	// guarantee for such an embedder is its own transaction/isolation contract.
+	if locker, ok := users.(userdomain.ContactMutationLocker); ok {
+		if err := locker.LockContactMutations(ctx, organizationID); err != nil {
+			return false, err
+		}
+	}
 	switch verificationType {
 	case verificationTypeEmail:
 		count, err := users.CountLoginEmailUsers(ctx, organizationID, identifier)

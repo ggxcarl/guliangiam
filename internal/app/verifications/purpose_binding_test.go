@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	"github.com/stretchr/testify/require"
 )
@@ -75,6 +76,47 @@ func TestVerifyCodeForUserRejectsOtherUserWithoutVerifiedStatus(t *testing.T) {
 
 	require.NoError(t, service.VerifyCodeForUser(context.Background(), command, "user-a"))
 	require.Equal(t, "verified", repo.active.Status)
+}
+
+func TestConsumeCodeRejectsOtherUserAndReplay(t *testing.T) {
+	service, repo, code := issueBoundCode(t, verificationsdomain.PurposeContactBinding, "user-a")
+
+	err := service.ConsumeVerificationCodeForPurposeAndUser(
+		context.Background(), testOrganizationID, "user-b", VerificationTypeEmail,
+		"shared@example.com", code, "", verificationsdomain.PurposeContactBinding,
+	)
+	require.Error(t, err)
+	require.Equal(t, "pending", repo.active.Status)
+
+	require.NoError(t, service.ConsumeVerificationCodeForPurposeAndUser(
+		context.Background(), testOrganizationID, "user-a", VerificationTypeEmail,
+		"shared@example.com", code, "", verificationsdomain.PurposeContactBinding,
+	))
+	require.Equal(t, "consumed", repo.active.Status)
+	err = service.ConsumeVerificationCodeForPurposeAndUser(
+		context.Background(), testOrganizationID, "user-a", VerificationTypeEmail,
+		"shared@example.com", code, "", verificationsdomain.PurposeContactBinding,
+	)
+	require.Error(t, err)
+}
+
+func TestEmptyOrganizationUsesLegacyScopedRepositoryWithoutOrganizationTransaction(t *testing.T) {
+	service, repo, code := issueBoundCode(t, verificationsdomain.PurposeGeneral, "user-a")
+	repo.active.OrganizationID = ""
+	// Historical org-agnostic rows predate tenant-scoped digest binding; use
+	// the legacy plaintext compatibility representation for this path.
+	repo.active.Code = code
+	transactions := 0
+	service.WithOrganizationTransaction = func(_ context.Context, orgID string, fn func(context.Context, appuow.AuthUoW) error) error {
+		transactions++
+		require.Empty(t, orgID)
+		return fn(context.Background(), service.UOW)
+	}
+
+	err := service.ConsumeVerificationCode(context.Background(), VerificationTypeEmail, "shared@example.com", code)
+	require.NoError(t, err)
+	require.Equal(t, "consumed", repo.active.Status)
+	require.Zero(t, transactions, "empty TenantScope must retain the embedded legacy path")
 }
 
 func TestVerifyCodeRejectsLegacyEmptyPurposeForInternalFlow(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/phonefmt"
 )
 
 // ContactVerificationChannel is the closed set of verifiable contact channels.
@@ -40,15 +41,50 @@ type ContactVerificationGateway interface {
 }
 
 func (s *Service) SendUserContactVerification(ctx context.Context, organizationID, userID, channel, captchaID, captchaToken string) (*ContactVerificationTicket, error) {
+	return s.sendUserContactVerification(ctx, organizationID, userID, channel, "", "", captchaID, captchaToken)
+}
+
+// SendUserContactBindingCode delivers proof for a NEW contact supplied by the
+// trusted management ceremony. Unlike SendUserContactVerification, the
+// destination is not yet stored on the profile; an empty destination keeps the
+// historical "verify current contact" behavior. The channel/destination pair is
+// later pinned to the profile update that consumes the code.
+func (s *Service) SendUserContactBindingCode(ctx context.Context, organizationID, userID, channel, destination, countryCode, captchaID, captchaToken string) (*ContactVerificationTicket, error) {
+	return s.sendUserContactVerification(ctx, organizationID, userID, channel, destination, countryCode, captchaID, captchaToken)
+}
+
+func (s *Service) sendUserContactVerification(ctx context.Context, organizationID, userID, channel, destination, countryCode, captchaID, captchaToken string) (*ContactVerificationTicket, error) {
 	if err := requireOrganizationID(organizationID); err != nil {
 		return nil, err
 	}
-	normalized, recipient, err := s.resolveContactRecipient(ctx, organizationID, userID, channel)
+	var normalized, recipient string
+	var err error
+	if strings.TrimSpace(destination) == "" {
+		normalized, recipient, err = s.resolveContactRecipient(ctx, organizationID, userID, channel)
+	} else {
+		normalized, recipient, err = s.resolveContactBindingDestination(ctx, organizationID, userID, channel, destination, countryCode)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if s.ContactVerification == nil {
 		return nil, apperrors.NewUnavailable("contact verification provider is not configured")
+	}
+
+	sender, ok := s.ContactVerification.(interface {
+		SendContactBinding(ctx context.Context, organizationID, userID, channel, recipient, captchaID, captchaToken string) (ContactVerificationTicket, error)
+	})
+	if strings.TrimSpace(destination) != "" && ok {
+		ticket, sendErr := sender.SendContactBinding(ctx, organizationID, userID, normalized, recipient, captchaID, captchaToken)
+		if sendErr != nil {
+			return nil, sendErr
+		}
+		ticket.Channel = normalized
+		ticket.Recipient = maskContact(normalized, recipient)
+		return &ticket, nil
+	}
+	if strings.TrimSpace(destination) != "" {
+		return nil, apperrors.NewUnavailable("contact binding delivery is not configured")
 	}
 
 	ticket, err := s.ContactVerification.Send(ctx, organizationID, userID, normalized, recipient, captchaID, captchaToken)
@@ -58,6 +94,45 @@ func (s *Service) SendUserContactVerification(ctx context.Context, organizationI
 	ticket.Channel = normalized
 	ticket.Recipient = maskContact(normalized, recipient)
 	return &ticket, nil
+}
+
+// resolveContactBindingDestination re-checks the scoped target user before
+// spending a provider message. It validates the new address but never persists
+// it; only UpdateUserProfile with the matching one-time proof may do that.
+func (s *Service) resolveContactBindingDestination(ctx context.Context, organizationID, userID, channel, destination, countryCode string) (string, string, error) {
+	normalized := strings.ToLower(strings.TrimSpace(channel))
+	switch ContactVerificationChannel(normalized) {
+	case ContactChannelEmail, ContactChannelPhone:
+	default:
+		return "", "", apperrors.NewWithMeta(apperrors.CodeUnprocessableEntity, "channel must be 'email' or 'phone'", map[string]any{
+			"field":   "channel",
+			"allowed": []string{string(ContactChannelEmail), string(ContactChannelPhone)},
+		})
+	}
+	if strings.TrimSpace(userID) == "" {
+		return "", "", apperrors.NewInvalidArgument("userId is required")
+	}
+	if _, err := s.UOW.Users().GetByIDForOrganization(ctx, userID, organizationID); err != nil {
+		return "", "", err
+	}
+	if normalized == string(ContactChannelEmail) {
+		recipient := strings.TrimSpace(destination)
+		if err := validateOptionalEmail(recipient, "email"); err != nil {
+			return "", "", err
+		}
+		return normalized, recipient, nil
+	}
+	if err := phonefmt.ValidateCountryCode(countryCode, "countryCode"); err != nil {
+		return "", "", err
+	}
+	recipient, err := phonefmt.ToE164(strings.TrimSpace(destination), dialHintForPhone(countryCode))
+	if err != nil {
+		return "", "", apperrors.WrapInvalidArgument(err, "invalid phone number")
+	}
+	if err := phonefmt.ValidatePhone(recipient, "phone"); err != nil {
+		return "", "", err
+	}
+	return normalized, recipient, nil
 }
 
 // VerifyUserContactVerification consumes the code and flips the profile flag.

@@ -6,17 +6,25 @@ import (
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/phonefmt"
 )
 
 type UpdateUserProfileCommand struct {
-	OrganizationID        string
-	UserID                string
-	DisplayName           string
-	FirstName             string
-	LastName              string
-	AvatarURL             string
-	Email                 string
-	Phone                 string
+	OrganizationID string
+	UserID         string
+	DisplayName    string
+	FirstName      string
+	LastName       string
+	AvatarURL      string
+	Email          string
+	Phone          string
+	// VerificationCode optionally proves control of a changed email/phone.
+	// When present, the contact_binding code must belong to this target user,
+	// the exact new recipient and channel, and is consumed in the same
+	// transaction as the profile write. Empty preserves the trusted admin edit
+	// path; a changed contact still loses its verified flag.
+	VerificationCode      string
 	CountryCode           string
 	Region                string
 	Location              string
@@ -72,6 +80,42 @@ func (s *Service) UpdateUserProfile(ctx context.Context, command UpdateUserProfi
 			return err
 		}
 
+		emailChanged := !strings.EqualFold(strings.TrimSpace(command.Email), strings.TrimSpace(user.Profile.Email))
+		phoneHint := command.CountryCode
+		if strings.TrimSpace(phoneHint) == "" {
+			phoneHint = user.Profile.CountryCode
+		}
+		phoneChanged := !sameProfilePhone(command.Phone, user.Profile.Phone, phoneHint)
+		proofChannel, proofRecipient, changedContacts := changedContactProofTarget(
+			emailChanged, phoneChanged, command.Email, command.Phone,
+		)
+		emailProofAccepted, phoneProofAccepted := false, false
+		if code := strings.TrimSpace(command.VerificationCode); code != "" {
+			if changedContacts != 1 {
+				return apperrors.NewInvalidArgument("verificationCode must prove exactly one changed email or phone")
+			}
+			gateway, ok := s.ContactVerification.(interface {
+				ConsumeContactBindingTx(ctx context.Context, tx appuow.AuthUoW, organizationID, userID, channel, recipient, code string) error
+			})
+			if !ok {
+				return apperrors.NewUnavailable("contact binding verification is not configured")
+			}
+			if err := gateway.ConsumeContactBindingTx(ctx, tx, command.OrganizationID, command.UserID,
+				proofChannel, proofRecipient, code); err != nil {
+				return err
+			}
+			// Persist the exact recipient bound to the consumed proof. This
+			// prevents formatting differences (notably local vs E.164 phone
+			// numbers) from storing a value that no longer matches the code.
+			if proofChannel == string(ContactChannelEmail) {
+				command.Email = proofRecipient
+				emailProofAccepted = true
+			} else {
+				command.Phone = proofRecipient
+				phoneProofAccepted = true
+			}
+		}
+
 		// 证件号永不返回原文（规范 9.5），客户端无法回传存储值：PUT 全量
 		// 替换中空值 = 保持存储值（与凭据族「输入留空保持当前值」同口径）。
 		// 代价是证件号不能再通过空串清除，清除需走独立的受控流程。
@@ -97,12 +141,12 @@ func (s *Service) UpdateUserProfile(ctx context.Context, command UpdateUserProfi
 		// 联系方式一旦变更，原验证结果立即失效：管理员或用户本人都必须先
 		// 重新走验证码流程，不能把旧地址的验证状态带到新地址。
 		emailVerified := user.Profile.EmailVerified
-		if !strings.EqualFold(strings.TrimSpace(command.Email), strings.TrimSpace(user.Profile.Email)) {
-			emailVerified = false
+		if emailChanged {
+			emailVerified = emailProofAccepted
 		}
 		phoneVerified := user.Profile.PhoneVerified
-		if strings.TrimSpace(command.Phone) != strings.TrimSpace(user.Profile.Phone) {
-			phoneVerified = false
+		if phoneChanged {
+			phoneVerified = phoneProofAccepted
 		}
 
 		profile := userdomain.UserProfile{
@@ -169,4 +213,37 @@ func (s *Service) UpdateUserProfile(ctx context.Context, command UpdateUserProfi
 		}
 		return nil
 	})
+}
+
+// sameProfilePhone treats equivalent E.164 spellings as the same contact so a
+// proof is not required merely because an admin form normalized formatting.
+func sameProfilePhone(incoming, stored, countryHint string) bool {
+	incoming, stored = strings.TrimSpace(incoming), strings.TrimSpace(stored)
+	if incoming == stored {
+		return true
+	}
+	if incoming == "" || stored == "" {
+		return false
+	}
+	hint := dialHintForPhone(countryHint)
+	incomingNormalized, incomingErr := phonefmt.ToE164(incoming, hint)
+	storedNormalized, storedErr := phonefmt.ToE164(stored, hint)
+	return incomingErr == nil && storedErr == nil && incomingNormalized == storedNormalized
+}
+
+// changedContactProofTarget selects the single channel a verification code may
+// prove. The count covers actual changes; an unchanged contact cannot consume a
+// code intended for another destination or the other channel.
+func changedContactProofTarget(emailChanged, phoneChanged bool, email, phone string) (channel, recipient string, count int) {
+	if emailChanged {
+		count++
+		channel = string(ContactChannelEmail)
+		recipient = strings.TrimSpace(email)
+	}
+	if phoneChanged {
+		count++
+		channel = string(ContactChannelPhone)
+		recipient = strings.TrimSpace(phone)
+	}
+	return channel, recipient, count
 }

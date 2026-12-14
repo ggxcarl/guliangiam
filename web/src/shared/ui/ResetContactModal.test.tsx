@@ -112,17 +112,16 @@ describe("ResetContactModal 发码弹框门", () => {
     fireEvent.click(screen.getByRole("button", { name: "captchaGateConfirm" }));
 
     await waitFor(() => expect(mocks.getCaptcha).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(mocks.requestDocumentJson).toHaveBeenCalledTimes(1));
-    const [path, init] = mocks.requestDocumentJson.mock.calls[0] as [string, { body: string }];
-    expect(path).toBe("/api/v1/auth/verification-code/send");
-    expect(JSON.parse(init.body)).toMatchObject({
-      organizationId: "org-1",
-      purpose: "contact_binding",
-      type: "email",
-      recipient: "user@example.com",
-      captchaId: "cap-1",
-      captchaToken: "answer-1",
-    });
+    await waitFor(() => expect(mocks.sendUserContactVerification).toHaveBeenCalledTimes(1));
+    expect(mocks.requestDocumentJson).not.toHaveBeenCalled();
+    expect(mocks.sendUserContactVerification).toHaveBeenCalledWith(
+      "user-1",
+      "email",
+      "org-1",
+      { captchaId: "cap-1", token: "answer-1" },
+      "user@example.com",
+      "",
+    );
   });
 
   // 60 秒最小发送间隔：投递成功后重发入口进入倒计时并锁住。
@@ -135,7 +134,7 @@ describe("ResetContactModal 发码弹框门", () => {
 
     const cooldown = await waitFor(() => screen.getByText(/^auth:resendInSec/));
     expect(cooldown.closest("button")).toBeDisabled();
-    expect(mocks.requestDocumentJson).toHaveBeenCalledTimes(1);
+    expect(mocks.sendUserContactVerification).toHaveBeenCalledTimes(1);
   });
 
   // 联系方式落库后的「二次验证」改走管理端点，服务端复用同一发码门：
@@ -154,6 +153,10 @@ describe("ResetContactModal 发码弹框门", () => {
       fireEvent.click(screen.getByRole("button", { name: "common:confirm" }));
       await settle();
       expect(mocks.updateUserProfile).toHaveBeenCalledTimes(1);
+      expect(mocks.updateUserProfile.mock.calls[0]?.[1]).toMatchObject({
+        email: "user@example.com",
+        verificationCode: "123456",
+      });
 
       // 服务端最小间隔同样锁住管理端点，窗口走完后重发入口才可用。
       await vi.advanceTimersByTimeAsync(60_000);
@@ -161,16 +164,22 @@ describe("ResetContactModal 发码弹框门", () => {
 
       fireEvent.click(screen.getByRole("button", { name: "auth:resendCode" }));
       await settle();
-      expect(mocks.sendUserContactVerification).not.toHaveBeenCalled();
+      // The initial new-contact delivery is call 1; clicking while the
+      // client-side cooldown is active must not add another provider send.
+      expect(mocks.sendUserContactVerification).toHaveBeenCalledTimes(1);
 
       fireEvent.change(captchaAnswerInput(), { target: { value: "answer-2" } });
       fireEvent.click(screen.getByRole("button", { name: "captchaGateConfirm" }));
       await settle();
-      expect(mocks.sendUserContactVerification).toHaveBeenCalledTimes(1);
-      expect(mocks.sendUserContactVerification).toHaveBeenCalledWith("user-1", "email", "org-1", {
-        captchaId: "cap-1",
-        token: "answer-2",
-      });
+      expect(mocks.sendUserContactVerification).toHaveBeenCalledTimes(2);
+      expect(mocks.sendUserContactVerification).toHaveBeenLastCalledWith(
+        "user-1",
+        "email",
+        "org-1",
+        { captchaId: "cap-1", token: "answer-2" },
+        "",
+        "",
+      );
     } finally {
       vi.useRealTimers();
     }
