@@ -40,6 +40,83 @@ func TestHeaderInjectorAddsProviderHeaders(t *testing.T) {
 	assert.Empty(t, req.Header.Get("X-Tenant"), "the caller's request must not be mutated")
 }
 
+func TestProviderHeadersFollowRedirectCredentialPolicy(t *testing.T) {
+	const secret = "provider-secret"
+	newClient := func() *http.Client {
+		client := ssrf.SafeHTTPClientWithAllowlist(5*time.Second, []string{"127.0.0.0/8", "::1/128"})
+		client.Transport = headerInjector{
+			base:    client.Transport,
+			headers: map[string]string{"X-API-Key": secret, "X-Tenant": "acme"},
+		}
+		return withRedirectHeaderPolicy(client)
+	}
+
+	t.Run("same origin retains configured headers", func(t *testing.T) {
+		var redirectedAPIKey string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/start" {
+				http.Redirect(w, r, "/next", http.StatusFound)
+				return
+			}
+			redirectedAPIKey = r.Header.Get("X-API-Key")
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server.Close()
+
+		resp, err := newClient().Get(server.URL + "/start")
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		assert.Equal(t, secret, redirectedAPIKey)
+	})
+
+	t.Run("cross origin strips and never reinjects sensitive headers", func(t *testing.T) {
+		type observed struct {
+			apiKey, tenant string
+		}
+		targetSeen := make(chan observed, 2)
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			targetSeen <- observed{r.Header.Get("X-API-Key"), r.Header.Get("X-Tenant")}
+			if r.URL.Path == "/bounce" {
+				http.Redirect(w, r, r.URL.Query().Get("back"), http.StatusFound)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer target.Close()
+
+		var sourceFinalKey string
+		var finalURL string
+		source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/start":
+				http.Redirect(w, r, target.URL+"/landed", http.StatusFound)
+			case "/leave":
+				http.Redirect(w, r, target.URL+"/bounce?back="+url.QueryEscape(finalURL), http.StatusFound)
+			default:
+				sourceFinalKey = r.Header.Get("X-API-Key")
+				w.WriteHeader(http.StatusOK)
+			}
+		}))
+		defer source.Close()
+		finalURL = source.URL + "/final"
+
+		client := newClient()
+		resp, err := client.Get(source.URL + "/start")
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		got := <-targetSeen
+		assert.Empty(t, got.apiKey)
+		assert.Equal(t, "acme", got.tenant, "non-sensitive tracing headers may follow the redirect")
+
+		// Cross origin and then back to the original origin: credentials must
+		// remain suppressed for the rest of the chain.
+		resp, err = client.Get(source.URL + "/leave")
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		assert.Empty(t, sourceFinalKey)
+	})
+}
+
 func TestProviderHTTPClientReturnsNilWithoutOptions(t *testing.T) {
 	assert.Nil(t, providerHTTPClient(&providers.Provider{}))
 	assert.Nil(t, providerHTTPClient(nil))

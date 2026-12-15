@@ -78,6 +78,39 @@ func TestHTTPDeliverySender_Send_WithHeaders(t *testing.T) {
 	assert.Equal(t, "bearer-token", receivedHeaders.Get("X-Auth"))
 }
 
+func TestHTTPDeliverySender_Send_StripsCredentialsOnCrossOriginRedirect(t *testing.T) {
+	type observed struct {
+		apiKey, signature, tenant string
+	}
+	seen := make(chan observed, 1)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- observed{
+			apiKey:    r.Header.Get("X-API-Key"),
+			signature: r.Header.Get(SignatureHeader),
+			tenant:    r.Header.Get("X-Tenant"),
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/final", http.StatusFound)
+	}))
+	defer source.Close()
+
+	sender := NewHTTPDeliverySender(testHTTPSSRFClient(10*time.Second), 10*time.Second)
+	result := sender.Send(context.Background(), source.URL+"/start", map[string]string{
+		"X-API-Key": "webhook-key",
+		"X-Tenant":  "acme",
+	}, []byte(`{"event":"test"}`), "signing-secret")
+	require.NoError(t, result.Error)
+	assert.Equal(t, http.StatusOK, result.StatusCode)
+
+	got := <-seen
+	assert.Empty(t, got.apiKey)
+	assert.Empty(t, got.signature, "HMAC signing material must not follow a cross-origin redirect")
+	assert.Equal(t, "acme", got.tenant)
+}
+
 func TestHTTPDeliverySender_Send_ServerError(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)

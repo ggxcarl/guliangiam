@@ -1,10 +1,12 @@
 package idp
 
 import (
+	"context"
 	"net/http"
 	"time"
 
 	"github.com/guliangiam/guliangiam/internal/domain/providers"
+	platformhttp "github.com/guliangiam/guliangiam/internal/platform/http"
 	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
@@ -28,7 +30,39 @@ func providerHTTPClient(p *providers.Provider) *http.Client {
 		transport = http.DefaultTransport
 	}
 	clone.Transport = headerInjector{base: transport, headers: p.HttpHeaders}
-	return &clone
+	return withRedirectHeaderPolicy(&clone)
+}
+
+func withRedirectHeaderPolicy(client *http.Client) *http.Client {
+	previousRedirect := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if previousRedirect != nil {
+			if err := previousRedirect(req, via); err != nil {
+				return err
+			}
+		} else if err := ssrf.CheckRedirect(req, via); err != nil {
+			return err
+		}
+		suppressSensitiveHeadersAfterCrossOriginRedirect(req, via)
+		return nil
+	}
+	return client
+}
+
+func suppressSensitiveHeadersAfterCrossOriginRedirect(req *http.Request, via []*http.Request) {
+	if platformhttp.StripSensitiveHeadersOnCrossOriginRedirect(req, via) {
+		*req = *req.WithContext(context.WithValue(req.Context(), redirectHeaderPolicyKey{}, true))
+	}
+}
+
+// headerWasStrippedByRedirect marks a request whose sensitive custom headers
+// were removed by CheckRedirect. RoundTrip must not inject them again. The
+// context value is local to this request chain and is never derived from input.
+type redirectHeaderPolicyKey struct{}
+
+func sensitiveHeadersStrippedByRedirect(req *http.Request) bool {
+	stripped, _ := req.Context().Value(redirectHeaderPolicyKey{}).(bool)
+	return stripped
 }
 
 // headerInjector adds the provider's configured HTTP headers to every outbound
@@ -40,7 +74,11 @@ type headerInjector struct {
 
 func (h headerInjector) RoundTrip(req *http.Request) (*http.Response, error) {
 	clone := req.Clone(req.Context())
+	suppressSensitive := sensitiveHeadersStrippedByRedirect(req)
 	for key, value := range h.headers {
+		if suppressSensitive && platformhttp.IsSensitiveOutboundHeader(key) {
+			continue
+		}
 		clone.Header.Set(key, value)
 	}
 	return h.base.RoundTrip(clone)

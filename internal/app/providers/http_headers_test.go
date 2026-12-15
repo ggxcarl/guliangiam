@@ -131,6 +131,134 @@ func TestProviderConfigReadMaskThenUpdatePreservesHeaderSecrets(t *testing.T) {
 	require.JSONEq(t, `{"X-API-Key":"custom-config-secret"}`, repo.configs[0].Config["customHeader"].(string))
 }
 
+func TestProviderHeaderCredentialNameVariantsAndNestedConfig(t *testing.T) {
+	secretValues := []string{
+		"Bearer provider-authorization-secret",
+		"Basic cHJveHktcHJvdmlkZXItc2VjcmV0",
+		"provider-x-api-key-secret",
+		"provider-x-auth-token-secret",
+		"provider-x-access-token-secret",
+		"provider-api-key-secret",
+		"provider-apikey-secret",
+		"provider-spaced-api-key-secret",
+	}
+	stored := map[string]string{
+		"authorization":       secretValues[0],
+		"Proxy-Authorization": secretValues[1],
+		"x-api-key":           secretValues[2],
+		"X-Auth-Token":        secretValues[3],
+		"x-access-token":      secretValues[4],
+		"api-key":             secretValues[5],
+		"apikey":              secretValues[6],
+		"  X-Api-Key  ":       secretValues[7],
+		"X-Tenant":            "acme",
+	}
+	storedCustomHeader := `[{"name":"Authorization","value":"provider-array-secret"},{"name":"X-Tenant","value":"acme"}]`
+	detail := toDetail(&domain.Provider{
+		HttpHeaders:  stored,
+		CustomHeader: storedCustomHeader,
+	})
+	for name := range stored {
+		if name == "X-Tenant" {
+			continue
+		}
+		require.Equal(t, providerHTTPHeaderMask, detail.HttpHeaders[name], name)
+	}
+	require.Equal(t, "acme", detail.HttpHeaders["X-Tenant"])
+	for _, plaintext := range secretValues {
+		require.NotContains(t, detail.CustomHeader, plaintext)
+		require.NotContains(t, detail.HttpHeaders, plaintext)
+	}
+	require.NotContains(t, detail.CustomHeader, "provider-array-secret")
+	require.Contains(t, detail.CustomHeader, providerHTTPHeaderMask)
+	require.Contains(t, detail.CustomHeader, "acme")
+	detailJSON, err := json.Marshal(detail)
+	require.NoError(t, err)
+	for _, plaintext := range secretValues {
+		require.NotContains(t, string(detailJSON), plaintext)
+	}
+	require.NotContains(t, string(detailJSON), "provider-array-secret")
+	arrayEcho := detail.CustomHeader
+	require.JSONEq(t, storedCustomHeader,
+		*mergeProviderCustomHeaderSecrets(&arrayEcho, storedCustomHeader))
+
+	nonSecretRaw := ` { "X-Tenant" : "acme" } `
+	require.Equal(t, nonSecretRaw, maskProviderCustomHeaders(nonSecretRaw))
+
+	config := sanitizeConfig(map[string]any{
+		"notification": map[string]any{
+			"headers": []any{
+				map[string]any{"name": "Authorization", "value": "provider-nested-array-secret"},
+				map[string]any{"name": "X-Tenant", "value": "acme"},
+			},
+		},
+		"customHeaders": `not-json provider-malformed-secret`,
+	})
+	nested := config["notification"].(map[string]any)["headers"].([]any)
+	first := nested[0].(map[string]any)
+	require.Equal(t, providerHTTPHeaderMask, first["value"])
+	require.NotContains(t, config["notification"], "provider-nested-array-secret")
+	require.Equal(t, providerCustomHeaderMask, config["customHeaders"])
+	configJSON, err := json.Marshal(toConfigDetail(&domain.ProviderConfig{Config: map[string]any{
+		"headers":       []any{map[string]any{"name": "Authorization", "value": "provider-nested-array-secret"}},
+		"customHeaders": `not-json provider-malformed-secret`,
+	}}))
+	require.NoError(t, err)
+	require.NotContains(t, string(configJSON), "provider-nested-array-secret")
+	require.NotContains(t, string(configJSON), "provider-malformed-secret")
+	for _, name := range []string{"X-Custom-Key", "X-Auth"} {
+		require.True(t, sensitiveProviderHTTPHeader(name), name)
+	}
+	require.False(t, sensitiveProviderHTTPHeader("X-Tenant"))
+}
+
+func TestProviderConfigHeaderArrayRoundTripPreservesSecrets(t *testing.T) {
+	stored := map[string]any{
+		"headers": []any{
+			map[string]any{"name": "Authorization", "value": "Bearer config-array-secret"},
+			map[string]any{"name": "X-Tenant", "value": "acme"},
+		},
+	}
+	masked := sanitizeConfig(stored)
+	maskedArray := masked["headers"].([]any)
+	require.Equal(t, providerHTTPHeaderMask, maskedArray[0].(map[string]any)["value"])
+	preserved := preserveMaskedProviderSecrets(stored, masked)
+	preservedArray := preserved["headers"].([]any)
+	require.Equal(t, "Bearer config-array-secret", preservedArray[0].(map[string]any)["value"])
+
+	normalized := map[string]any{"headers": map[string]any{
+		"Authorization": providerHTTPHeaderMask,
+		"X-Tenant":      "acme",
+	}}
+	preservedNormalized := preserveMaskedProviderSecrets(stored, normalized)
+	normalizedHeaders := preservedNormalized["headers"].(map[string]any)
+	require.Equal(t, "Bearer config-array-secret", normalizedHeaders["Authorization"])
+}
+
+func TestProviderPatchEmptyHeaderValuesPreserveSecrets(t *testing.T) {
+	storedHeaders := map[string]string{"Authorization": "Bearer stored-secret", "X-Tenant": "acme"}
+	storedCustom := `{"X-API-Key":"stored-custom-key","X-Tenant":"acme"}`
+
+	require.Equal(t, map[string]string{"Authorization": "Bearer stored-secret"},
+		mergeProviderHTTPHeaderSecrets(map[string]string{"Authorization": ""}, storedHeaders))
+	require.Equal(t, map[string]string{}, mergeProviderHTTPHeaderSecrets(map[string]string{}, storedHeaders))
+
+	empty := ""
+	preserved := mergeProviderCustomHeaderSecrets(&empty, storedCustom)
+	require.NotNil(t, preserved)
+	require.JSONEq(t, storedCustom, *preserved)
+
+	emptyObject := `{}`
+	cleared := mergeProviderCustomHeaderSecrets(&emptyObject, storedCustom)
+	require.NotNil(t, cleared)
+	require.JSONEq(t, `{}`, *cleared)
+
+	emptySensitiveValue := `{"X-API-Key":"","X-Tenant":"acme"}`
+	merged := mergeProviderCustomHeaderSecrets(&emptySensitiveValue, storedCustom)
+	require.NotNil(t, merged)
+	require.JSONEq(t, `{"X-API-Key":"stored-custom-key","X-Tenant":"acme"}`, *merged)
+}
+
 func TestUnifiedPatchHTTPHeaderMaskPreservesStoredSecret(t *testing.T) {
 	now := time.Date(2026, 12, 14, 8, 0, 0, 0, time.UTC)
 	svc, repo, _, _ := newUnifiedTestService(now)
