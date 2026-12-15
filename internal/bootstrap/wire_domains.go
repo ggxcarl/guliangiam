@@ -230,6 +230,7 @@ func wireDomains(
 
 	resourceService := appresources.NewService(clockProvider, uuidGenerator, unitOfWork, storageProvider,
 		storage.NewProviderResolver(unitOfWork.Providers()))
+	resourceService.AuditRecords = unitOfWork.Records()
 	roleService := approles.NewService(clockProvider, uuidGenerator, unitOfWork, casbinManager)
 	sessionService := appsessions.NewService(clockProvider, unitOfWork)
 

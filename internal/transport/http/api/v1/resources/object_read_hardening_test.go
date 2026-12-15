@@ -12,7 +12,9 @@ import (
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	rebacdomain "github.com/guliangiam/guliangiam/internal/domain/rebac"
 	domain "github.com/guliangiam/guliangiam/internal/domain/resources"
+	"github.com/guliangiam/guliangiam/internal/platform/clock"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
 	authtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/auth"
 	"github.com/stretchr/testify/require"
 )
@@ -61,8 +63,11 @@ func (u *hardeningUOW) WithinTransaction(ctx context.Context, fn func(context.Co
 
 func newHardeningService(repo domain.Repository, data []byte) appresources.Service {
 	return appresources.Service{
-		UOW:     &hardeningUOW{repo: repo},
-		Storage: objectReadStorage{data: data},
+		Clock:        clock.SystemClock{},
+		UUID:         platformuuid.V7Generator{},
+		UOW:          &hardeningUOW{repo: repo},
+		AuditRecords: &objectReadAuditRepo{},
+		Storage:      objectReadStorage{data: data},
 	}
 }
 

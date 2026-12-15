@@ -57,7 +57,7 @@ domains:
   radiusconfigs: [radiusconfigs.created, radiusconfigs.deleted, radiusconfigs.updated]
   rebac: [rebac.namespace.created, rebac.namespace.deleted, rebac.tuple.created, rebac.tuple.deleted]
   refresh_token: [refresh_token.created, refresh_token.revoked]
-  resources: [resources.created, resources.deleted, resources.updated]
+  resources: [resources.created, resources.deleted, resources.sensitive_read, resources.updated]
   risk: [risk.critical_alert.dispatched, risk.decision.appeal.rejected, risk.decision.appeal.submitted, risk.decision.reviewed, risk.evaluation.completed, risk.session_governance.transitioned, risk.signal.reported]
   role: [role.assigned, role.created, role.deleted, role.revoked, role.updated]
   secret: [secret.rotated]

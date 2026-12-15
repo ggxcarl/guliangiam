@@ -55,6 +55,23 @@ func IsUploadObjectLocation(filePath string) bool {
 	return strings.HasPrefix(filePath, "organizations/") && strings.Contains(filePath, "/uploads/")
 }
 
+// IsSensitiveReadTag marks business documents whose successful read must leave
+// an audit trail. Branding and ordinary product imagery are intentionally not
+// included: they can be loaded repeatedly by public pages and do not represent
+// the same identity/ticket evidence risk.
+func IsSensitiveReadTag(tag string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(tag))
+	switch {
+	case normalized == "passport-photo" || normalized == "face" || normalized == "ticket",
+		strings.HasPrefix(normalized, "id-card-"),
+		strings.HasPrefix(normalized, "driver-license-"),
+		strings.HasPrefix(normalized, "ticket-"):
+		return true
+	default:
+		return false
+	}
+}
+
 // IsPublicBrandingTag reports whether a resource category may participate in
 // pre-login branding display. A true result is necessary but not sufficient:
 // the exact object must also be referenced by the organization/application

@@ -2,6 +2,7 @@ package resources
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,9 +12,12 @@ import (
 	apprebac "github.com/guliangiam/guliangiam/internal/app/rebac"
 	appresources "github.com/guliangiam/guliangiam/internal/app/resources"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	domainrecords "github.com/guliangiam/guliangiam/internal/domain/records"
 	domain "github.com/guliangiam/guliangiam/internal/domain/resources"
+	"github.com/guliangiam/guliangiam/internal/platform/clock"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/platform/scopeauthorizer"
+	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
 	authtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/auth"
 	"github.com/stretchr/testify/require"
 	"time"
@@ -66,10 +70,27 @@ func (s objectReadStorage) PutStream(context.Context, string, io.Reader, string)
 
 const testObjectKey = "organizations/01900000-0000-7000-8000-000000000001/uploads/01900000-0000-7000-8000-000000000002.png"
 
+type objectReadAuditRepo struct {
+	domainrecords.Repository
+	records   []*domainrecords.Record
+	createErr error
+}
+
+func (r *objectReadAuditRepo) Create(_ context.Context, record *domainrecords.Record) error {
+	if r.createErr != nil {
+		return r.createErr
+	}
+	r.records = append(r.records, record)
+	return nil
+}
+
 func newObjectReadTestService(repo *objectReadRepo, data []byte) appresources.Service {
 	return appresources.Service{
-		UOW:     &objectReadUOW{repo: repo},
-		Storage: objectReadStorage{data: data},
+		Clock:        clock.SystemClock{},
+		UUID:         platformuuid.V7Generator{},
+		UOW:          &objectReadUOW{repo: repo},
+		AuditRecords: &objectReadAuditRepo{},
+		Storage:      objectReadStorage{data: data},
 	}
 }
 
@@ -159,6 +180,78 @@ func (p *objectReadPDP) Enforce(_ context.Context, _ string, _ string, rvals ...
 type objectReadNamespaces struct{}
 
 func (objectReadNamespaces) Resolve(context.Context, string) (string, error) { return "", nil }
+
+func TestServeUploadedObjectSensitiveReadAuditedBeforeBytes(t *testing.T) {
+	newHandler := func(t *testing.T, audit *objectReadAuditRepo) (http.HandlerFunc, *objectReadRepo) {
+		t.Helper()
+		repo := &objectReadRepo{resource: &domain.Resource{
+			OrganizationID: "01900000-0000-7000-8000-000000000001",
+			CreatedBy:      "01900000-0000-7000-8000-000000000009",
+			ID:             "01900000-0000-7000-8000-000000000002",
+			Name:           testObjectKey, FilePath: testObjectKey,
+			Tag: "id-card-front", MimeType: "image/png",
+		}}
+		service := newObjectReadTestService(repo, []byte("identity-bytes"))
+		service.AuditRecords = audit
+		return ServeUploadedObject(service, ObjectReadAuthorizer{}), repo
+	}
+	session := authtransport.SessionContext{
+		UserID: "01900000-0000-7000-8000-000000000009", Username: "alice",
+		OrganizationID: "01900000-0000-7000-8000-000000000001",
+	}
+
+	t.Run("success records actor target grant and tag", func(t *testing.T) {
+		audit := &objectReadAuditRepo{}
+		handler, _ := newHandler(t, audit)
+		req := httptest.NewRequest(http.MethodGet, "/uploads/"+testObjectKey, nil)
+		req = req.WithContext(authtransport.WithSessionContext(req.Context(), session))
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code)
+		require.Len(t, audit.records, 1)
+		record := audit.records[0]
+		require.Equal(t, appresources.ResourceSensitiveReadAction, record.Action)
+		require.Equal(t, session.UserID, record.ActorID)
+		require.Equal(t, session.OrganizationID, record.OrganizationID)
+		require.Equal(t, "01900000-0000-7000-8000-000000000002", record.ResourceID)
+		require.Equal(t, "id-card-front", record.Metadata["tag"])
+		require.Equal(t, "owner", record.Metadata["grant"])
+		require.Equal(t, http.MethodGet, record.Metadata["method"])
+	})
+
+	t.Run("audit failure denies bytes", func(t *testing.T) {
+		audit := &objectReadAuditRepo{createErr: errors.New("audit unavailable")}
+		handler, _ := newHandler(t, audit)
+		req := httptest.NewRequest(http.MethodGet, "/uploads/"+testObjectKey, nil)
+		req = req.WithContext(authtransport.WithSessionContext(req.Context(), session))
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		require.GreaterOrEqual(t, rec.Code, 500)
+		require.NotContains(t, rec.Body.String(), "identity-bytes")
+	})
+}
+
+func TestServeUploadedObjectNonSensitiveReadDoesNotWriteAudit(t *testing.T) {
+	repo := &objectReadRepo{resource: &domain.Resource{
+		OrganizationID: "01900000-0000-7000-8000-000000000001",
+		CreatedBy:      "01900000-0000-7000-8000-000000000009",
+		ID:             "01900000-0000-7000-8000-000000000002",
+		Name:           testObjectKey, FilePath: testObjectKey, Tag: "avatar", MimeType: "image/png",
+	}}
+	audit := &objectReadAuditRepo{}
+	service := newObjectReadTestService(repo, []byte("avatar"))
+	service.AuditRecords = audit
+	handler := ServeUploadedObject(service, ObjectReadAuthorizer{})
+	req := httptest.NewRequest(http.MethodGet, "/uploads/"+testObjectKey, nil)
+	req = req.WithContext(authtransport.WithSessionContext(req.Context(), authtransport.SessionContext{
+		UserID: "01900000-0000-7000-8000-000000000009", Username: "alice",
+		OrganizationID: "01900000-0000-7000-8000-000000000001",
+	}))
+	rec := httptest.NewRecorder()
+	handler(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Empty(t, audit.records)
+}
 
 func TestServeUploadedObjectNonOwnerRequiresBusinessRead(t *testing.T) {
 	for _, tc := range []struct {

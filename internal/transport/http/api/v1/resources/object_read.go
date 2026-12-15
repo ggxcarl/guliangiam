@@ -16,6 +16,7 @@ import (
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	authtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/auth"
 	"github.com/guliangiam/guliangiam/internal/transport/http/route"
+	"github.com/guliangiam/guliangiam/internal/transport/http/util"
 )
 
 // ObjectReadAuthorizer is the minimal PEP dependency used by /uploads/*.
@@ -65,6 +66,7 @@ func ServeUploadedObject(service appresources.Service, authorizer ObjectReadAuth
 
 		orgID := strings.TrimSpace(session.OrganizationID)
 		ctx := r.Context()
+		crossTenant := false
 		if keyOrg != orgID {
 			allowed, err := authorizer.authorizeCrossTenant(ctx, session, orgID, keyOrg)
 			if err != nil {
@@ -76,6 +78,7 @@ func ServeUploadedObject(service appresources.Service, authorizer ObjectReadAuth
 				return
 			}
 			orgID = keyOrg
+			crossTenant = true
 			ctx = tenantctx.WithTenantScope(ctx, orgID, "", tenantctx.TenantFilterCross)
 		} else if scope := tenantctx.TenantScopeFromContext(ctx); scope.OrganizationID == "" {
 			ctx = tenantctx.WithTenantScope(ctx, orgID, session.OrganizationSlug, tenantctx.TenantFilterOptional)
@@ -91,7 +94,9 @@ func ServeUploadedObject(service appresources.Service, authorizer ObjectReadAuth
 		// Everyone else must pass the closed tag-to-business-read map and
 		// ReBAC override; generic resources/read cannot cover another domain.
 		isOwner := descriptor.Resource.CreatedBy != "" && descriptor.Resource.CreatedBy == session.UserID
+		grant := "owner"
 		if !isOwner {
+			grant = "business_read"
 			permission := objectReadPermission(descriptor.Resource.Tag)
 			allowed, err := authorizer.canReadResource(ctx, session, orgID, permission)
 			if err != nil {
@@ -102,6 +107,15 @@ func ServeUploadedObject(service appresources.Service, authorizer ObjectReadAuth
 				route.WriteError(w, r, apperrors.NewForbidden("insufficient permissions"))
 				return
 			}
+		}
+		meta := route.RequestMetadataFrom(ctx)
+		if err := service.RecordSensitiveObjectRead(ctx, descriptor, appresources.ObjectReadAudit{
+			ActorID: session.UserID, IP: util.ClientIP(r), UserAgent: r.UserAgent(),
+			Surface: string(meta.Surface), RequestID: meta.RequestID, TraceID: meta.TraceID,
+			Method: r.Method, Grant: grant, CrossTenant: crossTenant,
+		}); err != nil {
+			route.WriteError(w, r, err)
+			return
 		}
 		writeObject(w, r, descriptor)
 	}
