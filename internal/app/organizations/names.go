@@ -32,11 +32,18 @@ func (s *Service) GetOrganizationNames(ctx context.Context) ([]OrganizationNameI
 		return items, nil
 	}
 
-	// SQL 无 org 条件；普通会话只返回本 org，all 作用域 platform_admin 会话返回全部组织名录。
-	// 名录是选择器数据源，必须覆盖作用域内全部组织：单次 PageSize:1000 会被
+	// 普通/cross 会话显式限定本组织或授权目标；all-scope/system 返回全部组织名录。
+	// 名录是选择器数据源，必须覆盖过滤后全部组织：单次 PageSize:1000 会被
 	// 仓储按 MaxPageSize 静默截断到 100，因此按服务端上限逐页收集。
+	organizationID, err := s.organizationListBoundary(ctx)
+	if err != nil {
+		return nil, err
+	}
+
 	orgs, err := platformpagination.CollectAll(func(page, pageSize int) ([]*orgdomain.Organization, int64, error) {
-		return s.UOW.Organizations().List(ctx, orgdomain.ListQuery{Page: page, PageSize: pageSize})
+		return s.UOW.Organizations().List(ctx, orgdomain.ListQuery{
+			Page: page, PageSize: pageSize, OrganizationID: organizationID,
+		})
 	})
 	if err != nil {
 		return nil, err

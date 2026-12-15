@@ -302,7 +302,7 @@ func (r Repository) GetBySlugPublic(ctx context.Context, slug string) (*domain.O
 
 func (r Repository) List(ctx context.Context, query domain.ListQuery) ([]*domain.Organization, int64, error) {
 	offset := shared.PageOffset(query.Page, query.PageSize)
-	rows, err := r.db.Query(ctx, queryListOrganizations, query.Keyword, query.Status, shared.ClampPageSize(query.PageSize), offset)
+	rows, err := r.db.Query(ctx, queryListOrganizations, query.Keyword, query.Status, query.OrganizationID, shared.ClampPageSize(query.PageSize), offset)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -329,7 +329,7 @@ func (r Repository) List(ctx context.Context, query domain.ListQuery) ([]*domain
 	}
 
 	var total int64
-	if err := r.db.QueryRow(ctx, queryCountOrganizations, query.Keyword, query.Status).Scan(&total); err != nil {
+	if err := r.db.QueryRow(ctx, queryCountOrganizations, query.Keyword, query.Status, query.OrganizationID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 

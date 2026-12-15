@@ -63,6 +63,30 @@ func TestRepository_List_ActiveIncludesLegacyNormal(t *testing.T) {
 }
 
 // 列表投影必须携带默认应用名：只回 id 会让组织列表显示裸 UUID。
+func TestRepository_List_OrganizationBoundaryAppliedToRowsAndCount(t *testing.T) {
+	var listArgs, countArgs []any
+	mockDB := &shared.MockDBTX{
+		QueryFn: func(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
+			listArgs = append([]any(nil), args...)
+			return shared.NewMockRows(nil), nil
+		},
+		QueryRowFn: func(ctx context.Context, sql string, args ...any) pgx.Row {
+			countArgs = append([]any(nil), args...)
+			return shared.NewMockRow([]any{int64(0)}, nil)
+		},
+	}
+	organizationID := "019abc00-0000-7000-8000-000000000001"
+	repo := NewRepository(mockDB)
+	_, _, err := repo.List(context.Background(), domain.ListQuery{
+		Page: 1, PageSize: 10, OrganizationID: organizationID,
+	})
+	require.NoError(t, err)
+	require.Len(t, listArgs, 5)
+	require.Equal(t, organizationID, listArgs[2])
+	require.Len(t, countArgs, 3)
+	require.Equal(t, organizationID, countArgs[2])
+}
+
 func TestScanOrganizationListRow_CarriesDefaultApplicationName(t *testing.T) {
 	names := shared.ProjectionColumnNames(queryListOrganizations)
 	require.NotEmpty(t, names)

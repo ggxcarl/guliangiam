@@ -16,6 +16,7 @@ import (
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
+	authtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -101,6 +102,13 @@ func newHandlerWithOrganizations(count int) Handler {
 
 func TestRealRoutes_GetOrganizations(t *testing.T) {
 	router := testRouter()
+	router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Route tests do not mount Session/Tenant middleware. These fixture
+			// organizations represent an all-scope internal list call.
+			next.ServeHTTP(w, r.WithContext(tenantctx.System(r.Context())))
+		})
+	})
 	RegisterChiRoutes(router, newHandlerWithOrganizations(2))
 
 	resp := doRequestWithQuery(t, router, http.MethodGet, "/api/v1/organizations",
@@ -468,6 +476,61 @@ func TestGetParentMoveConstraints_ReturnsSameRootTopology(t *testing.T) {
 	assert.False(t, body.AllowCrossRoot)
 	assert.False(t, body.ParentChangeLocked)
 	require.Len(t, body.TreeOrganizations, 2)
+}
+
+func TestCollectionTenantFallbackFromSession(t *testing.T) {
+	router := testRouter()
+	RegisterChiRoutes(router, newHandlerWithOrganizations(1))
+	session := authtransport.SessionContext{
+		UserID:           "user-1",
+		OrganizationID:   "01900000-0000-7000-8000-000000000001",
+		OrganizationSlug: "built-in",
+	}
+
+	t.Run("list uses authenticated organization when tenant middleware is absent", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations?page=1&pageSize=10", nil)
+		req = req.WithContext(authtransport.WithSessionContext(req.Context(), session))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	})
+
+	t.Run("names uses the same fallback", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations/names", nil)
+		req = req.WithContext(authtransport.WithSessionContext(req.Context(), session))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	})
+
+	t.Run("missing session remains forbidden", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations?page=1&pageSize=10", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+
+	t.Run("explicit super scope with empty ID remains global", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations?page=1&pageSize=10", nil)
+		ctx := authtransport.WithSessionContext(req.Context(), session)
+		ctx = tenantctx.WithTenantScope(ctx, "", "", tenantctx.TenantFilterSuperAdmin)
+		req = req.WithContext(ctx)
+		got := withCollectionTenantFallback(req)
+		scope := tenantctx.TenantScopeFromContext(got.Context())
+		assert.Empty(t, scope.OrganizationID)
+		assert.Equal(t, tenantctx.TenantFilterSuperAdmin, scope.Mode)
+	})
+
+	t.Run("existing cross-tenant target is not replaced by session org", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations?page=1&pageSize=10", nil)
+		ctx := authtransport.WithSessionContext(req.Context(), session)
+		ctx = tenantctx.WithTenantScope(ctx, "target-org", "target", tenantctx.TenantFilterCross)
+		req = req.WithContext(ctx)
+		got := withCollectionTenantFallback(req)
+		scope := tenantctx.TenantScopeFromContext(got.Context())
+		assert.Equal(t, "target-org", scope.OrganizationID)
+		assert.Equal(t, tenantctx.TenantFilterCross, scope.Mode)
+	})
 }
 
 func TestRealRoutes_GetOrganizations_Names(t *testing.T) {

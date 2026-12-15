@@ -9,6 +9,7 @@ import (
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	orgmock "github.com/guliangiam/guliangiam/internal/domain/organizations/mock"
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
 
 	"github.com/stretchr/testify/assert"
@@ -39,7 +40,7 @@ func TestGetOrganizationNames_Success(t *testing.T) {
 	uowMock.EXPECT().Organizations().Return(orgRepo)
 	orgRepo.EXPECT().List(gomock.Any(), gomock.Any()).Return(orgs, int64(2), nil)
 
-	result, err := svc.GetOrganizationNames(context.Background())
+	result, err := svc.GetOrganizationNames(tenantctx.System(context.Background()))
 	require.NoError(t, err)
 	assert.Len(t, result, 2)
 	assert.Equal(t, "org-1", result[0].ID)
@@ -55,7 +56,7 @@ func TestGetOrganizationNames_Empty(t *testing.T) {
 	uowMock.EXPECT().Organizations().Return(orgRepo)
 	orgRepo.EXPECT().List(gomock.Any(), gomock.Any()).Return([]*orgdomain.Organization{}, int64(0), nil)
 
-	result, err := svc.GetOrganizationNames(context.Background())
+	result, err := svc.GetOrganizationNames(tenantctx.System(context.Background()))
 	require.NoError(t, err)
 	assert.Empty(t, result)
 }
@@ -67,7 +68,7 @@ func TestGetOrganizationNames_Error(t *testing.T) {
 	uowMock.EXPECT().Organizations().Return(orgRepo)
 	orgRepo.EXPECT().List(gomock.Any(), gomock.Any()).Return(nil, int64(0), assert.AnError)
 
-	_, err := svc.GetOrganizationNames(context.Background())
+	_, err := svc.GetOrganizationNames(tenantctx.System(context.Background()))
 	assert.Error(t, err)
 }
 

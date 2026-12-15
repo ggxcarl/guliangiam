@@ -70,15 +70,17 @@ LEFT JOIN guliangiam.organization_billing bl ON bl.organization_id = o.id
 LEFT JOIN guliangiam.organization_branding br ON br.organization_id = o.id
 WHERE ($1 = '' OR o.slug ILIKE '%' || $1 || '%' OR o.display_name ILIKE '%' || $1 || '%')
   AND ($2 = '' OR ($2 = 'active' AND o.status IN ('active', 'normal')) OR o.status = $2)
+  AND ($3 = '' OR o.id = guliangiam.resolve_org_id($3))
   AND o.deleted_at IS NULL
 ORDER BY o.created_at DESC
-LIMIT $3 OFFSET $4`
+LIMIT $4 OFFSET $5`
 
 	queryCountOrganizations = `
 SELECT COUNT(*)
 FROM guliangiam.organizations o
 WHERE ($1 = '' OR o.slug ILIKE '%' || $1 || '%' OR o.display_name ILIKE '%' || $1 || '%')
   AND ($2 = '' OR ($2 = 'active' AND o.status IN ('active', 'normal')) OR o.status = $2)
+  AND ($3 = '' OR o.id = guliangiam.resolve_org_id($3))
   AND o.deleted_at IS NULL`
 
 	queryInsertOrganizationCore = `INSERT INTO guliangiam.organizations (id, slug, display_name, website_url, logo_url, logo_dark_url, favicon_url, status, init_score, default_avatar, disable_signin, enable_soft_deletion, disable_signup, ip_whitelist, initiate_login_url, created_at, updated_at, revision, parent_id, region_code) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, NULLIF($19, '')::uuid, $20)`

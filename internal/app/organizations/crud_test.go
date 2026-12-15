@@ -76,6 +76,7 @@ import (
 	webhookdomain "github.com/guliangiam/guliangiam/internal/domain/webhooks"
 	workloaddomain "github.com/guliangiam/guliangiam/internal/domain/workload"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
 
 // ---------------------------------------------------------------------------
@@ -235,12 +236,13 @@ func (u testUnitOfWork) IGA() igadomain.Repository { return nil }
 // ---------------------------------------------------------------------------
 
 type testOrganizationRepository struct {
-	items     map[string]*orgdomain.Organization
-	slugs     map[string]string // slug -> id
-	settings  *orgdomain.OrganizationSettings
-	deleted   map[string]bool
-	lockCalls int
-	lockErr   error
+	items       map[string]*orgdomain.Organization
+	slugs       map[string]string // slug -> id
+	settings    *orgdomain.OrganizationSettings
+	deleted     map[string]bool
+	lockCalls   int
+	lockErr     error
+	listQueries []orgdomain.ListQuery
 }
 
 func (r *testOrganizationRepository) LockOrganizationTreeForMutation(context.Context) error {
@@ -295,8 +297,12 @@ func (r *testOrganizationRepository) GetBySlugPublic(ctx context.Context, slug s
 }
 
 func (r *testOrganizationRepository) List(_ context.Context, query orgdomain.ListQuery) ([]*orgdomain.Organization, int64, error) {
+	r.listQueries = append(r.listQueries, query)
 	all := make([]*orgdomain.Organization, 0, len(r.items))
 	for _, org := range r.items {
+		if query.OrganizationID != "" && org.ID != query.OrganizationID {
+			continue
+		}
 		all = append(all, org)
 	}
 
@@ -569,7 +575,7 @@ func TestGetOrganization_NotFound(t *testing.T) {
 
 func TestListOrganizations_Success(t *testing.T) {
 	svc, _ := newTestService()
-	ctx := context.Background()
+	ctx := tenantctx.System(context.Background())
 
 	// Seed multiple organizations
 	for i, cmd := range []CreateOrganizationCommand{

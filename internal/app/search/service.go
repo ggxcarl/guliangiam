@@ -7,8 +7,8 @@
 //   - 单实体查询失败只降级为该组为空并记日志，不影响整体返回；
 //   - 租户边界由 transport 层用可信 scope 解析后传入：普通成员始终携带
 //     非空 OrganizationID（仓储显式 organization_id 过滤，MySQL 无 RLS）；
-//     平台管理员可传空 OrganizationID 做跨组织聚合（可见范围由 super_admin
-//     RLS 升级决定，与 /api/v1/global/* 同一口径）；
+//     只有显式 all-scope/system 平台管理员可传空 OrganizationID 做跨组织聚合，
+//     targeted/cross 请求必须传已授权目标，不能借空值扩大为全量；
 //   - records（审计流水）不进聚合：大表 keyword ILIKE 无索引支撑，全局搜索
 //     框的高频触发会放大扫描成本，审计列表页已自带同词检索。
 package search
@@ -167,7 +167,7 @@ func (s Service) searchers() []entitySearcher {
 
 func (s Service) searchOrganizations(ctx context.Context, keyword, organizationID string) ([]Item, error) {
 	rows, _, err := s.UOW.Organizations().List(ctx, domainorganizations.ListQuery{
-		Page: 1, PageSize: perGroupLimit, Keyword: keyword,
+		Page: 1, PageSize: perGroupLimit, Keyword: keyword, OrganizationID: organizationID,
 	})
 	if err != nil {
 		return nil, err

@@ -7,6 +7,11 @@ type ListQuery struct {
 	PageSize int
 	Keyword  string
 	Status   string
+	// OrganizationID is the trusted tenant boundary. Empty means all tenants
+	// and is reserved for explicit all-scope/platform or system callers; MySQL
+	// has no row-level security and must receive this predicate for ordinary
+	// and cross-tenant sessions.
+	OrganizationID string
 }
 
 // SessionPolicyReader is the optional narrow read used on the authentication
