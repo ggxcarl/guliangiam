@@ -22,9 +22,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/time/rate"
 
+	appproviders "github.com/guliangiam/guliangiam/internal/app/providers"
+	domainproviders "github.com/guliangiam/guliangiam/internal/domain/providers"
+	domainverifications "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	"github.com/guliangiam/guliangiam/internal/infra/captcha"
 	"github.com/guliangiam/guliangiam/internal/infra/cred"
+	"github.com/guliangiam/guliangiam/internal/infra/messaging"
 	httpmiddleware "github.com/guliangiam/guliangiam/internal/platform/middleware"
+	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
 const (
@@ -45,6 +50,29 @@ type v30HTTPClient struct {
 	client  *http.Client
 	csrf    string
 	baseURL string
+}
+
+// loopbackSMSBuilder preserves the real provider construction path and only
+// relaxes the dial target for the local synthetic SMS receiver. Request and
+// provider configuration cannot install this client.
+type loopbackSMSBuilder struct {
+	base   domainproviders.MessagingSenderBuilder
+	client *http.Client
+}
+
+func (b loopbackSMSBuilder) BuildSmsSender(ctx context.Context, cfg *domainproviders.MessagingProviderConfig) (domainverifications.SmsSender, error) {
+	sender, err := b.base.BuildSmsSender(ctx, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if custom, ok := sender.(*messaging.CustomHttpSmsSender); ok {
+		custom.WithHTTPClient(b.client)
+	}
+	return sender, nil
+}
+
+func (b loopbackSMSBuilder) BuildEmailSender(ctx context.Context, cfg *domainproviders.MessagingProviderConfig) (domainverifications.EmailSender, error) {
+	return b.base.BuildEmailSender(ctx, cfg)
 }
 
 type v30HTTPFixture struct {
@@ -245,6 +273,7 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 			args  []any
 		}{
 			{`DELETE FROM resources WHERE organization_id IN (?, ?)`, []any{f.orgID, f.otherID}},
+			{`DELETE FROM invitations WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM application_provider_bindings WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM provider_configs WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM providers WHERE organization_id = ?`, []any{f.orgID}},
@@ -311,7 +340,7 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 	t.Setenv("SMTP_PASSWORD", "")
 	t.Setenv("SMTP_FROM", "v30-verify@example.test")
 	t.Setenv("EMAIL_PROVIDER", "smtp")
-	t.Setenv("SMS_PROVIDER", "mock")
+	t.Setenv("SMS_PROVIDER", "custom_http_sms")
 	uploadDir := t.TempDir()
 	t.Setenv("STORAGE_TYPE", "local")
 	t.Setenv("STORAGE_LOCAL_BASE_DIR", uploadDir)
@@ -342,10 +371,85 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 	require.NoError(t, err)
 	t.Cleanup(runtime.Close)
 	smsSink := &v30CaptureSMS{}
-	// The verification resolver retained the same factory and selected "mock"
-	// during wiring; replacing that registration captures real deliveries while
-	// keeping the production resolution/fallback path unchanged.
-	runtime.Infra.SenderFactory.RegisterSmsSender("mock", smsSink)
+	// Exercise the real custom_http_sms adapter through the production
+	// resolver/factory fallback. The loopback exception exists only in this
+	// test HTTP client; production constructor defaults remain strict. The
+	// endpoint also verifies the configured method, header and JSON template.
+	smsEndpoint := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPut || r.Header.Get("X-Provider-Key") != "synthetic-provider-key" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var payload struct {
+			Phone string `json:"msisdn"`
+			Code  string `json:"code"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if r.URL.Path != "/org-sms" && r.URL.Path != "/sms" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if err := smsSink.Send(r.Context(), payload.Phone, payload.Code); err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(smsEndpoint.Close)
+	builtSMS, err := (messaging.ProviderSenderBuilder{}).BuildSmsSender(ctx, &domainproviders.MessagingProviderConfig{
+		Kind: "custom_http_sms",
+		Values: map[string]string{
+			"endpoint":     smsEndpoint.URL + "/sms",
+			"method":       http.MethodPut,
+			"headers":      `{"X-Provider-Key":"synthetic-provider-key"}`,
+			"bodyTemplate": `{"msisdn":"{{phone}}","code":"{{code}}"}`,
+			"contentType":  "application/json",
+		},
+	})
+	require.NoError(t, err)
+	customSMS, ok := builtSMS.(*messaging.CustomHttpSmsSender)
+	require.True(t, ok)
+	customSMS.WithHTTPClient(ssrf.SafeHTTPClientWithAllowlist(10*time.Second, []string{"127.0.0.0/8", "::1/128"}))
+	runtime.Infra.SenderFactory.RegisterSmsSender("custom_http_sms", builtSMS)
+	safeTestHTTPClient := ssrf.SafeHTTPClientWithAllowlist(10*time.Second, []string{"127.0.0.0/8", "::1/128"})
+	verificationService := runtime.Handlers.VerificationHandler.Service
+	switch resolver := verificationService.SenderResolver.(type) {
+	case appproviders.MessagingResolver:
+		resolver.Builder = loopbackSMSBuilder{base: resolver.Builder, client: safeTestHTTPClient}
+		verificationService.SenderResolver = resolver
+	case *appproviders.MessagingResolver:
+		require.NotNil(t, resolver)
+		resolver.Builder = loopbackSMSBuilder{base: resolver.Builder, client: safeTestHTTPClient}
+	default:
+		t.Fatalf("unexpected verification sender resolver %T", verificationService.SenderResolver)
+	}
+	runtime.Handlers.VerificationHandler.Service = verificationService
+	runtime.Services.VerificationService = verificationService
+	// User routes hold their own service/handler values and contact adapters
+	// pointing at the pre-injection verification service. Keep every send path
+	// on the same controlled SMS transport.
+	userService := runtime.Handlers.UserHandler.Service
+	userService.ContactVerification = newContactVerificationAdapter(&verificationService)
+	userService.MfaSetupCodeSender = contactVerificationAdapter{service: &verificationService}
+	runtime.Handlers.UserHandler.Service = userService
+	runtime.Services.UserService = userService
+
+	orgSMSProviderID := ""
+	if db.driver == "pg" {
+		orgSMSProviderID = uuid.NewString()
+		f.exec(`INSERT INTO providers
+			(id, organization_id, name, display_name, category, provider_type,
+			 family, kind, enabled, custom_api, method, custom_header, custom_body,
+			 content_type, client_secret, client_secret2, password, app_secret)
+			VALUES (?, ?, 'v30-custom-sms', 'V30 Custom SMS', 'sms', 'custom_http_sms',
+			 'identity', 'custom_http_sms', true, ?, ?, ?, ?, ?, '', '', '', '')`,
+			orgSMSProviderID, f.orgID, smsEndpoint.URL+"/org-sms", http.MethodPut,
+			`{"X-Provider-Key":"synthetic-provider-key"}`,
+			`{"msisdn":"{{phone}}","code":"{{code}}"}`, "application/json")
+	}
 	server := httptest.NewServer(NewChiRouter(runtime))
 	defer server.Close()
 	f.baseURL = server.URL
@@ -563,6 +667,14 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		require.Equal(t, http.StatusOK, status, string(body))
 		phone, code := smsSink.wait(t)
 		require.Equal(t, u.phone, phone)
+		codeID := f.latestVerificationID(u.phone, "password_reset")
+		if db.driver == "pg" {
+			storedProviderID, scanErr := f.db.scanText(f.ctx,
+				f.db.normalize(`SELECT COALESCE(provider_id::text, '') FROM verifications WHERE id = ?`), codeID)
+			require.NoError(t, scanErr)
+			require.Equal(t, orgSMSProviderID, storedProviderID,
+				"PostgreSQL must resolve the enabled organization provider row and attribute the delivery")
+		}
 		status, body = anon.post("/api/v1/auth/password/reset", map[string]any{
 			"organizationSlug": f.orgSlug,
 			"username":         u.username,
@@ -673,6 +785,43 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		require.Contains(t, string(body), "email_conflict")
 		require.Equal(t, 0, f.count(`SELECT COUNT(*) FROM users WHERE organization_id = ? AND username = ?`, f.orgID, dupUsername))
 		require.Equal(t, "pending", f.codeStatus(dupCodeID), "failed duplicate signup must not consume the verification code")
+	})
+
+	t.Run("invitation signup duplicate email rolls back user and keeps invitation pending", func(t *testing.T) {
+		existing := f.users["otp"]
+		invitationID := uuid.NewString()
+		invitationCode := "invite-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:20]
+		invitedEmail := strings.ToUpper(existing.email)
+		expiresAt := `NOW() + INTERVAL '1 day'`
+		emptyUUIDs := `'{}'`
+		if f.db.driver == "mysql" {
+			expiresAt = `DATE_ADD(NOW(6), INTERVAL 1 DAY)`
+			emptyUUIDs = `JSON_ARRAY()`
+		}
+		f.exec(`INSERT INTO invitations
+			(id, organization_id, email, code, role_ids, group_ids, status, expires_at, revision)
+			VALUES (?, ?, ?, ?, `+emptyUUIDs+`, `+emptyUUIDs+`, 'pending', `+expiresAt+`, 1)`,
+			invitationID, f.orgID, invitedEmail, invitationCode)
+
+		username := "v30-invite-dup-" + uuid.NewString()[:10]
+		codeID := f.insertCode("", f.orgID, invitedEmail, "signup", "292929")
+		f.exec(`UPDATE verifications SET application_id = ? WHERE id = ?`, f.appID, codeID)
+		status, body := anon.post("/api/v1/auth/signup", map[string]any{
+			"organizationSlug": f.orgSlug,
+			"signupAppId":      "v30-verify-app",
+			"username":         username,
+			"password":         v30InitialPassword,
+			"email":            invitedEmail,
+			"verificationCode": "292929",
+			"invitationCode":   invitationCode,
+		})
+		require.Equal(t, http.StatusConflict, status, string(body))
+		require.Contains(t, string(body), "email_conflict")
+		require.Equal(t, 0, f.count(`SELECT COUNT(*) FROM users WHERE organization_id = ? AND username = ?`, f.orgID, username))
+		require.Equal(t, "pending", f.codeStatus(codeID))
+		invitationStatus, scanErr := f.db.scanText(f.ctx, f.db.normalize(`SELECT status FROM invitations WHERE id = ?`), invitationID)
+		require.NoError(t, scanErr)
+		require.Equal(t, "pending", invitationStatus)
 	})
 
 	t.Run("shared phone reset is refused without consuming code or changing password", func(t *testing.T) {

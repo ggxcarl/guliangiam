@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -23,6 +24,8 @@ import (
 // queries below use ? placeholders; the PG adapter rewrites them positionally.
 type roleVerifyDB struct {
 	driver   string
+	pgPool   *pgxpool.Pool
+	sqlDB    *sql.DB
 	exec     func(context.Context, string, ...any) error
 	scanInt  func(context.Context, string, ...any) (int, error)
 	scanText func(context.Context, string, ...any) (string, error)
@@ -87,6 +90,7 @@ func openRoleVerifyPG(t *testing.T) (roleVerifyDB, string) {
 	}
 	return roleVerifyDB{
 		driver: "pg",
+		pgPool: pool,
 		exec: func(ctx context.Context, query string, args ...any) error {
 			_, err := pool.Exec(ctx, query, args...)
 			return err
@@ -128,6 +132,7 @@ func openRoleVerifyMySQL(t *testing.T) (roleVerifyDB, string) {
 	dsn := strings.TrimSpace(os.Getenv("MYSQL_DSN"))
 	return roleVerifyDB{
 		driver: "mysql",
+		sqlDB:  db,
 		exec: func(ctx context.Context, query string, args ...any) error {
 			_, err := db.ExecContext(ctx, query, args...)
 			return err
