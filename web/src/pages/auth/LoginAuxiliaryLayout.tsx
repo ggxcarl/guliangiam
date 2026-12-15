@@ -145,9 +145,12 @@ type SplitLayoutSideProps = {
   isSplitLayout: boolean;
   name?: string | null;
   sideHtml?: string | null;
+  /** 配置页的移动帧模拟：窗口媒体查询不会因帧宽度触发，需显式压缩侧栏。 */
+  compact?: boolean;
 };
 
 export function SplitLayoutSide({
+  compact = false,
   description,
   displayName,
   isSplitLayout,
@@ -181,7 +184,7 @@ export function SplitLayoutSide({
         padding: 24,
         background: `linear-gradient(180deg, ${top} 0%, ${bottom} 100%)`,
         color: onPrimary,
-        minHeight: 420,
+        minHeight: compact ? "auto" : 420,
         display: "flex",
         flexDirection: "column",
         justifyContent: "space-between",
@@ -211,8 +214,8 @@ export function SplitLayoutSide({
 // ─────────────────────────────────────────────
 
 type FormHeadingProps = {
-  description: string;
-  title: string;
+  description: ReactNode;
+  title: ReactNode;
   visible: boolean;
 };
 
@@ -222,12 +225,17 @@ export function FormHeading({ description, title, visible }: FormHeadingProps) {
   }
 
   return (
-    <>
-      <Typography.Title level={2} style={{ marginBottom: 8 }}>
+    <header
+      className="gl-auth-form__heading"
+      style={{ display: "flex", flexDirection: "column", gap: 8, minWidth: 0 }}
+    >
+      <h1 className="gl-auth-form__title" style={{ lineHeight: 1.3, overflowWrap: "anywhere" }}>
         {title}
-      </Typography.Title>
-      <Typography.Paragraph style={{ marginBottom: 0 }}>{description}</Typography.Paragraph>
-    </>
+      </h1>
+      <p className="gl-auth-form__subtitle" style={{ lineHeight: 1.6, overflowWrap: "anywhere" }}>
+        {description}
+      </p>
+    </header>
   );
 }
 

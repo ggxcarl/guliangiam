@@ -59,6 +59,7 @@ export default function ApplicationDetailPage() {
     organizationsQuery,
     existingApplicationsQuery,
     detail,
+    isDirty,
     createApplicationMutation,
     applicationConfigMutation,
     deleteApplicationMutation,
@@ -361,6 +362,7 @@ export default function ApplicationDetailPage() {
         description={isNew ? tr("application.newCreateDesc") : tr("application.editConfigDesc")}
         loading={!isNew && detailQuery.isLoading}
         saving={createApplicationMutation.isPending || applicationConfigMutation.isPending}
+        extraDirty={isDirty}
         form={configForm}
         fieldLabels={{ organizationId: tr("application.organizationId") }}
         onFinish={(values) => handleSave(values)}

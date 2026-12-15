@@ -384,4 +384,56 @@ describe("useSignupPageController 发码与注册的弹框人机门", () => {
       expect.objectContaining({ captchaId: "cap-1", captchaToken: "answer-2" }),
     );
   });
+
+  it("distinguishes agreement validation failures from other field failures", async () => {
+    const { result } = renderController("/signup/my-org?application=my-app");
+    await waitFor(() => expect(result.current.application?.name).toBe("my-app"));
+
+    act(() => result.current.handleFormFinishFailed({ errorFields: [{ name: ["agreement"] }] }));
+    expect(result.current.agreementModalOpen).toBe(true);
+
+    act(() => result.current.setAgreementModalOpen(false));
+    act(() => result.current.handleFormFinishFailed({ errorFields: [{ name: ["username"] }] }));
+    expect(result.current.agreementModalOpen).toBe(false);
+  });
+
+  it("prevents an unchecked register click from submitting and opening the challenge", async () => {
+    const { result } = renderController("/signup/my-org?application=my-app");
+    await waitFor(() => expect(result.current.application?.name).toBe("my-app"));
+    const preventDefault = vi.fn<() => void>();
+
+    act(() => result.current.handleRegisterClick({ preventDefault }));
+
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(result.current.agreementModalOpen).toBe(true);
+    expect(result.current.submitGate.open).toBe(false);
+    expect(signupMock).not.toHaveBeenCalled();
+  });
+
+  it("does not let an implicit submit skip agreement or duplicate the open challenge", async () => {
+    const { result } = renderController("/signup/my-org?application=my-app");
+    await waitFor(() => expect(result.current.application?.name).toBe("my-app"));
+    const values = {
+      username: "alice",
+      password: "Guliang@2026",
+      email: "user@example.com",
+      verificationCode: "123456",
+    };
+
+    act(() => result.current.handleFormFinish(values));
+    expect(result.current.agreementModalOpen).toBe(true);
+    expect(result.current.submitGate.open).toBe(false);
+    expect(signupMock).not.toHaveBeenCalled();
+
+    act(() => result.current.handleAgreeAndContinue());
+    act(() => result.current.handleFormFinish(values));
+    await waitFor(() => expect(result.current.submitGate.open).toBe(true));
+    await waitFor(() => expect(captchaCalls.generate).toBe(1));
+    expect(result.current.agreementModalOpen).toBe(false);
+
+    act(() => result.current.onFinish(values));
+    act(() => result.current.handleFormFinish(values));
+    expect(captchaCalls.generate).toBe(1);
+    expect(signupMock).not.toHaveBeenCalled();
+  });
 });

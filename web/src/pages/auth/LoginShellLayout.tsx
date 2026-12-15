@@ -69,6 +69,9 @@ export function LoginShellLayout(props: LoginShellLayoutProps) {
     : "";
   const useMobileBackground =
     Boolean(safeMobileBackgroundUrl) && (previewBreakpoint ? emulateMobile : isMobileViewport);
+  // 预览帧不会因自身宽度触发窗口 @media；移动模拟必须同时收起分栏，
+  // 否则 375px 预览里仍保留 260px 品牌侧栏，表单只剩被挤压的窄列。
+  const compactLayout = emulateMobile || (!previewBreakpoint && isMobileViewport);
   const background = useMobileBackground
     ? `linear-gradient(color-mix(in srgb, var(--gl-color-bg) 82%, transparent), color-mix(in srgb, var(--gl-color-bg) 92%, transparent)), url(${safeMobileBackgroundUrl}) center / cover no-repeat`
     : outerBackground;
@@ -88,7 +91,7 @@ export function LoginShellLayout(props: LoginShellLayoutProps) {
         minHeight: contentMinHeight,
         position: "relative",
         display: "flex",
-        padding: 24,
+        padding: compactLayout ? "var(--gl-space-3)" : 24,
         background,
         ...formPositionStyles,
       }}
@@ -148,20 +151,23 @@ export function LoginShellLayout(props: LoginShellLayoutProps) {
         variant="borderless"
         style={{ width: isSplitLayout ? "min(100%, 980px)" : "min(100%, 460px)" }}
         className={`gl-panel ${isSplitLayout ? "login-panel" : "login-panel login-panel-compact"}`}
+        styles={{ body: { padding: compactLayout ? "var(--gl-space-4)" : undefined } }}
       >
         <Space orientation="vertical" size={20} style={{ width: "100%" }}>
           <div
             className="login-shell-grid"
             style={{
               display: "grid",
-              gridTemplateColumns: isSplitLayout
-                ? "minmax(260px, 360px) minmax(0, 1fr)"
-                : "minmax(0, 1fr)",
-              gap: 24,
+              gridTemplateColumns:
+                isSplitLayout && !compactLayout
+                  ? "minmax(260px, 360px) minmax(0, 1fr)"
+                  : "minmax(0, 1fr)",
+              gap: compactLayout ? "var(--gl-space-4)" : 24,
               alignItems: "stretch",
             }}
           >
             <SplitLayoutSide
+              compact={emulateMobile}
               description={application?.description ?? undefined}
               displayName={application?.displayName ?? undefined}
               isSplitLayout={isSplitLayout}

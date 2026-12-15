@@ -6,6 +6,7 @@ import { SignupAgreementModal } from "./SignupAgreementModal";
 import { CaptchaChallengeModal } from "@/shared/ui/CaptchaChallengeModal";
 import { BrandLogoHeader } from "./BrandLogoHeader";
 import { LoginShellLayout } from "./LoginShellLayout";
+import { FormHeading } from "./LoginAuxiliaryLayout";
 
 export default function SignupPage() {
   const {
@@ -27,7 +28,8 @@ export default function SignupPage() {
     invitationInfo,
     invitationChecking,
     invitationInvalid,
-    onFinish,
+    handleFormFinish,
+    handleFormFinishFailed,
     handleRegisterClick,
     handleAgreeAndContinue,
     handleSendVerificationCode,
@@ -54,16 +56,17 @@ export default function SignupPage() {
         logoUrl={application?.logo}
         signinItems={application?.signinItems}
       />
-      <div>
-        <h1 className="gl-auth-form__title">{t("auth:createAccount")}</h1>
-        <p className="gl-auth-form__subtitle">
+      <FormHeading
+        title={t("auth:createAccount")}
+        description={
           <Trans
             i18nKey="auth:registerInOrg"
             values={{ org: organizationSlug }}
             components={{ org: <strong /> }}
           />
-        </p>
-      </div>
+        }
+        visible
+      />
 
       {signupDisabled ? (
         <Alert type="warning" showIcon title={ta("signupDisabled")} />
@@ -89,8 +92,9 @@ export default function SignupPage() {
           <Form
             form={form}
             layout="vertical"
-            scrollToFirstError
-            onFinish={onFinish}
+            scrollToFirstError={{ focus: true, block: "center" }}
+            onFinish={handleFormFinish}
+            onFinishFailed={handleFormFinishFailed}
             autoComplete="off"
           >
             <Form.Item name="organizationSlug" initialValue={organizationSlug} hidden>
@@ -122,7 +126,7 @@ export default function SignupPage() {
             <Form.Item>
               <Button
                 type="primary"
-                htmlType="button"
+                htmlType="submit"
                 onClick={handleRegisterClick}
                 loading={signupMutation.isPending}
                 block

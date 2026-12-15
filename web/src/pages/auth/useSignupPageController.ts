@@ -215,8 +215,15 @@ export function useSignupPageController() {
       .catch(() => undefined);
   }, [application, entryOrganizationSlug, form, message, sendGate, t]);
 
+  // 未勾选同意即点击注册时，先弹出《使用条款》《隐私政策》确认弹窗，而非直接提交。
+  const isAgreed = () => form.getFieldValue("agreement") === true || agreedToTerms;
+
   const onFinish = (values: Record<string, string>) => {
     if (invitationChecking || invitationInvalid) return;
+    if (signupMutation.isPending || submitGate.open || submitGate.busy) return;
+    // onFinish 只处理已经过 Form 校验的提交；协议的前置拦截由页面入口
+    // handleFormFinish / handleRegisterClick 负责，避免控制器直接调用时
+    // 把「进入人机门」与「未同意协议」两种语义混在一起。
     // 注册提交同样先过人机门：提交动作被存进弹框，答完确认才真正打到 /signup。
     void submitGate
       .requestSend((answer: CaptchaAnswer) =>
@@ -236,15 +243,49 @@ export function useSignupPageController() {
       .catch(() => undefined);
   };
 
-  // 未勾选同意即点击注册时，先弹出《使用条款》《隐私政策》确认弹窗，而非直接提交。
-  const isAgreed = () => form.getFieldValue("agreement") === true || agreedToTerms;
-
-  const handleRegisterClick = () => {
-    if (invitationChecking || invitationInvalid) return;
+  // 无 Agreement 配置项时，勾选状态由独立 state 维护，Form 校验不会拦截；
+  // 因此隐式提交在进入人机门前仍要检查同一协议状态。
+  const handleFormFinish = (values: Record<string, string>) => {
     if (!isAgreed()) {
       setAgreementModalOpen(true);
       return;
     }
+    onFinish(values);
+  };
+
+  // 有 Agreement 配置项时，键盘隐式提交先被必填规则截在 onFinishFailed。
+  // 首个错误就是协议时，与点击注册一致地展示条款确认弹窗；其他字段错误
+  // 仍交给 Form 的 scrollToFirstError，不用协议弹窗打断修正。
+  const handleFormFinishFailed = ({
+    errorFields,
+  }: {
+    errorFields: Array<{ name: Array<string | number> }>;
+  }) => {
+    if (errorFields[0]?.name[0] === "agreement" && !isAgreed()) {
+      setAgreementModalOpen(true);
+    }
+  };
+
+  // 按钮点击在原生 submit 前拦截未同意场景；无事件参数的调用（兼容控制器
+  // 既有用法）仍直接触发校验提交。
+  const handleRegisterClick = (event?: { preventDefault?: () => void }) => {
+    if (
+      invitationChecking ||
+      invitationInvalid ||
+      signupMutation.isPending ||
+      submitGate.open ||
+      submitGate.busy
+    ) {
+      event?.preventDefault?.();
+      return;
+    }
+    event?.preventDefault?.();
+    if (!isAgreed()) {
+      setAgreementModalOpen(true);
+      return;
+    }
+    // 点击路径只主动提交一次并取消浏览器默认 submit；Enter 等隐式提交
+    // 不经过 onClick，仍由 Form onFinish/onFinishFailed 处理。
     form.submit();
   };
 
@@ -252,6 +293,8 @@ export function useSignupPageController() {
     form.setFieldValue("agreement", true);
     setAgreedToTerms(true);
     setAgreementModalOpen(false);
+    // 先让 agreement store 同步，再走同一校验/提交流程；不能绕过 onFinish
+    // 中新增的邀请状态、pending 与人机门防重入检查。
     form.submit();
   };
 
@@ -303,6 +346,8 @@ export function useSignupPageController() {
     invitationInvalid,
     // handler
     onFinish,
+    handleFormFinish,
+    handleFormFinishFailed,
     handleRegisterClick,
     handleAgreeAndContinue,
     handleSendVerificationCode,
