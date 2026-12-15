@@ -168,6 +168,28 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 	newUser("object-owner", true, false)
 	newUser("object-other", true, false)
 	newUser("object-reader", true, false)
+	newUser("object-platform", true, false)
+	objectPlatformAdminID := uuid.NewString()
+	objectPlatformScopeID := uuid.NewString()
+	otherObjectModelID, otherObjectEnforcerID := "", ""
+	emptyTenants := `'{}'`
+	if db.driver != "pg" {
+		emptyTenants = `JSON_ARRAY()`
+	}
+	f.exec(`INSERT INTO platform_admins (id, user_id, created_by, is_active)
+		VALUES (?, ?, ?, true)`, objectPlatformAdminID, f.users["object-platform"].id, f.users["object-platform"].id)
+	objectScopeExpiry := `NOW() + INTERVAL '1 hour'`
+	objectScopeTenants := `ARRAY[?::uuid]`
+	if db.driver != "pg" {
+		objectScopeExpiry = `DATE_ADD(NOW(6), INTERVAL 1 HOUR)`
+		objectScopeTenants = `JSON_ARRAY(?)`
+	}
+	// Initially targeted only to the source organization; the object subtest
+	// expands it to all after proving the non-covered target is denied.
+	f.exec(`INSERT INTO platform_admin_scopes
+		(id, platform_admin_id, scope_type, target_tenants, expires_at, is_bootstrap)
+		VALUES (?, ?, 'targeted', `+objectScopeTenants+`, `+objectScopeExpiry+`, true)`,
+		objectPlatformScopeID, objectPlatformAdminID, f.orgID)
 	// Non-admin management authorization comes from a real direct user→role
 	// grouping and a users:write policy, matching the seeded RBAC model.
 	f.exec(`INSERT INTO models (id, organization_id, name, display_name, model_text)
@@ -183,6 +205,10 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		VALUES (?, ?, 'p', ?, ?, 'users', 'read')`, uuid.NewString(), f.enforcerID, objectReadRole, f.orgSlug)
 	f.exec(`INSERT INTO casbin_rules (id, enforcer_id, ptype, v0, v1, v2, v3)
 		VALUES (?, ?, 'g', ?, ?, ?, '')`, uuid.NewString(), f.enforcerID, f.users["object-reader"].username, objectReadRole, f.orgSlug)
+	// The object PEP evaluates platform_admin with the wildcard-domain model;
+	// an exact direct p grant avoids depending on a particular g-domain edge.
+	f.exec(`INSERT INTO casbin_rules (id, enforcer_id, ptype, v0, v1, v2, v3)
+		VALUES (?, ?, 'p', ?, ?, 'users', 'read')`, uuid.NewString(), f.enforcerID, f.users["object-platform"].username, f.orgSlug)
 	// Deliberately duplicate the phone after both profiles exist. The shared
 	// contact policy rejects the account-level flow rather than changing data.
 	shared := f.users["shared-a"]
@@ -218,19 +244,26 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 			query string
 			args  []any
 		}{
-			{`DELETE FROM resources WHERE organization_id = ?`, []any{f.orgID}},
+			{`DELETE FROM resources WHERE organization_id IN (?, ?)`, []any{f.orgID, f.otherID}},
 			{`DELETE FROM application_provider_bindings WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM provider_configs WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM providers WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM verifications WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM idempotency_keys WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM outbox WHERE organization_id = ?`, []any{f.orgID}},
-			{`DELETE FROM authorization_audit_records WHERE source_tenant = ? OR target_tenant = ?`, []any{f.orgID, f.orgID}},
+			{`DELETE FROM authorization_audit_records WHERE source_tenant = ? OR target_tenant IN (?, ?)`, []any{f.orgID, f.orgID, f.otherID}},
+			{`DELETE FROM platform_admin_scopes WHERE id = ?`, []any{objectPlatformScopeID}},
+			{`DELETE FROM platform_admins WHERE id = ?`, []any{objectPlatformAdminID}},
 			{`DELETE FROM casbin_rules WHERE enforcer_id = ?`, []any{f.enforcerID}},
 			{`DELETE FROM enforcers WHERE id = ?`, []any{f.enforcerID}},
 			{`DELETE FROM models WHERE id = ?`, []any{f.modelID}},
 		} {
 			_ = db.Exec(cleanupCtx, statement.query, statement.args...)
+		}
+		if otherObjectEnforcerID != "" {
+			_ = db.Exec(cleanupCtx, `DELETE FROM casbin_rules WHERE enforcer_id = ?`, otherObjectEnforcerID)
+			_ = db.Exec(cleanupCtx, `DELETE FROM enforcers WHERE id = ?`, otherObjectEnforcerID)
+			_ = db.Exec(cleanupCtx, `DELETE FROM models WHERE id = ?`, otherObjectModelID)
 		}
 		for _, id := range ids {
 			_ = db.Exec(cleanupCtx, `DELETE FROM user_mfa_methods WHERE user_id = ?`, id)
@@ -621,6 +654,25 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		u := v30HTTPUser{id: userID, username: username, email: email}
 		f.users["signup"] = u
 		f.requirePasswordLogin(u, v30InitialPassword, true)
+
+		// Signup consumes the code and creates the user/profile in one
+		// transaction. A case-folded duplicate must roll back both the user row
+		// and code consumption, not merely fail after committing the account.
+		dupUsername := "v30-signup-dup-" + uuid.NewString()[:10]
+		dupCodeID := f.insertCode("", f.orgID, strings.ToUpper(email), "signup", "282828")
+		f.exec(`UPDATE verifications SET application_id = ? WHERE id = ?`, f.appID, dupCodeID)
+		status, body = anon.post("/api/v1/auth/signup", map[string]any{
+			"organizationSlug": f.orgSlug,
+			"signupAppId":      "v30-verify-app",
+			"username":         dupUsername,
+			"password":         v30InitialPassword,
+			"email":            strings.ToUpper(email),
+			"verificationCode": "282828",
+		})
+		require.Equal(t, http.StatusConflict, status, string(body))
+		require.Contains(t, string(body), "email_conflict")
+		require.Equal(t, 0, f.count(`SELECT COUNT(*) FROM users WHERE organization_id = ? AND username = ?`, f.orgID, dupUsername))
+		require.Equal(t, "pending", f.codeStatus(dupCodeID), "failed duplicate signup must not consume the verification code")
 	})
 
 	t.Run("shared phone reset is refused without consuming code or changing password", func(t *testing.T) {
@@ -917,6 +969,54 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		foreignKey := "organizations/" + f.otherID + "/uploads/" + foreignID + ".png"
 		status, raw = ownerClient.get("/uploads/" + foreignKey)
 		require.Equal(t, http.StatusForbidden, status, string(raw))
+
+		// A platform administrator follows the same ScopeAuthorizer boundary:
+		// a targeted grant for the source tenant does not cover the target.
+		platformClient := f.login(f.users["object-platform"].username, v30InitialPassword)
+		status, raw = platformClient.get(path)
+		require.Equal(t, http.StatusOK, status, string(raw), "source-targeted scope can read source object")
+		status, raw = platformClient.get("/uploads/" + foreignKey)
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+
+		// The other organization owns the foreign key but has no matching
+		// resource row. Seed the exact target metadata and bytes, then expand
+		// the platform scope to all. The historical NULL created_by row must
+		// still be readable only through target-enforcer users/read + ReBAC.
+		f.exec(`INSERT INTO resources
+			(id, organization_id, created_by, name, display_name, type, tag, file_path, file_size, mime_type)
+			VALUES (?, ?, NULL, ?, 'foreign.png', 'file', 'id-card-front', ?, ?, 'image/png')`,
+			foreignID, f.otherID, foreignKey, foreignKey, len(body))
+		absolute = filepath.Join(uploadDir, filepath.FromSlash(foreignKey))
+		require.NoError(t, os.MkdirAll(filepath.Dir(absolute), 0o755))
+		require.NoError(t, os.WriteFile(absolute, body, 0o600))
+		f.exec(`UPDATE platform_admin_scopes SET scope_type = 'all', target_tenants = `+emptyTenants+` WHERE id = ?`, objectPlatformScopeID)
+		// Create a distinct model/enforcer for f.otherID with the same role grant.
+		otherObjectModelID, otherObjectEnforcerID = uuid.NewString(), uuid.NewString()
+		otherSlug := "v30-other-" + suffix
+		f.exec(`INSERT INTO models (id, organization_id, name, display_name, model_text)
+			VALUES (?, ?, 'v30-object-other-model', 'Object Other Model', ?)`, otherObjectModelID, f.otherID, roleVerifyModel)
+		f.exec(`INSERT INTO enforcers (id, organization_id, name, display_name, model_id, is_enabled)
+			VALUES (?, ?, 'v30-object-other-enforcer', 'Object Other Enforcer', ?, true)`, otherObjectEnforcerID, f.otherID, otherObjectModelID)
+		f.exec(`INSERT INTO casbin_rules (id, enforcer_id, ptype, v0, v1, v2, v3)
+			VALUES (?, ?, 'p', ?, ?, 'users', 'read')`, uuid.NewString(), otherObjectEnforcerID, f.users["object-platform"].username, otherSlug)
+		status, raw = platformClient.get("/uploads/" + foreignKey)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Equal(t, body, raw)
+
+		// Revoking the owner's session must be visible through the cached-session
+		// activity check on the very next request. The unauthenticated private
+		// object is deliberately indistinguishable from a missing object.
+		sessionIDColumn := "id"
+		if db.driver == "pg" {
+			sessionIDColumn = "id::text"
+		}
+		ownerSessionID, scanErr := db.scanText(ctx, db.normalize(`SELECT `+sessionIDColumn+`
+			FROM sessions WHERE user_id = ? AND revoked_at IS NULL ORDER BY created_at DESC LIMIT 1`), owner.id)
+		require.NoError(t, scanErr)
+		f.exec(`UPDATE sessions SET session_state = 'revoked', revoked_at = NOW() WHERE id = ?`, ownerSessionID)
+		status, raw = ownerClient.get(path)
+		require.Equal(t, http.StatusNotFound, status, string(raw))
+		require.NotContains(t, string(raw), string(body))
 	})
 
 	t.Run("same code concurrent resets cannot install two passwords", func(t *testing.T) {

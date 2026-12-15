@@ -180,7 +180,7 @@ func TestSCIMUserWritePathsPostgres(t *testing.T) {
 	})
 
 	t.Run("profile failure rolls back the whole create", func(t *testing.T) {
-		ownerEmail := "scim-rollback-" + suffix + "@example.com"
+		ownerEmail := "SCIM-Rollback-" + suffix + "@Example.COM"
 		_, err := svc.CreateUser(ctxA, orgA, ScimUser{
 			UserName:    "scim-rollback-owner-" + suffix,
 			DisplayName: "Rollback Owner",
@@ -194,9 +194,11 @@ func TestSCIMUserWritePathsPostgres(t *testing.T) {
 			UserName:    duplicateUserName,
 			DisplayName: "Rollback Duplicate",
 			Active:      true,
-			Emails:      []ScimEmail{{Value: ownerEmail}},
+			Emails:      []ScimEmail{{Value: strings.ToLower(ownerEmail)}},
 		})
-		require.Error(t, err, "duplicate profile email must fail")
+		requireAppErrorCode(t, err, apperrors.CodeConflict)
+		assert.Equal(t, "email_conflict", apperrors.FromError(err).Meta["reason"])
+		assert.Equal(t, "email", apperrors.FromError(err).Meta["field"])
 
 		var lookupErr error
 		_ = uow.WithinTransaction(ctxA, func(ctx context.Context, tx appuow.UnitOfWork) error {
