@@ -57,11 +57,16 @@ func effectivePort(u *url.URL) string {
 	}
 }
 
-// StripSensitiveHeadersOnCrossOriginRedirect removes credential-like headers
-// after any origin change, including a later redirect back to the original
-// origin. Once via contains a different origin, the chain stays untrusted for
-// those headers.
-func StripSensitiveHeadersOnCrossOriginRedirect(req *http.Request, via []*http.Request) bool {
+// HardenCrossOriginRedirect removes credential-like headers and replayable
+// request bodies after any origin change, including a later redirect back to
+// the original origin. Once via contains a different origin, the chain stays
+// untrusted for those values.
+//
+// Go preserves method and body for 307/308 redirects. Header stripping alone
+// therefore does not prevent verification codes, form secrets or webhook
+// payloads from being disclosed to a different origin. The initial request may
+// still have GetBody, so every redirect hop must call this policy again.
+func HardenCrossOriginRedirect(req *http.Request, via []*http.Request) bool {
 	if req == nil || len(via) == 0 {
 		return false
 	}
@@ -80,5 +85,13 @@ func StripSensitiveHeadersOnCrossOriginRedirect(req *http.Request, via []*http.R
 			req.Header.Del(name)
 		}
 	}
+	if req.Body != nil && req.Body != http.NoBody {
+		_ = req.Body.Close()
+	}
+	req.Body = nil
+	req.GetBody = nil
+	req.ContentLength = 0
+	req.Header.Del("Content-Encoding")
+	req.Header.Del("Content-Type")
 	return true
 }

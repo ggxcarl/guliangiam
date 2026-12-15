@@ -11,6 +11,7 @@ import (
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
 // OutboundProxy is the egress gatekeeper between a sandboxed action and
@@ -80,7 +81,7 @@ func NewWhitelistProxy(allowedHosts []string, client *http.Client) *WhitelistPro
 		}
 	}
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		client = ssrf.SafeHTTPClient(10 * time.Second)
 	}
 	// 复制调用方 client，避免修改共享实例；逐跳复检重定向目标（BE-D-9）：
 	// 白名单主机 302 到内网/非白名单主机时立即拒绝，而不是跟随到内网。

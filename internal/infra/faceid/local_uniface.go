@@ -78,7 +78,7 @@ func (v *LocalUniFaceVerifier) CompareFace(ctx context.Context, imageData, store
 
 	client := v.HTTPClient
 	if client == nil {
-		client = http.DefaultClient
+		client = ssrf.SafeHTTPClient(30 * time.Second)
 	}
 	resp, err := client.Do(req)
 	if err != nil {

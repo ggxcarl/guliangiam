@@ -10,12 +10,13 @@ import (
 	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
-// providerHTTPClient builds the outbound client for a provider row. Nil keeps
-// the SSRF-guarded package default, so only opted-in providers pay the extra
-// client/allocation cost.
+// providerHTTPClient builds the outbound client for a provider row. Native
+// providers accept nil as their SSRF-guarded default; Goth providers require
+// an explicit client because their own fallback is http.DefaultClient. Return
+// the shared safe client when no row-specific behavior is needed.
 func providerHTTPClient(p *providers.Provider) *http.Client {
-	if p == nil || (!p.EnableProxy && len(p.HttpHeaders) == 0) {
-		return nil
+	if p == nil {
+		return ssrf.DefaultHTTPClient
 	}
 	base := ssrf.DefaultHTTPClient
 	if p.EnableProxy {
@@ -50,7 +51,7 @@ func withRedirectHeaderPolicy(client *http.Client) *http.Client {
 }
 
 func suppressSensitiveHeadersAfterCrossOriginRedirect(req *http.Request, via []*http.Request) {
-	if platformhttp.StripSensitiveHeadersOnCrossOriginRedirect(req, via) {
+	if platformhttp.HardenCrossOriginRedirect(req, via) {
 		*req = *req.WithContext(context.WithValue(req.Context(), redirectHeaderPolicyKey{}, true))
 	}
 }

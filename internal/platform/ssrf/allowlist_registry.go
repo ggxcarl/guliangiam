@@ -35,6 +35,18 @@ type AllowlistEntry struct {
 // 例：内网扫描是合法业务，但只放 RFC1918 / loopback / ULA，绝对不放 metadata 169.254.0.0/16。
 var allowlistRegistry = []AllowlistEntry{
 	{
+		Name:        "scim.private_targets",
+		Description: "自托管 SCIM 连接器显式开启 SCIM_ALLOW_PRIVATE_TARGETS 后允许回环/RFC1918/ULA；链路本地元数据始终阻断",
+		CIDRs: []string{
+			"127.0.0.0/8",
+			"10.0.0.0/8",
+			"172.16.0.0/12",
+			"192.168.0.0/16",
+			"::1/128",
+			"fc00::/7",
+		},
+	},
+	{
 		Name:        "mcpservers.intranet_scan",
 		Description: "合法内网资产发现：扫 RFC1918 + loopback + ULA，不放 metadata 段（169.254.0.0/16 始终阻断）",
 		CIDRs: []string{

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"testing"
 	"time"
 
@@ -117,10 +118,74 @@ func TestProviderHeadersFollowRedirectCredentialPolicy(t *testing.T) {
 	})
 }
 
-func TestProviderHTTPClientReturnsNilWithoutOptions(t *testing.T) {
-	assert.Nil(t, providerHTTPClient(&providers.Provider{}))
-	assert.Nil(t, providerHTTPClient(nil))
+func TestProviderHTTPClientAlwaysHasSSRFGuard(t *testing.T) {
+	for _, provider := range []*providers.Provider{nil, {}} {
+		client := providerHTTPClient(provider)
+		require.NotNil(t, client)
+		require.NotNil(t, client.Transport)
+		assert.NotSame(t, http.DefaultClient, client)
+	}
 	assert.NotNil(t, providerHTTPClient(&providers.Provider{HttpHeaders: map[string]string{"X-Tenant": "acme"}}))
+}
+
+func TestSupportedGothProvidersAcceptSSRFHTTPClient(t *testing.T) {
+	client := ssrf.SafeHTTPClientWithAllowlist(time.Second, []string{"127.0.0.0/8"})
+	for _, providerType := range SupportedGothTypes() {
+		if providerType == "mailru" {
+			continue // native Mailru adapter below; Goth lacks a public client hook
+		}
+		t.Run(providerType, func(t *testing.T) {
+			provider, err := NewGothProvider(providerType, &OAuthConfig{
+				ClientID: "synthetic-client", ClientSecret: "synthetic-secret",
+				RedirectURI: "https://console.example.test/callback", Host: "https://idp.example.test",
+			})
+			require.NoError(t, err)
+			require.NoError(t, provider.SetHTTPClient(client))
+			value := reflect.ValueOf(provider.gothProv).Elem().FieldByName("HTTPClient")
+			if !value.IsValid() {
+				value = reflect.ValueOf(provider.gothProv).Elem().FieldByName("Client")
+			}
+			require.True(t, value.IsValid())
+			assert.Same(t, client, value.Interface())
+		})
+	}
+}
+
+func TestMailruNativeProviderUsesGuardedClientAndVendorUserInfoQuery(t *testing.T) {
+	var tokenExchanged, userInfoCalled bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/token":
+			require.NoError(t, r.ParseForm())
+			assert.Equal(t, "synthetic-code", r.Form.Get("code"))
+			tokenExchanged = true
+			_, _ = w.Write([]byte(`{"access_token":"synthetic-access","token_type":"Bearer"}`))
+		case "/userinfo":
+			assert.Equal(t, "synthetic-access", r.URL.Query().Get("access_token"))
+			userInfoCalled = true
+			_, _ = w.Write([]byte(`{"id":"mailru-1","email":"user@example.test","nickname":"synthetic","first_name":"Test","last_name":"User","image":"https://avatars.example.test/a.png"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	provider := NewMailruProvider(&OAuthConfig{
+		ClientID: "synthetic-client", ClientSecret: "synthetic-secret", RedirectURI: "https://console.example.test/callback",
+		HTTPClient: ssrf.SafeHTTPClientWithAllowlist(time.Second, []string{"127.0.0.0/8"}),
+	})
+	provider.tokenURL = server.URL + "/token"
+	provider.userURL = server.URL + "/userinfo"
+	token, err := provider.ExchangeCode(context.Background(), "synthetic-code")
+	require.NoError(t, err)
+	info, err := provider.GetUserInfo(context.Background(), token)
+	require.NoError(t, err)
+	assert.Equal(t, "mailru-1", info.ID)
+	assert.Equal(t, "user@example.test", info.Email)
+	assert.Equal(t, "Test User", info.DisplayName)
+	assert.True(t, tokenExchanged)
+	assert.True(t, userInfoCalled)
 }
 
 func TestBaseOAuthExchangeCodeSendsPKCEVerifier(t *testing.T) {

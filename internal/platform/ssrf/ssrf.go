@@ -207,7 +207,7 @@ func CheckRedirect(req *http.Request, via []*http.Request) error {
 	if err := ValidateURL(req.URL.String()); err != nil {
 		return err
 	}
-	platformhttp.StripSensitiveHeadersOnCrossOriginRedirect(req, via)
+	platformhttp.HardenCrossOriginRedirect(req, via)
 	return nil
 }
 

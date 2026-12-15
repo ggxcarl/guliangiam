@@ -61,7 +61,7 @@ func TestWhitelistProxy_GetAllowed(t *testing.T) {
 
 	// whitelist the hostname (strip port) — easier: just whitelist the
 	// full host:port for this test
-	p := NewWhitelistProxy([]string{u.Hostname()}, nil)
+	p := NewWhitelistProxy([]string{u.Hostname()}, srv.Client())
 	if !p.Allowed(u.Hostname()) {
 		t.Fatalf("test hostname %q not allowed by proxy setup", u.Hostname())
 	}
@@ -81,7 +81,7 @@ func TestWhitelistProxy_RejectsOversizedResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
-	p := NewWhitelistProxy([]string{u.Hostname()}, nil)
+	p := NewWhitelistProxy([]string{u.Hostname()}, srv.Client())
 
 	if _, err := p.Get(context.Background(), srv.URL); err == nil {
 		t.Fatal("expected oversized upstream response to be rejected")
@@ -105,7 +105,7 @@ func TestWhitelistProxy_PostAllowed(t *testing.T) {
 	}))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
-	p := NewWhitelistProxy([]string{u.Hostname()}, nil)
+	p := NewWhitelistProxy([]string{u.Hostname()}, srv.Client())
 
 	data, err := p.Post(context.Background(), srv.URL, []byte(`{"a":1}`))
 	if err != nil {

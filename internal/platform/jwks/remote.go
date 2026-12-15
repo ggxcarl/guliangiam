@@ -14,6 +14,7 @@ import (
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/platform/recover"
+	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
 const (
@@ -98,7 +99,7 @@ func NewRemoteJWKSCache(refreshInterval, maxAge time.Duration, httpClient *http.
 		maxAge = 30 * time.Minute
 	}
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 10 * time.Second}
+		httpClient = ssrf.SafeHTTPClient(10 * time.Second)
 	}
 	c := &RemoteJWKSCache{
 		cache:              make(map[string]*cachedJWKS),

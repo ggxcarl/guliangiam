@@ -55,7 +55,7 @@ func TestRemoteJWKS_FetchAndCache(t *testing.T) {
 	srv := startJWKSServer(t, &key.PublicKey, kid)
 	defer srv.Close()
 
-	cache := NewRemoteJWKSCache(5*time.Minute, 30*time.Minute, nil)
+	cache := NewRemoteJWKSCache(5*time.Minute, 30*time.Minute, srv.Client())
 	defer cache.Close()
 
 	ctx := context.Background()
@@ -78,7 +78,7 @@ func TestRemoteJWKS_KidNotFound(t *testing.T) {
 	srv := startJWKSServer(t, &key.PublicKey, "kid-A")
 	defer srv.Close()
 
-	cache := NewRemoteJWKSCache(5*time.Minute, 30*time.Minute, nil)
+	cache := NewRemoteJWKSCache(5*time.Minute, 30*time.Minute, srv.Client())
 	defer cache.Close()
 
 	_, err := cache.GetPublicKey(context.Background(), srv.URL+"/jwks", "kid-DOES-NOT-EXIST")
@@ -92,7 +92,7 @@ func TestRemoteJWKS_JWKSFetchHTTPError(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cache := NewRemoteJWKSCache(5*time.Minute, 30*time.Minute, nil)
+	cache := NewRemoteJWKSCache(5*time.Minute, 30*time.Minute, srv.Client())
 	defer cache.Close()
 
 	_, err := cache.GetPublicKey(context.Background(), srv.URL+"/jwks", "any")
@@ -107,7 +107,7 @@ func TestRemoteJWKS_EmptyJWKS(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cache := NewRemoteJWKSCache(5*time.Minute, 30*time.Minute, nil)
+	cache := NewRemoteJWKSCache(5*time.Minute, 30*time.Minute, srv.Client())
 	defer cache.Close()
 
 	_, err := cache.GetPublicKey(context.Background(), srv.URL+"/jwks", "kid-x")
@@ -122,7 +122,7 @@ func TestRemoteJWKS_NonRSAKeySkipped(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	cache := NewRemoteJWKSCache(5*time.Minute, 30*time.Minute, nil)
+	cache := NewRemoteJWKSCache(5*time.Minute, 30*time.Minute, srv.Client())
 	defer cache.Close()
 
 	// EC key 被跳过 → 缓存里没有 ec-1 → 返回 kid not found
