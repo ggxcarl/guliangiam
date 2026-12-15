@@ -16,9 +16,9 @@ func toListItem(w *domain.Webhook) WebhookListItem {
 }
 func toDetail(w *domain.Webhook) WebhookDetail {
 	return WebhookDetail{WebhookListItem: toListItem(w), Events: append([]string(nil), w.Events...),
-		Headers:    w.Headers,
+		Headers:    maskWebhookHeaderBlob(w.Headers),
 		RetryCount: w.RetryCount, TimeoutMs: w.TimeoutMs,
-		CustomBody: w.CustomBody, CustomHeaders: w.CustomHeaders, ErrorText: w.ErrorText,
+		CustomBody: w.CustomBody, CustomHeaders: maskWebhookHeaderBlob(w.CustomHeaders), ErrorText: w.ErrorText,
 		TokenFields: append([]string(nil), w.TokenFields...), ObjectFields: append([]string(nil), w.ObjectFields...),
 		IsUserExtended: w.IsUserExtended, MaxRetries: w.MaxRetries, RetryInterval: w.RetryInterval,
 		UseExponentialBackoff: w.UseExponentialBackoff,
