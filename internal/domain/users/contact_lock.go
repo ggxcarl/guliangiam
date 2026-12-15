@@ -15,3 +15,12 @@ import "context"
 type ContactMutationLocker interface {
 	LockContactMutations(ctx context.Context, organizationID string) error
 }
+
+// ContactOwnershipGuard re-reads the authoritative profile after the contact
+// lock is acquired. It closes the stale-user-object TOCTOU where an account was
+// rebound after login/reset resolved the user but before the proof was checked.
+// Implementations on REPEATABLE READ databases must use a current read, not a
+// consistent snapshot established before the lock wait.
+type ContactOwnershipGuard interface {
+	LoginContactBelongsToUser(ctx context.Context, organizationID, userID, verificationType, identifier string, phoneCandidates []string) (bool, error)
+}

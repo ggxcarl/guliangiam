@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-15 **fix(auth/users)：锁后复核当前联系方式归属并修正 MySQL 当前读计数**：账号级 OTP/MFA/重置取得组织联系人锁后，再按可信 user_id、组织、渠道和收件人读取当前 profile；加锁前已发生改绑的陈旧用户对象不能继续消费旧地址证明。MySQL 不再依赖实测仍可能使用 RR 快照的 `COUNT/EXISTS ... FOR UPDATE`，改为锁定匹配用户行并去重计数。真实 MySQL 验证竞争提交后的同号计数与陈旧改绑拒绝，PG/MySQL 完整 HTTP 矩阵及 auth/users 回归通过。
+
 - 2026-12-15 **fix(users)：补齐未变更联系方式的明确复验通道并统一锁顺序**：`PUT /users/{id}/profile` 新增可选 `verificationChannel`；联系方式未变化时必须由该字段指定唯一证明渠道，只有一个渠道变化时必须与变化渠道一致，防止一码证明另一渠道。显式证明可用于重新验证已存储/等价格式化的手机号或邮箱，成功后置 verified；应用层在读取目标用户前获取同一组织联系人锁，与账号级 OTP/MFA/重置保持统一锁顺序。前端重置弹窗提交 `verificationChannel`，ISO 国家码经既有 `dialHintForPhone` 归一化；PG/MySQL 完整验证矩阵通过。
 
 - 2026-12-15 **fix(auth/users)：串行化共享联系方式检查与档案绑定，关闭并发重复竞态**：新增可选 `ContactMutationLocker` 端口；PG 以组织维度的 transaction-scoped advisory xact lock、MySQL 以组织行 `FOR UPDATE` 串行化 Create/UpdateProfile 与账号级 OTP/MFA/密码重置的歧义 COUNT，锁持有到业务事务提交，获取失败不放行。MySQL 计数改为 `FOR UPDATE` 当前读，避免 REPEATABLE READ 早期快照在锁等待后漏看新提交的同号账号。真实 MySQL 证明 RR 快照 1→竞争提交后当前读 2、资料写入等待锁并在提交后恢复；真实 PG 非超级用户 RLS 证明相同互斥。核实邮箱已有活跃唯一索引（PG 精确大小写、MySQL 大小写不敏感），修正此前“邮箱无唯一约束”的过宽表述；PG 大小写变体与 OPEN-API-109 继续跟踪，`OPEN-API-116` 因历史治理/外部协议矩阵未完成保持 open。

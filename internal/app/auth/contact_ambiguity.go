@@ -30,17 +30,26 @@ func loginContactIsUnique(ctx context.Context, users userdomain.Repository, orga
 			return false, err
 		}
 	}
+	if user == nil {
+		return false, nil
+	}
 	switch verificationType {
 	case verificationTypeEmail:
+		if guard, ok := users.(userdomain.ContactOwnershipGuard); ok {
+			matches, err := guard.LoginContactBelongsToUser(ctx, organizationID, user.ID, verificationType, identifier, nil)
+			if err != nil {
+				return false, err
+			}
+			if !matches {
+				return false, nil
+			}
+		}
 		count, err := users.CountLoginEmailUsers(ctx, organizationID, identifier)
 		if err != nil {
 			return false, err
 		}
 		return count == 1, nil
 	case verificationTypePhone:
-		if user == nil {
-			return false, nil
-		}
 		candidates := make([]string, 0, 3)
 		add := func(value string) {
 			value = strings.TrimSpace(value)
@@ -63,6 +72,15 @@ func loginContactIsUnique(ctx context.Context, users userdomain.Repository, orga
 			add(normalized)
 		}
 
+		if guard, ok := users.(userdomain.ContactOwnershipGuard); ok {
+			matches, err := guard.LoginContactBelongsToUser(ctx, organizationID, user.ID, verificationType, identifier, candidates)
+			if err != nil {
+				return false, err
+			}
+			if !matches {
+				return false, nil
+			}
+		}
 		count, err := users.CountLoginPhoneUsers(ctx, organizationID, candidates)
 		if err != nil {
 			return false, err

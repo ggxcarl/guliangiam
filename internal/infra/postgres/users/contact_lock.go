@@ -19,7 +19,36 @@ import (
 const queryLockContactMutations = `
 SELECT pg_advisory_xact_lock(hashtextextended('guliangiam.user-contact-mutations:v1:' || $1::text, 0))`
 
-var _ domain.ContactMutationLocker = Repository{}
+var (
+	_ domain.ContactMutationLocker = Repository{}
+	_ domain.ContactOwnershipGuard = Repository{}
+)
+
+const queryLoginContactBelongsToUser = `
+SELECT CASE WHEN $3 = 'email' THEN
+    EXISTS (
+        SELECT 1 FROM guliangiam.users u
+        JOIN guliangiam.user_profiles p ON p.user_id = u.id AND p.deleted_at IS NULL
+        WHERE u.id = $2::uuid AND u.organization_id = guliangiam.resolve_org_id($1)
+          AND u.deleted_at IS NULL AND lower(p.email) = lower($4)
+    )
+ELSE
+    EXISTS (
+        SELECT 1 FROM guliangiam.users u
+        JOIN guliangiam.user_profiles p ON p.user_id = u.id AND p.deleted_at IS NULL
+        WHERE u.id = $2::uuid AND u.organization_id = guliangiam.resolve_org_id($1)
+          AND u.deleted_at IS NULL AND p.phone = ANY($5::text[])
+    )
+END`
+
+func (r Repository) LoginContactBelongsToUser(ctx context.Context, organizationID, userID, verificationType, identifier string, phoneCandidates []string) (bool, error) {
+	var matches bool
+	if err := r.db.QueryRow(ctx, queryLoginContactBelongsToUser, organizationID,
+		userID, verificationType, strings.TrimSpace(identifier), phoneCandidates).Scan(&matches); err != nil {
+		return false, apperrors.WrapInternal(err, "check current user contact binding")
+	}
+	return matches, nil
+}
 
 // LockContactMutations acquires the organization contact serialization lock on
 // the repository's current DB handle. The repository handed to a UoW callback

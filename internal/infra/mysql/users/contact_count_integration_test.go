@@ -116,6 +116,12 @@ func TestContactLockCurrentReadSeesConcurrentBind(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NoError(t, txRepo.LockContactMutations(ctx, orgID))
+	belongs, err := txRepo.LoginContactBelongsToUser(ctx, orgID, firstID, "phone", phone, []string{phone})
+	require.NoError(t, err)
+	require.True(t, belongs)
+	belongs, err = txRepo.LoginContactBelongsToUser(ctx, orgID, secondID, "phone", phone, []string{phone})
+	require.NoError(t, err)
+	require.True(t, belongs, "the competing bind is visible to the current-read ownership guard too")
 	currentCount, err := txRepo.CountLoginPhoneUsers(ctx, orgID, []string{phone})
 	require.NoError(t, err)
 	require.Equal(t, int64(2), currentCount, "FOR UPDATE must read the competing committed row despite the earlier RR snapshot")
@@ -143,4 +149,44 @@ func TestContactLockCurrentReadSeesConcurrentBind(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("profile write did not resume after the contact lock was released")
 	}
+}
+
+func TestContactOwnershipGuardRejectsStaleRebind_RealDB(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx := context.Background()
+	orgID := uuid.NewString()
+	userID := uuid.NewString()
+	oldPhone := "+86136" + strings.ReplaceAll(orgID, "-", "")[:8]
+	newPhone := "+86135" + strings.ReplaceAll(orgID, "-", "")[:8]
+	_, err := db.ExecContext(ctx, `INSERT INTO organizations (id, slug, display_name, status) VALUES (?, ?, ?, 'active')`,
+		orgID, "stale-"+orgID[:8], "Stale Contact Verify")
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, "INSERT INTO `users` (id, organization_id, username) VALUES (?, ?, ?)", userID, orgID, "stale-"+userID[:8])
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, "INSERT INTO `user_profiles` (user_id, email, phone) VALUES (?, ?, ?)",
+		userID, "stale-"+orgID[:8]+"@example.test", oldPhone)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM `users` WHERE organization_id = ?", orgID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM `organizations` WHERE id = ?", orgID)
+	})
+
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	repo := NewRepository(tx)
+	// Establish the snapshot before the competing rebind.
+	_, err = tx.ExecContext(ctx, "SELECT id FROM users WHERE id = ?", userID)
+	require.NoError(t, err)
+
+	// A committed management/LDAP/JIT write replaces the account's phone after
+	// login/reset loaded the old user aggregate.
+	_, err = db.ExecContext(ctx, "UPDATE `user_profiles` SET phone = ? WHERE user_id = ?", newPhone, userID)
+	require.NoError(t, err)
+
+	require.NoError(t, repo.LockContactMutations(ctx, orgID))
+	matches, err := repo.LoginContactBelongsToUser(ctx, orgID, userID, "phone", oldPhone, []string{oldPhone})
+	require.NoError(t, err)
+	require.False(t, matches, "a code for the pre-rebind phone must not authenticate/reset the rebound account")
+	require.NoError(t, tx.Commit())
 }

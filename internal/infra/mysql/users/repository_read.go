@@ -205,11 +205,7 @@ func (r Repository) GetByLoginIdentifier(ctx context.Context, organizationID, id
 }
 
 func (r Repository) CountLoginEmailUsers(ctx context.Context, organizationID, email string) (int64, error) {
-	var count int64
-	if err := r.db.QueryRowContext(ctx, queryCountLoginEmailUsers, organizationID, organizationID, strings.TrimSpace(email)).Scan(&count); err != nil {
-		return 0, err
-	}
-	return count, nil
+	return r.countLoginContactRows(ctx, queryCountLoginEmailUsers+" FOR UPDATE", organizationID, organizationID, strings.TrimSpace(email))
 }
 
 func (r Repository) CountLoginPhoneUsers(ctx context.Context, organizationID string, phones []string) (int64, error) {
@@ -218,21 +214,38 @@ func (r Repository) CountLoginPhoneUsers(ctx context.Context, organizationID str
 		return 0, nil
 	}
 	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(normalized)), ",")
-	// FOR UPDATE makes the ambiguity count a current read. OTP/MFA contexts may
-	// have loaded the user before waiting for the organization contact lock;
-	// a consistent snapshot count could otherwise miss a duplicate committed
-	// after that first read. The lock is held through code consumption.
+	// Locking aggregate COUNT(*) with FOR UPDATE does not reliably turn the
+	// count into a current read on MySQL REPEATABLE READ. Select the matching
+	// user ids with FOR UPDATE and count those rows instead; this both observes
+	// the latest committed duplicates and holds their locks until the caller's
+	// proof transaction commits.
 	query := queryCountLoginPhoneUsersPrefix + placeholders + ") FOR UPDATE"
 	args := make([]any, 0, len(normalized)+2)
 	args = append(args, organizationID, organizationID)
 	for _, phone := range normalized {
 		args = append(args, phone)
 	}
-	var count int64
-	if err := r.db.QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
+	return r.countLoginContactRows(ctx, query, args...)
+}
+
+func (r Repository) countLoginContactRows(ctx context.Context, query string, args ...any) (int64, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
 		return 0, err
 	}
-	return count, nil
+	defer rows.Close()
+	seen := make(map[string]struct{})
+	for rows.Next() {
+		var userID string
+		if err := rows.Scan(&userID); err != nil {
+			return 0, err
+		}
+		seen[userID] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	return int64(len(seen)), nil
 }
 
 func normalizePhoneCandidates(phones []string) []string {

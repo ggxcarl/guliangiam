@@ -31,6 +31,27 @@ func TestLoginContactIsUniqueRejectsSharedPhoneAndDBFailure(t *testing.T) {
 	require.Error(t, err, "infrastructure failure must not fail open")
 }
 
+type staleContactGuardRepository struct {
+	*loginTestUserRepository
+	matches bool
+}
+
+func (r *staleContactGuardRepository) LockContactMutations(context.Context, string) error { return nil }
+func (r *staleContactGuardRepository) LoginContactBelongsToUser(context.Context, string, string, string, string, []string) (bool, error) {
+	return r.matches, nil
+}
+
+func TestLoginContactIsUniqueRejectsStaleUserAfterLock(t *testing.T) {
+	repo := &staleContactGuardRepository{loginTestUserRepository: &loginTestUserRepository{contactCount: 1}, matches: false}
+	user := newTestUser(func(u *userdomain.User) {
+		u.ID = "user-1"
+		u.Profile.Email = "old@example.com"
+	})
+	unique, err := loginContactIsUnique(context.Background(), repo, testOrgID, verificationTypeEmail, "old@example.com", user)
+	require.NoError(t, err)
+	require.False(t, unique, "a rebind committed before the lock must invalidate the stale aggregate")
+}
+
 type lockErrorContactRepository struct {
 	*loginTestUserRepository
 	lockCalls int
