@@ -40,7 +40,9 @@ func (r Repository) GetActivity(ctx context.Context, id string) (*domain.Session
 		revision  int64
 	)
 	err := r.db.QueryRow(ctx, queryGetSessionActivity, id).Scan(
-		&session.ID, &state, &expiresAt, &revokedAt, &lastSeen, &revision,
+		&session.ID, &session.UserID, &session.OrganizationID,
+		&state, &expiresAt, &revokedAt, &lastSeen, &revision,
+		&session.IsPrivileged, &session.LifecycleID, &session.TicketID,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {

@@ -38,7 +38,9 @@ func NewManager(adapter PolicyStore) *Manager {
 		adapter:      adapter,
 		cache:        NewEnforceCache(0), // 0 = use default maxSize (1M)
 	}
-	mgr.jitEnforce = adapter.EnforceJIT
+	mgr.jitEnforce = func(ctx context.Context, enforcerID, lifecycleID string, rvals ...interface{}) (bool, error) {
+		return adapter.Scoped(enforcerID).EnforceJIT(ctx, enforcerID, lifecycleID, rvals...)
+	}
 	return mgr
 }
 
@@ -149,6 +151,10 @@ func (mgr *Manager) enforce(ctx context.Context, enforcerID, modelText, lifecycl
 	}
 	allowed, err := e.Enforce(rvals...)
 	if err == nil && !allowed && strings.TrimSpace(lifecycleID) != "" {
+		// The default hook resolves the enforcer-scoped store. PostgreSQL and
+		// MySQL implement different JIT window evaluation (SQL JSON/timestamptz
+		// vs Go parsing of VARCHAR metadata); a root PG adapter must not handle
+		// a MySQL enforcer's fallback.
 		allowed, err = mgr.jitEnforce(ctx, enforcerID, lifecycleID, rvals...)
 	}
 	if err != nil {

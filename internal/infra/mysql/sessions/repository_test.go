@@ -175,11 +175,11 @@ func TestRepository_GetActivity_ReturnsRevokedState(t *testing.T) {
 	db, mock := newMockDB(t)
 	defer db.Close()
 	revokedAt := fixedNow.Add(-time.Minute)
-	activityCols := []string{"id", "session_state", "expires_at", "revoked_at", "last_seen_at", "revision"}
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, session_state, expires_at, revoked_at, last_seen_at, revision")).
+	activityCols := []string{"id", "user_id", "organization_id", "session_state", "expires_at", "revoked_at", "last_seen_at", "revision", "is_privileged", "lifecycle_id", "ticket_id"}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT s.id, s.user_id, u.organization_id, s.session_state")).
 		WithArgs("sess-1").
 		WillReturnRows(sqlmock.NewRows(activityCols).
-			AddRow("sess-1", "revoked", fixedExpires, revokedAt, fixedNow, int64(7)))
+			AddRow("sess-1", "user-1", "org-1", "revoked", fixedExpires, revokedAt, fixedNow, int64(7), true, "lifecycle-1", "ticket-1"))
 
 	r := NewRepository(db)
 	activity, err := r.GetActivity(context.Background(), "sess-1")
@@ -189,6 +189,11 @@ func TestRepository_GetActivity_ReturnsRevokedState(t *testing.T) {
 		assert.Equal(t, revokedAt, *activity.RevokedAt)
 	}
 	assert.Equal(t, int64(7), activity.Revision)
+	assert.True(t, activity.IsPrivileged)
+	assert.Equal(t, "user-1", activity.UserID)
+	assert.Equal(t, "org-1", activity.OrganizationID)
+	assert.Equal(t, "lifecycle-1", activity.LifecycleID)
+	assert.Equal(t, "ticket-1", activity.TicketID)
 }
 
 // ─── Revoke ──────────────────────────────────────────────────────────

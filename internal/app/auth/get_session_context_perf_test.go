@@ -203,3 +203,36 @@ func TestResolveSessionContext_ActivityTouchUsesItsOwnTransaction(t *testing.T) 
 	assert.Equal(t, 1, sessionRepo.touchCalls)
 	assert.Equal(t, 0, sessionRepo.getByIDCalls, "session row still comes from cache")
 }
+
+func TestMergeAuthoritativeActivity_OverlaysPrivilegeState(t *testing.T) {
+	tests := []struct {
+		name           string
+		cached         sessiondomain.Session
+		authoritative  sessiondomain.Session
+		wantPrivileged bool
+		wantLifecycle  string
+		wantTicket     string
+	}{
+		{
+			name:           "new elevation becomes visible",
+			cached:         sessiondomain.Session{IsPrivileged: false},
+			authoritative:  sessiondomain.Session{IsPrivileged: true, LifecycleID: "lc-1", TicketID: "ticket-1"},
+			wantPrivileged: true, wantLifecycle: "lc-1", wantTicket: "ticket-1",
+		},
+		{
+			name:           "revoked elevation is cleared",
+			cached:         sessiondomain.Session{IsPrivileged: true, LifecycleID: "lc-1", TicketID: "ticket-1"},
+			authoritative:  sessiondomain.Session{IsPrivileged: false, LifecycleID: "", TicketID: ""},
+			wantPrivileged: false, wantLifecycle: "", wantTicket: "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cached := tt.cached
+			mergeAuthoritativeActivity(&cached, &tt.authoritative)
+			assert.Equal(t, tt.wantPrivileged, cached.IsPrivileged)
+			assert.Equal(t, tt.wantLifecycle, cached.LifecycleID)
+			assert.Equal(t, tt.wantTicket, cached.TicketID)
+		})
+	}
+}

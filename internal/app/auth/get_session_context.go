@@ -186,9 +186,11 @@ func (s *Service) resolveCachedSession(ctx context.Context, session *sessiondoma
 	return identity, nil
 }
 
-// mergeAuthoritativeActivity overlays DB terminal/activity fields onto a cached
-// projection. Identity, tenant, application and client-binding fields remain
-// cached because they are immutable after session creation.
+// mergeAuthoritativeActivity overlays DB terminal/activity/privilege fields
+// onto a cached projection. Identity, tenant, application and client-binding
+// fields remain cached because they are immutable after session creation.
+// Privilege state is security-sensitive: starting or revoking JIT access must
+// take effect on the very next request even while the session itself is cached.
 func mergeAuthoritativeActivity(cached, authoritative *sessiondomain.Session) {
 	if cached == nil || authoritative == nil {
 		return
@@ -198,6 +200,9 @@ func mergeAuthoritativeActivity(cached, authoritative *sessiondomain.Session) {
 	cached.RevokedAt = authoritative.RevokedAt
 	cached.LastSeenAt = authoritative.LastSeenAt
 	cached.Revision = authoritative.Revision
+	cached.IsPrivileged = authoritative.IsPrivileged
+	cached.LifecycleID = authoritative.LifecycleID
+	cached.TicketID = authoritative.TicketID
 }
 
 // getSessionByTokenHash uses the optional credential capability. Repositories

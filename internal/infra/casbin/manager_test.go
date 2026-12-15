@@ -166,6 +166,38 @@ func TestManager_EnforcePrivilegedBindsJITToSessionLifecycle(t *testing.T) {
 	assert.Equal(t, "lifecycle-b", gotLifecycle)
 }
 
+type scopedJITPolicyStore struct {
+	PolicyStore
+	rootCalls   int
+	scopedCalls []string
+}
+
+func (s *scopedJITPolicyStore) Scoped(enforcerID string) PolicyStore {
+	s.scopedCalls = append(s.scopedCalls, enforcerID)
+	return &scopedJITPolicyStore{PolicyStore: s.PolicyStore}
+}
+
+func (s *scopedJITPolicyStore) EnforceJIT(_ context.Context, enforcerID, lifecycleID string, _ ...interface{}) (bool, error) {
+	if lifecycleID != "lifecycle-a" {
+		return false, nil
+	}
+	return true, nil
+}
+
+func TestManager_DefaultJITHookUsesEnforcerScopedStore(t *testing.T) {
+	root := &scopedJITPolicyStore{PolicyStore: Adapter{}}
+	mgr := newManagerWithTestEnforcer(t)
+	mgr.adapter = root
+	mgr.jitEnforce = NewManager(root).jitEnforce
+
+	allowed, err := mgr.EnforcePrivileged(context.Background(), "enforcer-1", managerTestModel,
+		"lifecycle-a", "alice", "acme", "orders", "get")
+	require.NoError(t, err)
+	assert.True(t, allowed)
+	assert.Equal(t, []string{"enforcer-1"}, root.scopedCalls)
+	assert.Zero(t, root.rootCalls)
+}
+
 func TestManager_EnforcePrivilegedRejectsBlankLifecycleAndKeepsPermanentPolicies(t *testing.T) {
 	mgr := newManagerWithTestEnforcer(t)
 	jitCalls := 0

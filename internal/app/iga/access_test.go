@@ -168,7 +168,7 @@ func (r *workflowRepo) GetLifecycleForUpdate(_ context.Context, orgID, id string
 
 func (r *workflowRepo) getLifecycle(id, orgID string) (*domainiga.AccessLifecycle, error) {
 	if r.lifecycle == nil || r.lifecycle.ID != id || r.lifecycle.OrganizationID != orgID {
-		return nil, errors.New("lifecycle not found")
+		return nil, apperrors.NewNotFound("lifecycle not found")
 	}
 	item := *r.lifecycle
 	return &item, nil
