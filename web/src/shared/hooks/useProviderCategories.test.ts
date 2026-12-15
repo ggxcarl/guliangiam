@@ -100,8 +100,8 @@ describe("HISTORICAL_PROVIDER_CATEGORIES", () => {
 });
 
 describe("PROVIDER_CONSOLE_REDIRECTS", () => {
-  it("routes FaceId to its independent create page", () => {
-    expect(PROVIDER_CONSOLE_REDIRECTS.FaceId).toBe("/face-id-providers/new");
+  it("routes FaceId to the unified create page with its dedicated adapter", () => {
+    expect(PROVIDER_CONSOLE_REDIRECTS.FaceId).toBe("/providers/new?category=FaceId");
   });
 
   it("routes Payment creation to the channel-config console, keeping rows filterable", () => {
@@ -113,9 +113,9 @@ describe("PROVIDER_CONSOLE_REDIRECTS", () => {
     expect(FILTERABLE_PROVIDER_CATEGORIES.map((c) => c.value)).toContain("Payment");
   });
 
-  it("exposes FaceId in the create category dropdown without making it unified-creatable", () => {
-    // FaceId 是 managed kind：必须出现在配置页类别下拉（独立可选），但绝不能进入
-    // CREATABLE_PROVIDER_CATEGORIES（统一端点拒绝 managed kind）。
+  it("exposes FaceId in the create category dropdown without submitting it to the unified endpoint", () => {
+    // FaceId 是 managed kind：必须出现在配置页类别下拉，但不能进入通用
+    // CREATABLE_PROVIDER_CATEGORIES；统一新建页会分流到专用创建 API。
     const redirectValues = CONSOLE_REDIRECT_PROVIDER_CATEGORIES.map((c) => c.value);
     expect(redirectValues).toContain("FaceId");
     expect(CREATABLE_PROVIDER_CATEGORIES.map((c) => c.value)).not.toContain("FaceId");

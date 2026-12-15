@@ -54,8 +54,10 @@ export const getIamNotificationProvider = (id: string, organizationId?: string) 
   iamGet<IamNotificationProviderDetail>(
     withOrgQuery(NOTIFICATION_PROVIDER_BY_ID(id), organizationId),
   );
-export const createIamNotificationProvider = (p: IamCreateNotificationProviderPayload) =>
-  iamCreate(NOTIFICATION_PROVIDERS, p);
+export const createIamNotificationProvider = (
+  p: IamCreateNotificationProviderPayload,
+  idempotencyKey?: string,
+) => iamCreate(NOTIFICATION_PROVIDERS, p, idempotencyKey);
 export const patchIamNotificationProvider = (
   id: string,
   p: IamPatchNotificationProviderPayload,

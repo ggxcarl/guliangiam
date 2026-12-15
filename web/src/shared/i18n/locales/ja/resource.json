@@ -3805,6 +3805,8 @@
     "menu": "システム"
   },
   "faceId": {
+    "accessKeyId": "AccessKey ID",
+    "accessKeySecret": "AccessKey Secret",
     "title": "Face ID Providers",
     "description": "Manage face recognition providers, configure endpoints and recognition parameters.",
     "searchPlaceholder": "Filter by provider name",

@@ -158,11 +158,14 @@ function jsonHeaders(): Record<string, string> {
   return { "Content-Type": "application/json" };
 }
 
-export async function iamCreate(path: string, payload: unknown) {
+export async function iamCreate(path: string, payload: unknown, idempotencyKey?: string) {
   return requestDocumentJson(path, {
     method: "POST",
     body: JSON.stringify(payload),
-    headers: jsonHeaders(),
+    headers: {
+      ...jsonHeaders(),
+      ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+    },
   });
 }
 

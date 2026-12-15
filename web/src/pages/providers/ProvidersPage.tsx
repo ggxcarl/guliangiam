@@ -40,6 +40,16 @@ import {
 } from "@/shared/constants/enums";
 import { LinkButton } from "@/shared/ui/LinkButton";
 import { localizedError } from "@/shared/lib/server-error";
+import {
+  canCreateAnyProvider,
+  canCreateProviderCategory,
+  canCreateUnifiedProvider,
+  canDeleteProviderSource,
+  canWriteProviderSource,
+  firstPermittedCreateCategory,
+  providerSourceDeletePermission,
+  providerSourceWritePermission,
+} from "./provider-source-access";
 
 // 详情级端点对平台管理员要求显式 organizationId（会话组织回落会 404），
 // 删除键必须携带行所属组织与来源（决定走统一还是专用端点）。
@@ -143,7 +153,16 @@ export default function ProvidersPage() {
   const queryClient = useQueryClient();
   const organization = useSessionStore((state) => state.organization);
   const account = useSessionStore((state) => state.account);
-  const { hasAction } = usePermissions();
+  const { hasAction, hasResource } = usePermissions();
+  const permissionChecker = { hasAction, hasResource };
+  const canCreateAny = canCreateAnyProvider(permissionChecker);
+  const createTarget = () => {
+    const first = firstPermittedCreateCategory(permissionChecker);
+    if (!first) return undefined;
+    const query = new URLSearchParams({ category: first.category });
+    if (first.source) query.set("source", first.source);
+    return `/providers/new?${query.toString()}`;
+  };
 
   const [orgFilter, setOrgFilter] = useState(organization?.id ?? "");
 
@@ -209,25 +228,32 @@ export default function ProvidersPage() {
   const typeFilterOptions = typeOptionsForCategory(selectedCategory);
 
   const createMenuItems = [
-    hasAction("captcha-provider:write")
+    canCreateUnifiedProvider(permissionChecker)
+      ? {
+          key: "unified",
+          label: tr("provider.newProvider"),
+          onClick: () => navigate("/providers/new"),
+        }
+      : null,
+    canCreateProviderCategory(permissionChecker, "Captcha")
       ? {
           key: "captcha",
           label: tr("captchaProvider.newProvider"),
           onClick: () => navigate("/providers/new?category=Captcha"),
         }
       : null,
-    hasAction("notification-provider:write")
+    canCreateProviderCategory(permissionChecker, "Notification")
       ? {
           key: "notification",
           label: tr("notificationProvider.newProvider", "New Provider"),
-          onClick: () => navigate("/notification-providers/new"),
+          onClick: () => navigate("/providers/new?category=Notification"),
         }
       : null,
-    hasAction("face-id-provider:write")
+    canCreateProviderCategory(permissionChecker, "FaceId")
       ? {
           key: "face-id",
           label: tr("faceId.newProvider"),
-          onClick: () => navigate("/face-id-providers/new"),
+          onClick: () => navigate("/providers/new?category=FaceId"),
         }
       : null,
   ].filter((item): item is NonNullable<typeof item> => item !== null);
@@ -266,7 +292,7 @@ export default function ProvidersPage() {
             ]),
       ],
       enableBulkDelete: true,
-      bulkDeletePermission: { permission: "provider:delete", resource: "providers" },
+      rowSelectable: (record) => canDeleteProviderSource(permissionChecker, record.source),
       showRefresh: true,
       bulkActions: ({ selectedKeys, records }) => {
         // 沿用原通知面板：批量启停只作用于选中的通知提供商行。
@@ -329,10 +355,10 @@ export default function ProvidersPage() {
               autoFillSessionOrg={false}
             />
           )}
-          <PermissionGuard action="provider:write" resource="providers" fallback={null}>
-            {createMenuItems.length > 0 ? (
+          {canCreateAny ? (
+            createMenuItems.length > 1 ? (
               <Space.Compact>
-                <Button type="primary" onClick={() => navigate("/providers/new")}>
+                <Button type="primary" onClick={() => navigate(createTarget()!)}>
                   {t("create")}
                 </Button>
                 <Dropdown menu={{ items: createMenuItems }} trigger={["click"]}>
@@ -340,11 +366,11 @@ export default function ProvidersPage() {
                 </Dropdown>
               </Space.Compact>
             ) : (
-              <Button type="primary" onClick={() => navigate("/providers/new")}>
+              <Button type="primary" onClick={() => navigate(createTarget()!)}>
                 {t("create")}
               </Button>
-            )}
-          </PermissionGuard>
+            )
+          ) : null}
         </Space>
       ),
       columns: [
@@ -390,48 +416,45 @@ export default function ProvidersPage() {
           key: "actions",
           fixed: "right",
           render: (_: unknown, record: UnifiedProviderRow) => {
-            const editButton = (
-              <LinkButton type="link" size="small" to={editPath(record)}>
-                {t("edit")}
-              </LinkButton>
-            );
-            const deleteButton = (
-              <Popconfirm
-                title={t("confirmDelete")}
-                description={record.name}
-                okText={t("delete")}
-                cancelText={t("cancel")}
-                okButtonProps={{ danger: true, loading: list.deleteMutation.isPending }}
-                onConfirm={() =>
-                  list.deleteMutation.mutate({
-                    id: record.id,
-                    organizationId: record.organizationId,
-                    source: record.source,
-                  })
-                }
-              >
-                <Button type="link" danger size="small">
-                  {t("delete")}
-                </Button>
-              </Popconfirm>
-            );
-            // 统一行沿用原统一 Tab 的行级权限守卫；专用行沿用原面板（不加行级守卫）。
-            if (record.source === "unified") {
-              return (
-                <Space size={0}>
-                  <PermissionGuard action="provider:write" resource="providers" fallback={null}>
-                    {editButton}
-                  </PermissionGuard>
-                  <PermissionGuard action="provider:delete" resource="providers" fallback={null}>
-                    {deleteButton}
-                  </PermissionGuard>
-                </Space>
-              );
-            }
+            const canEdit = canWriteProviderSource(permissionChecker, record.source);
+            const canDelete = canDeleteProviderSource(permissionChecker, record.source);
             return (
               <Space size={0}>
-                {editButton}
-                {deleteButton}
+                {canEdit ? (
+                  <PermissionGuard
+                    {...providerSourceWritePermission(record.source)}
+                    fallback={null}
+                  >
+                    <LinkButton type="link" size="small" to={editPath(record)}>
+                      {t("edit")}
+                    </LinkButton>
+                  </PermissionGuard>
+                ) : null}
+                {canDelete ? (
+                  <PermissionGuard
+                    {...providerSourceDeletePermission(record.source)}
+                    fallback={null}
+                  >
+                    <Popconfirm
+                      title={t("confirmDelete")}
+                      description={record.name}
+                      okText={t("delete")}
+                      cancelText={t("cancel")}
+                      okButtonProps={{ danger: true, loading: list.deleteMutation.isPending }}
+                      onConfirm={() =>
+                        list.deleteMutation.mutate({
+                          id: record.id,
+                          organizationId: record.organizationId,
+                          source: record.source,
+                        })
+                      }
+                    >
+                      <Button type="link" danger size="small">
+                        {t("delete")}
+                      </Button>
+                    </Popconfirm>
+                  </PermissionGuard>
+                ) : null}
               </Space>
             );
           },

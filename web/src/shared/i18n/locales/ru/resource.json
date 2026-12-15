@@ -3805,6 +3805,8 @@
     "menu": "System"
   },
   "faceId": {
+    "accessKeyId": "AccessKey ID",
+    "accessKeySecret": "AccessKey Secret",
     "title": "Провайдеры Face ID",
     "description": "Управление провайдерами аутентификации по распознаванию лица.",
     "searchPlaceholder": "Фильтровать по имени провайдера",

@@ -3126,6 +3126,8 @@
     "edit": "编辑"
   },
   "faceId": {
+    "accessKeyId": "AccessKey ID",
+    "accessKeySecret": "AccessKey Secret",
     "title": "人脸识别提供商",
     "description": "管理人脸识别认证提供商。",
     "searchPlaceholder": "按提供商名称过滤",

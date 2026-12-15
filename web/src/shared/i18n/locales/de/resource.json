@@ -3644,6 +3644,8 @@
     "userAgent": "User-Agent"
   },
   "faceId": {
+    "accessKeyId": "AccessKey ID",
+    "accessKeySecret": "AccessKey Secret",
     "title": "Face-ID-Anbieter",
     "description": "Manage face recognition providers, configure endpoints and recognition parameters.",
     "searchPlaceholder": "Nach Anbietername filtern",

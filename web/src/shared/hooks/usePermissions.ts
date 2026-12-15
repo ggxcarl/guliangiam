@@ -1,3 +1,4 @@
+import { useCallback } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { iamGet } from "@/shared/api/iam/client";
 import { queryKeys } from "@/shared/api/query-keys";
@@ -433,14 +434,23 @@ export function usePermissions() {
       ? ADMIN_FULL_PERMISSIONS
       : (query.data ?? (isAdmin ? ADMIN_FULL_PERMISSIONS : EMPTY_PERMISSIONS));
 
+  const hasMenu = useCallback((path: string) => perms.menus.includes(path), [perms.menus]);
+  const hasAction = useCallback(
+    (action: string) => resolveActionAliases(action).some((key) => perms.actions.includes(key)),
+    [perms.actions],
+  );
+  const hasResource = useCallback(
+    (resource: string) => perms.resources.includes(resource),
+    [perms.resources],
+  );
+
   return {
     permissions: perms,
     isLoading: query.isLoading,
     isError: query.isError,
     refetch: query.refetch,
-    hasMenu: (path: string) => perms.menus.includes(path),
-    hasAction: (action: string) =>
-      resolveActionAliases(action).some((key) => perms.actions.includes(key)),
-    hasResource: (resource: string) => perms.resources.includes(resource),
+    hasMenu,
+    hasAction,
+    hasResource,
   };
 }

@@ -30,7 +30,7 @@
 
 下表由 `scripts/gen_frontend_registry.py` 从路由表、菜单、磁盘文件与 API 客户端生成，禁止手工编辑；`scripts/check-frontend-coverage.py` 在 CI 中要求「文档表 == 重新生成的结果」，因此新增页面必须同时出现在这里。
 
-路由 **191** 条，交互模式 **12** 类，页面文件 **177** 个。
+路由 **191** 条，交互模式 **12** 类，页面文件 **175** 个。
 
 | # | 路由 | 页面文件 | 组件 | 交互模式 | 菜单归属 | 后端接口 |
 |---|---|---|---|---|---|---|
@@ -73,7 +73,7 @@
 | 37 | `/callback/saml` | `web/src/pages/auth/SamlCallbackPage.tsx` | `SamlCallbackPage` | 协议面 | 非导航（由列表行或主操作进入） | （直接使用 http 客户端） |
 | 38 | `/captcha-providers` | `（路由文件内本地声明）` | `Navigate` | 列表工作台 | 非导航（由列表行或主操作进入） | — |
 | 39 | `/captcha-providers/:id` | `web/src/pages/captcha-providers/CaptchaProviderDetailPage.tsx` | `CaptchaProviderDetailPage` | 详情与就地编辑 | 非导航（由列表行或主操作进入） | `DELETE ${CAPTCHA_PROVIDER_BY_ID(id)}`、`GET ${CAPTCHA_PROVIDER_BY_ID(id)}`、`PATCH ${CAPTCHA_PROVIDER_BY_ID(id)}`、`GET ${AUTH_CAPTCHA}?organizationId=${encodeURIComponent(organizationId)}` |
-| 40 | `/captcha-providers/new` | `（路由文件内本地声明）` | `Navigate` | 列表工作台 | 非导航（由列表行或主操作进入） | — |
+| 40 | `/captcha-providers/new` | `（路由文件内本地声明）` | `ProviderCreateRedirect` | 列表工作台 | 非导航（由列表行或主操作进入） | — |
 | 41 | `/captcha/test` | `（路由文件内本地声明）` | `Navigate` | 列表工作台 | 非导航（由列表行或主操作进入） | — |
 | 42 | `/cart` | `web/src/pages/products/CartPage.tsx` | `CartPage` | 列表工作台 | `business` / `/cart` | （直接使用 http 客户端） |
 | 43 | `/cas/:owner/:casApplicationName/login` | `web/src/pages/auth/LoginPage.tsx` | `LoginPage` | 协议面 | 非导航（由列表行或主操作进入） | `GET ${ORGANIZATIONS}?page=1&pageSize=50` |
@@ -95,7 +95,7 @@
 | 59 | `/entries/new` | `web/src/pages/entries/EntryCreatePage.tsx` | `EntryCreatePage` | 新建向导 | 非导航（由列表行或主操作进入） | `GET ${ORGANIZATIONS}?page=1&pageSize=50` |
 | 60 | `/face-id-providers` | `（路由文件内本地声明）` | `Navigate` | 列表工作台 | 非导航（由列表行或主操作进入） | — |
 | 61 | `/face-id-providers/:id` | `web/src/pages/face-id-providers/FaceIdProviderDetailPage.tsx` | `FaceIdProviderDetailPage` | 详情与就地编辑 | 非导航（由列表行或主操作进入） | `DELETE ${FACE_ID_PROVIDER_BY_ID(id)}`、`GET ${FACE_ID_PROVIDER_BY_ID(id)}`、`PATCH ${FACE_ID_PROVIDER_BY_ID(id)}` |
-| 62 | `/face-id-providers/new` | `web/src/pages/face-id-providers/FaceIdProviderCreatePage.tsx` | `FaceIdProviderCreatePage` | 新建向导 | 非导航（由列表行或主操作进入） | `GET ${ORGANIZATIONS}?page=1&pageSize=50` |
+| 62 | `/face-id-providers/new` | `（路由文件内本地声明）` | `ProviderCreateRedirect` | 列表工作台 | 非导航（由列表行或主操作进入） | — |
 | 63 | `/forgot-password` | `web/src/pages/auth/ForgotPasswordPage.tsx` | `ForgotPasswordPage` | 协议面 | 非导航（由列表行或主操作进入） | （直接使用 http 客户端） |
 | 64 | `/forms` | `web/src/pages/forms/FormsPage.tsx` | `FormsPage` | 列表工作台 | `admin` / `/forms` | （直接使用 http 客户端） |
 | 65 | `/forms/:id` | `web/src/pages/forms/FormDetailPage.tsx` | `FormDetailPage` | 详情与就地编辑 | 非导航（由列表行或主操作进入） | （直接使用 http 客户端） |
@@ -132,7 +132,7 @@
 | 96 | `/notification-deliveries` | `web/src/pages/notifications/NotificationListPage.tsx` | `NotificationListPage` | 列表工作台 | `admin` / `/notification-deliveries` | `GET ${USERS}?${query.toString()}`、`GET ${path}${separator}${qs}`、`GET ${ORGANIZATIONS}?page=1&pageSize=50`、`GET ${APPLICATIONS}?${query.toString()}`、`GET ${PROVIDERS}?${query.toString()}` |
 | 97 | `/notification-providers` | `（路由文件内本地声明）` | `Navigate` | 列表工作台 | 非导航（由列表行或主操作进入） | — |
 | 98 | `/notification-providers/:id` | `web/src/pages/notification-providers/NotificationProviderDetailPage.tsx` | `NotificationProviderDetailPage` | 详情与就地编辑 | 非导航（由列表行或主操作进入） | `DELETE ${NOTIFICATION_PROVIDER_BY_ID(id)}`、`GET ${NOTIFICATION_PROVIDER_BY_ID(id)}`、`PATCH ${NOTIFICATION_PROVIDER_BY_ID(id)}` |
-| 99 | `/notification-providers/new` | `web/src/pages/notification-providers/NotificationProviderCreatePage.tsx` | `NotificationProviderCreatePage` | 新建向导 | 非导航（由列表行或主操作进入） | `GET ${ORGANIZATIONS}?page=1&pageSize=50` |
+| 99 | `/notification-providers/new` | `（路由文件内本地声明）` | `ProviderCreateRedirect` | 列表工作台 | 非导航（由列表行或主操作进入） | — |
 | 100 | `/notifications` | `web/src/pages/notifications/NotificationInboxPage.tsx` | `NotificationInboxPage` | 列表工作台 | `admin` / `/notifications` | （直接使用 http 客户端） |
 | 101 | `/oidc-discovery` | `web/src/pages/auth/OidcDiscoveryPage.tsx` | `OidcDiscoveryPage` | 协议面 | `home` / `/oidc-discovery` | （直接使用 http 客户端） |
 | 102 | `/orders` | `web/src/pages/orders/OrdersPage.tsx` | `OrdersPage` | 列表工作台 | `business` / `/orders` | （直接使用 http 客户端） |
@@ -228,9 +228,9 @@
 
 交互模式分布：
 
-- 列表工作台：85 条路由
+- 列表工作台：87 条路由
 - 详情与就地编辑：39 条路由
-- 新建向导：35 条路由
+- 新建向导：33 条路由
 - 协议面：20 条路由
 - 作业台：3 条路由
 - 门户与商店：3 条路由

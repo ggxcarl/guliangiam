@@ -668,12 +668,14 @@ export async function getProvider(id: string, organizationId?: string): Promise<
 
 export async function createProvider(
   payload: CreateProviderPayload,
+  idempotencyKey?: string,
 ): Promise<CreateProviderResult> {
   const response = await requestDocumentJson(`${PROVIDERS}`, {
     method: "POST",
     body: JSON.stringify(payload),
     headers: {
       "Content-Type": "application/json",
+      ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
     },
   });
   return createProviderResultSchema.parse(response);

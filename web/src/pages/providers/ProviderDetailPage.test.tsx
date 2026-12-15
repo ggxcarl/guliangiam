@@ -493,7 +493,7 @@ describe("ProviderDetailPage", () => {
       queryKey: ["provider", "provider-new"],
     });
     expect(mockMessage.success).toHaveBeenCalledWith("provider.providerCreated");
-    expect(mockNavigate).toHaveBeenCalledWith("/providers/provider-new");
+    expect(mockNavigate).toHaveBeenCalledWith("/providers/provider-new?organizationId=org-1");
   });
 
   it("updates a provider with the current revision", async () => {
@@ -526,7 +526,7 @@ describe("ProviderDetailPage", () => {
       queryKey: ["provider", "provider-1"],
     });
     expect(mockMessage.success).toHaveBeenCalledWith("provider.providerSaved");
-    expect(mockNavigate).toHaveBeenCalledWith("/providers/provider-1");
+    expect(mockNavigate).toHaveBeenCalledWith("/providers/provider-1?organizationId=org-1");
   });
 
   it("marks providerType red when the server rejects the derived kind", async () => {

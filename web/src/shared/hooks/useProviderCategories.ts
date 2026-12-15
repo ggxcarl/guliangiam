@@ -119,14 +119,14 @@ export const PROVIDER_FILTER_CATEGORIES = FILTERABLE_PROVIDER_CATEGORIES;
  * dedicated console instead of creating through the unified `/api/v1/providers`
  * endpoint. FaceId is a managed kind (face_id_providers table, AccessKey-style
  * credentials) and must never be submitted to the unified endpoint; selecting it
- * navigates to its independent create page. This keeps FaceId independently
- * selectable alongside IDVerification while CREATABLE_PROVIDER_CATEGORIES stays
- * free of managed kinds (the unified endpoint rejects them, P1 422).
+ * opens the full unified create page, whose adapter submits the dedicated API.
+ * This keeps FaceId independently selectable alongside IDVerification while
+ * CREATABLE_PROVIDER_CATEGORIES stays free of unified-endpoint kinds.
  * Payment routes to the channel-config console: only pay_channel_configs rows
  * (activated via draft→testing→active) can drive ChargeOrchestrator.
  */
 export const PROVIDER_CONSOLE_REDIRECTS: Readonly<Record<string, string>> = {
-  FaceId: "/face-id-providers/new",
+  FaceId: "/providers/new?category=FaceId",
   Payment: "/payments/channel-configs",
 };
 
