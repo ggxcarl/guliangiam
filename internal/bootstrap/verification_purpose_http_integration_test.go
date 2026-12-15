@@ -186,6 +186,7 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 	newUser("concurrent", true, false)
 	newUser("concurrent-profile", true, false)
 	newUser("cross-purpose", true, false)
+	newUser("mfa-reset-cross", true, false)
 	newUser("mfa-setup-a", true, false)
 	newUser("mfa-setup-b", true, false)
 	newUser("contact-admin", true, false)
@@ -731,6 +732,41 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		status, body := secondFactor(challenge.ChallengeID, "email", "252525")
 		require.Equal(t, http.StatusOK, status, string(body))
 		require.Equal(t, "consumed", f.codeStatus(id))
+	})
+
+	t.Run("MFA and password reset codes cannot be exchanged across purposes", func(t *testing.T) {
+		u := f.users["mfa-reset-cross"]
+		f.exec(`INSERT INTO user_mfa_methods (id, user_id, method_type, enabled, verified, display_name)
+			VALUES (?, ?, 'email', true, true, 'V30 Cross Purpose Email')`, uuid.NewString(), u.id)
+		recoveryHashes := `'{}'`
+		if f.db.driver == "mysql" {
+			recoveryHashes = `JSON_ARRAY()`
+		}
+		f.exec(`INSERT INTO user_mfa_config
+			(user_id, preferred_mfa_type, recovery_code_hashes, mfa_radius_provider,
+			 mfa_radius_username, mfa_push_receiver, mfa_push_provider, mfa_push_enabled)
+			VALUES (?, 'email', `+recoveryHashes+`, '', '', '', '', false)`, u.id)
+
+		challenge := firstFactor(u)
+		resetCodeID := f.insertCode(u.id, f.orgID, u.email, "password_reset", "313131")
+		status, body := secondFactor(challenge.ChallengeID, "email", "313131")
+		require.NotEqual(t, http.StatusOK, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(resetCodeID))
+
+		mfaCodeID := f.insertCode(u.id, f.orgID, u.email, "mfa", "323232")
+		status, body = anon.post("/api/v1/auth/password/reset",
+			f.resetBody(u.username, u.email, "323232", v30ResetPassword))
+		require.Equal(t, http.StatusOK, status, string(body), "reset uses its generic anti-enumeration response")
+		require.Equal(t, "pending", f.codeStatus(mfaCodeID))
+		f.requirePasswordLogin(u, v30InitialPassword, true)
+
+		// The legitimate reset proof remains usable after the cross-purpose
+		// attempts; no failed attempt consumed or rotated it.
+		status, body = anon.post("/api/v1/auth/password/reset",
+			f.resetBody(u.username, u.email, "313131", v30ResetPassword))
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "consumed", f.codeStatus(resetCodeID))
+		f.requirePasswordLogin(u, v30ResetPassword, true)
 	})
 
 	t.Run("shared phone MFA second factor is refused before consumption", func(t *testing.T) {
