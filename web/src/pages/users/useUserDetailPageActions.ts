@@ -40,6 +40,8 @@ import { isHttpError } from "@/shared/api/http";
 import { serverErrorMessage } from "@/shared/lib/server-error";
 import { buildIdvReturnUrl, CloudAuthMetaError, collectMetaInfo } from "@/shared/lib/cloudauth-sdk";
 import { idvPendingStorageKey, useIdvPendingPolling } from "@/shared/hooks/useIdvPendingPolling";
+import { useSessionStore } from "@/features/session/session-store";
+import { queryKeys } from "@/shared/api/query-keys";
 import {
   buildCredentialsPayload,
   buildCustomProperties,
@@ -152,6 +154,8 @@ export function useUserDetailPageActions({
   const { message } = App.useApp();
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const sessionAccountId = useSessionStore((state) => state.account?.id);
+  const impersonatedUserId = useSessionStore((state) => state.impersonatedUser?.id);
 
   const reportMutationError = (error: unknown, fallbackKey: string) => {
     if (isHttpError(error) && error.status === 401) return;
@@ -322,6 +326,11 @@ export function useUserDetailPageActions({
       form.setFieldsValue({ rotateAccessSecret: false });
       queryClient.invalidateQueries({ queryKey: ["user"] });
       queryClient.invalidateQueries({ queryKey: ["users"] });
+      const activeSessionUserId = impersonatedUserId ?? sessionAccountId;
+      if (user?.id && activeSessionUserId === user.id) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.session.all });
+        void queryClient.invalidateQueries({ queryKey: ["auth", "account"] });
+      }
     },
   });
 

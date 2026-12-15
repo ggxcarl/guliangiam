@@ -1,5 +1,7 @@
 {
   "user": {
+    "unrecognizedBirthday": "無法識別的日期值：{{value}}",
+    "unrecognizedBirthdayHint": "儲存前請選擇有效日期。生日欄是 DATE 類型；如果此值來自已儲存資料，還需要排查資料完整性。",
     "title": "使用者",
     "jobTitle": "職位",
     "detailTitle": "使用者: {{name}}",

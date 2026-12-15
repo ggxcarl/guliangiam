@@ -72,10 +72,14 @@ export function useAccountPage() {
     queryFn: () => getProviders(),
   });
 
-  // 组织级账户项规则（accountItems）：读取失败（如普通用户无 organizations:read）时
-  // 保持空数组，useAccountItems 对未定义字段默认全部可见可编辑（fail-open）。
+  // 组织级账户项规则（accountItems）：只有成功返回的空配置才表示无限制；
+  // 读取失败由资料表单显示警告并进入只读安全态，不能当作“无规则”。
   const orgId = account?.organization?.id;
-  const { data: orgSettings } = useQuery({
+  const {
+    data: orgSettings,
+    isError: orgSettingsError,
+    refetch: refetchOrgSettings,
+  } = useQuery({
     queryKey: ["organization-settings", orgId],
     queryFn: () => getOrganizationSettings(orgId!),
     enabled: !!orgId,
@@ -111,6 +115,21 @@ export function useAccountPage() {
   });
   const radiusProviderOptions = radiusProvidersQuery.data ?? [];
 
+  // Profile and contact bindings project into several independent caches:
+  // the account form reads ["user", id], AppShell reads ["session"], and the
+  // account context has its own ["auth", "account"] key. Refresh all of them
+  // together so a successful write does not leave stale email/phone/name in
+  // the form or top bar until a full page reload.
+  const refreshAccountIdentity = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["user"] }),
+      queryClient.invalidateQueries({ queryKey: ["users"] }),
+      queryClient.invalidateQueries({ queryKey: ["auth", "account"] }),
+      queryClient.invalidateQueries({ queryKey: queryKeys.session.all }),
+      queryClient.invalidateQueries({ queryKey: ["session", "current"] }),
+    ]);
+  };
+
   // After the hosted provider flow redirects back, resume the pending
   // verification: the shared hook polls the read endpoint (which refreshes from
   // the provider) until it reaches a terminal state, then reloads the user so
@@ -125,9 +144,9 @@ export function useAccountPage() {
       // 验证码绑定），表单也不编辑它们，故不会被提交。
       return updateOwnProfile(values);
     },
-    onSuccess: () => {
+    onSuccess: async () => {
       message.success(t("account.profileUpdated"));
-      void queryClient.invalidateQueries({ queryKey: ["user", userId] });
+      await refreshAccountIdentity();
     },
     onError: (error) => {
       if (isHttpError(error)) {
@@ -353,6 +372,9 @@ export function useAccountPage() {
     userId,
     user,
     accountItems,
+    orgSettingsError,
+    refetchOrgSettings,
+    refreshAccountIdentity,
     providers,
     sessionsQuery,
     currentSessionQuery,

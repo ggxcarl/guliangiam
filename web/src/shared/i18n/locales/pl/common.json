@@ -1022,6 +1022,7 @@
   "lightMode": "Tryb jasny",
   "linkIdentityFailed": "Nie udało się rozpocząć łączenia tożsamości",
   "loadFailed": "Nie udało się załadować",
+  "accountItemsLoadFailed": "Field visibility and editing rules are unavailable. Profile fields are read-only until the settings are reloaded.",
   "loadTemplate": "Load Template",
   "loading": "Ładowanie...",
   "loggingOut": "Wylogowywanie…",

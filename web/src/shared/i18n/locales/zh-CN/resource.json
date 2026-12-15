@@ -1,5 +1,7 @@
 {
   "user": {
+    "unrecognizedBirthday": "无法识别的日期值：{{value}}",
+    "unrecognizedBirthdayHint": "保存前请选择有效日期。生日列是 DATE 类型；如果该值来自已存储数据，还需要排查数据完整性。",
     "title": "用户",
     "jobTitle": "职位",
     "detailTitle": "用户: {{name}}",

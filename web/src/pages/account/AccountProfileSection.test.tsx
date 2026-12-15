@@ -142,11 +142,15 @@ function TestWrapper({
   hasAccount = true,
   user = mockUser,
   mutationOverrides,
+  accountItemsError = false,
+  onRetryAccountItems,
 }: {
   account?: AuthAccountContext | undefined;
   hasAccount?: boolean;
   user?: UserDetail | undefined;
   mutationOverrides?: Record<string, unknown>;
+  accountItemsError?: boolean;
+  onRetryAccountItems?: () => void;
 }) {
   const [form] = Form.useForm();
   const mutation = createMockMutation(mutationOverrides);
@@ -157,6 +161,8 @@ function TestWrapper({
       user={user}
       profileForm={form}
       updateProfileMutation={mutation}
+      accountItemsError={accountItemsError}
+      onRetryAccountItems={onRetryAccountItems}
     />
   );
 }
@@ -327,6 +333,21 @@ describe("AccountProfileSection", () => {
         expect(birthdayInput).toHaveValue("1990-01-01");
       });
     });
+  });
+
+  it("keeps profile fields read-only and offers retry when account rules fail to load", async () => {
+    const onRetry = vi.fn<() => void>();
+    render(<TestWrapper accountItemsError onRetryAccountItems={onRetry} />, {
+      wrapper: createWrapper(),
+    });
+
+    expect(screen.getByText("loadFailed")).toBeInTheDocument();
+    expect(screen.getByLabelText("account.displayName")).toBeDisabled();
+    expect(screen.getByLabelText("user.bio")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "account.saveChanges" })).toBeDisabled();
+    const retry = screen.getByRole("button", { name: "retry" });
+    await userEvent.click(retry);
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 
   describe("form validation", () => {

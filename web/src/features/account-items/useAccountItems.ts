@@ -62,7 +62,12 @@ export function isFieldVisible(map: AccountItemsMap, fieldName: string): boolean
   return perm.visible;
 }
 
-export function isFieldDisabled(map: AccountItemsMap, fieldName: string): boolean {
+export function isFieldDisabled(
+  map: AccountItemsMap,
+  fieldName: string,
+  failClosed = false,
+): boolean {
+  if (failClosed) return true;
   if (!map || Object.keys(map).length === 0) return false;
   const perm = map[fieldName];
   if (perm === undefined) return false;

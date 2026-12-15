@@ -49,6 +49,8 @@ export default function AccountPage() {
                 profileForm={state.profileForm}
                 updateProfileMutation={state.updateProfileMutation}
                 accountItems={state.accountItems}
+                accountItemsError={state.orgSettingsError}
+                onRetryAccountItems={() => void state.refetchOrgSettings()}
               />
             </div>
 
@@ -81,7 +83,7 @@ export default function AccountPage() {
                 <AccountContactBindingSection
                   organizationId={state.account?.organization?.id ?? ""}
                   onBound={() => {
-                    void state.accountQuery.refetch();
+                    void state.refreshAccountIdentity();
                   }}
                 />
                 <AccountPasswordSection userId={state.userId ?? ""} />

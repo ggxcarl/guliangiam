@@ -15,6 +15,8 @@ type CommonProps = {
   ariaLabel?: string;
   allowClear?: boolean;
   placeholder?: string;
+  /** Unrepresentable stored value (for example a legacy +86 dial prefix). */
+  legacyValue?: string;
 };
 
 type SingleSelectProps = CommonProps & {
@@ -71,6 +73,7 @@ export const CountryCodeSelect: FC<CountryCodeSelectProps> = ({
   ariaLabel,
   allowClear,
   placeholder,
+  legacyValue,
 }) => {
   const { i18n } = useTranslation();
   const language = i18n.resolvedLanguage ?? i18n.language;
@@ -140,6 +143,15 @@ export const CountryCodeSelect: FC<CountryCodeSelectProps> = ({
       optionLabelProp="label"
       options={[
         ...(hasDefault ? [{ value: "All", label: "All", text: "All" }] : []),
+        ...(legacyValue
+          ? [
+              {
+                value: legacyValue,
+                label: `${legacyValue} (legacy)`,
+                text: legacyValue,
+              },
+            ]
+          : []),
         ...countryData.map((country) => ({
           value: country.code,
           // The selected label shows the country name next to its calling code;

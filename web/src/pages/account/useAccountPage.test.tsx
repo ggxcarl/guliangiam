@@ -560,6 +560,61 @@ describe("useAccountPage", () => {
       });
     });
 
+    it("refreshes user, account and session projections after a successful save", async () => {
+      mockGetAuthAccountContext.mockResolvedValue(mockAccount);
+      mockGetOwnProfile.mockResolvedValue(mockUserDetail);
+      mockUpdateOwnProfile.mockResolvedValue(undefined);
+
+      const queryClient = createTestQueryClient();
+      const { result } = renderHook(() => useAccountPage(), {
+        wrapper: createWrapper({ queryClient }),
+      });
+      await waitFor(() => expect(result.current.userId).toBe("user-1"));
+      await waitFor(() => expect(mockGetOwnProfile).toHaveBeenCalledTimes(1));
+      mockGetAuthAccountContext.mockClear();
+      mockGetOwnProfile.mockClear();
+      mockGetCurrentSession.mockClear();
+
+      await act(async () => {
+        await result.current.updateProfileMutation.mutateAsync({ displayName: "New Name" });
+      });
+
+      await waitFor(() => {
+        expect(mockGetOwnProfile).toHaveBeenCalledTimes(1);
+        expect(mockGetAuthAccountContext).toHaveBeenCalled();
+        expect(mockGetCurrentSession).toHaveBeenCalled();
+      });
+      queryClient.clear();
+    });
+
+    it("refreshAccountIdentity also invalidates contact binding projections", async () => {
+      mockGetAuthAccountContext.mockResolvedValue(mockAccount);
+      mockGetOwnProfile.mockResolvedValue(mockUserDetail);
+      const queryClient = createTestQueryClient();
+      const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+      const { result } = renderHook(() => useAccountPage(), {
+        wrapper: createWrapper({ queryClient }),
+      });
+      await waitFor(() => expect(result.current.userId).toBe("user-1"));
+      invalidateSpy.mockClear();
+
+      await act(async () => {
+        await result.current.refreshAccountIdentity();
+      });
+
+      const invalidatedKeys = invalidateSpy.mock.calls.map(([filters]) => filters?.queryKey);
+      expect(invalidatedKeys).toEqual(
+        expect.arrayContaining([
+          ["user"],
+          ["users"],
+          ["auth", "account"],
+          ["session"],
+          ["session", "current"],
+        ]),
+      );
+      queryClient.clear();
+    });
+
     it("throws error when userId is not available", async () => {
       mockGetAuthAccountContext.mockResolvedValue({
         ...mockAccount,

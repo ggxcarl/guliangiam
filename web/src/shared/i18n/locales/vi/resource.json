@@ -1,5 +1,7 @@
 {
   "user": {
+    "unrecognizedBirthday": "Unrecognized date value: {{value}}",
+    "unrecognizedBirthdayHint": "Select a valid date before saving. The birthday column is a DATE; if this value came from stored data, it also requires a data-integrity investigation.",
     "title": "Người dùng",
     "jobTitle": "Chức vụ",
     "detailTitle": "Người dùng: {{name}}",

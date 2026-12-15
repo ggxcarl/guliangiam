@@ -73,9 +73,6 @@ func (s *Service) UpdateUserProfile(ctx context.Context, command UpdateUserProfi
 	if err := requireOrganizationID(command.OrganizationID); err != nil {
 		return err
 	}
-	if err := validateUpdateUserProfileCommand(command); err != nil {
-		return err
-	}
 	command.Properties = normalizeProfileProperties(command.Properties)
 
 	return runInTx(ctx, s.UOW, func(ctx context.Context, tx appuow.UnitOfWork) error {
@@ -91,6 +88,20 @@ func (s *Service) UpdateUserProfile(ctx context.Context, command UpdateUserProfi
 		// Resolve ownership first: a foreign user must leave profile untouched.
 		user, err := tx.Users().GetByIDForOrganization(ctx, command.UserID, command.OrganizationID)
 		if err != nil {
+			return err
+		}
+
+		// Admin PUT replaces the full profile. Country code is a text column and
+		// may contain a legacy dial prefix; preserve and validate-as-unchanged
+		// only the exact same raw value. Birthday is a DATE column, so it cannot
+		// persist an arbitrary invalid string and must remain strictly validated.
+		validationCommand := command
+		if command.CountryCode == user.Profile.CountryCode {
+			if err := phonefmt.ValidateCountryCode(command.CountryCode, "profile.countryCode"); err != nil {
+				validationCommand.CountryCode = ""
+			}
+		}
+		if err := validateUpdateUserProfileCommand(validationCommand); err != nil {
 			return err
 		}
 

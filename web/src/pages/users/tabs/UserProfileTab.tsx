@@ -1,11 +1,11 @@
-import { Card, Col, DatePicker, Form, Input, Row, Select } from "antd";
-import dayjs from "dayjs";
+import { Alert, Card, Col, DatePicker, Form, Input, Row, Select } from "antd";
 import { useTranslation } from "react-i18next";
 import PropertyTable from "@/shared/ui/PropertyTable";
 import { CountryCodeSelect } from "@/shared/ui/CountryCodeSelect";
 import { getGenderOptions, getLanguageOptions } from "./types";
 import type { CustomPropertyRow } from "./types";
 import type { CustomAttributeDefinition } from "@/shared/api/iam/user";
+import { toBirthdayFieldValue, toCountryFieldValue } from "@/features/profile/profile-values";
 
 interface UserProfileTabProps {
   customProperties: CustomPropertyRow[];
@@ -23,6 +23,18 @@ export default function UserProfileTab({
   readOnly = false,
 }: UserProfileTabProps) {
   const { t } = useTranslation();
+  const watchedCountryCode = Form.useWatch("countryCode");
+  const watchedBirthday = Form.useWatch("birthday");
+  const storedCountryCode = typeof watchedCountryCode === "string" ? watchedCountryCode : "";
+  const storedBirthday =
+    typeof watchedBirthday === "string"
+      ? watchedBirthday
+      : watchedBirthday && typeof watchedBirthday.format === "function"
+        ? watchedBirthday.format("YYYY-MM-DD")
+        : "";
+  const legacyCountry = toCountryFieldValue(storedCountryCode);
+  const birthdayValue = toBirthdayFieldValue(storedBirthday);
+  const legacyBirthday = birthdayValue.legacyRaw;
 
   // i18n-aware option constants
   const GENDER_OPTIONS = getGenderOptions(t);
@@ -59,6 +71,7 @@ export default function UserProfileTab({
               disabled={readOnly}
               id="user-profile-country-code"
               ariaLabel={t("resource:user.countryCode")}
+              legacyValue={legacyCountry.legacyRaw}
             />
           </Form.Item>
         </Col>
@@ -92,10 +105,30 @@ export default function UserProfileTab({
           <Form.Item
             label={t("resource:user.birthday")}
             name="birthday"
-            getValueProps={(v) => (v ? { value: dayjs(v) } : { value: undefined })}
+            getValueProps={(v) => {
+              if (v && typeof v === "object" && typeof v.isValid === "function") {
+                return { value: v.isValid() ? v : undefined };
+              }
+              const parsed = toBirthdayFieldValue(v);
+              return { value: parsed.value };
+            }}
           >
             <DatePicker format="YYYY-MM-DD" style={{ width: "100%" }} disabled={readOnly} />
           </Form.Item>
+          {legacyBirthday && (
+            <Alert
+              type="warning"
+              showIcon
+              style={{ marginTop: -8, marginBottom: 16 }}
+              title={t("resource:user.unrecognizedBirthday", "Unrecognized date value: {{value}}", {
+                value: legacyBirthday,
+              })}
+              description={t(
+                "resource:user.unrecognizedBirthdayHint",
+                "Select a valid date before saving. The birthday column is a DATE; if this value came from stored data, it also requires a data-integrity investigation.",
+              )}
+            />
+          )}
         </Col>
       </Row>
       <Row gutter={16}>

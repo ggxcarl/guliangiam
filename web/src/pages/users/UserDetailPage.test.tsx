@@ -6,6 +6,7 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestQueryClient } from "@/test-utils/render";
 import type { UserDetail } from "@/shared/api/iam/user";
+import { HttpError } from "@/shared/api/http";
 import type { listUserSessions as ListUserSessions } from "@/shared/api/iam/session";
 import UserDetailPage from "./UserDetailPage";
 import { USER_DETAIL_TABS } from "./user-detail-tabs";
@@ -415,6 +416,27 @@ describe("UserDetailPage basic/account save", () => {
     await waitFor(() => expect(api.updateUser).toHaveBeenCalledTimes(1));
     expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["user"] });
     expect(screen.getByLabelText("resource:user.externalId")).toHaveValue("ext-unsaved");
+  });
+
+  it.each([
+    [409, "common:serverError.conflict"],
+    [412, "common:serverError.preconditionFailed"],
+    [403, "common:forbidden"],
+  ])("keeps unsaved input and surfaces the %s server decision", async (status, messageKey) => {
+    const user = userEvent.setup();
+    const { invalidateSpy } = renderPage();
+    api.updateUser.mockRejectedValueOnce(new HttpError(status, {}, "rejected"));
+
+    const externalId = await screen.findByLabelText("resource:user.externalId");
+    await user.clear(externalId);
+    await user.type(externalId, "ext-still-editing");
+    invalidateSpy.mockClear();
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    expect(await screen.findByText(messageKey)).toBeInTheDocument();
+    expect(api.updateUserProfile).not.toHaveBeenCalled();
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["user"] });
+    expect(screen.getByLabelText("resource:user.externalId")).toHaveValue("ext-still-editing");
   });
 
   it("names the failed stage when a later request in the serial save fails", async () => {
