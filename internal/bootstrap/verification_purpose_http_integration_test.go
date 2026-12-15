@@ -835,6 +835,24 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		require.Equal(t, "pending", f.codeStatus(id))
 		loginOTP(u, "email", u.email, "767676", true)
 		require.Equal(t, "consumed", f.codeStatus(id))
+
+		// A consumed login proof cannot be replayed as a profile binding even
+		// for the same user, recipient and organization.
+		admin := f.login(f.users["contact-admin"].username, v30InitialPassword)
+		profilePath := "/api/v1/users/" + u.id + "/profile?organizationId=" + f.orgID
+		status, body = admin.put(profilePath, map[string]any{
+			"email": u.email, "verificationCode": "767676",
+		})
+		require.NotEqual(t, http.StatusOK, status, string(body))
+		require.Equal(t, "consumed", f.codeStatus(id))
+
+		// Conversely, a pending contact_binding proof cannot authorize a
+		// password reset and must remain pending for its intended profile flow.
+		bindingID := f.insertCode(u.id, f.orgID, u.email, "contact_binding", "767677")
+		status, body = anon.post("/api/v1/auth/password/reset", f.resetBody(u.username, u.email, "767677", v30OtherPassword))
+		require.Equal(t, http.StatusOK, status, string(body), "reset API keeps its generic response for invalid proofs")
+		require.Equal(t, "pending", f.codeStatus(bindingID))
+		f.requirePasswordLogin(u, v30InitialPassword, true)
 	})
 
 	t.Run("same binding code concurrent profile writes have one winner", func(t *testing.T) {
@@ -873,10 +891,13 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		}
 		require.Equal(t, "consumed", f.codeStatus(codeID))
 		success := 0
-		for _, status := range statuses {
+		for i, status := range statuses {
 			if status == http.StatusOK {
 				success++
+				continue
 			}
+			require.GreaterOrEqual(t, status, 400, "losing request %d must be a business rejection", i)
+			require.Less(t, status, 500, "losing request %d must not be an internal error", i)
 		}
 		require.Equal(t, 1, success, "exactly one profile write may claim the code; statuses=%v", statuses)
 		storedEmail, scanErr := f.db.scanText(f.ctx, f.db.normalize(`SELECT email FROM user_profiles WHERE user_id = ?`), u.id)
@@ -885,6 +906,12 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		storedName, scanErr := f.db.scanText(f.ctx, f.db.normalize(`SELECT display_name FROM user_profiles WHERE user_id = ?`), u.id)
 		require.NoError(t, scanErr)
 		require.Contains(t, displayNames, storedName)
+		winnerName := storedName
+		for i, status := range statuses {
+			if status != http.StatusOK {
+				require.NotEqual(t, displayNames[i], winnerName, "a rejected transaction must not leave its display-name write behind")
+			}
+		}
 	})
 
 	t.Run("admin phone binding normalizes ISO country selector and verifies target", func(t *testing.T) {
