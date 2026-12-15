@@ -16,13 +16,13 @@ const queryGetResourceByID = `SELECT id, organization_id, application_id, name, 
 // reference used by the anonymous object-read path.
 const queryGetResourceByFilePath = `SELECT r.id, r.organization_id, r.created_by, r.application_id, r.name, r.display_name, r.type, r.tag, r.file_path, r.file_size, r.mime_type, r.created_at, r.updated_at, r.revision,
  (r.tag IN ('logo', 'logo-dark', 'favicon') AND (
-   EXISTS (SELECT 1 FROM ` + "`organizations`" + ` o WHERE o.id = r.organization_id AND (
+   EXISTS (SELECT 1 FROM ` + "`organizations`" + ` o WHERE o.id = r.organization_id AND o.deleted_at IS NULL AND o.status IN ('active', 'normal') AND (
      (r.tag IN ('logo', 'logo-dark') AND (
        RIGHT(COALESCE(o.logo_url, ''), CHAR_LENGTH(CONCAT('/uploads/', r.file_path))) = CONCAT('/uploads/', r.file_path) OR
        RIGHT(COALESCE(o.logo_dark_url, ''), CHAR_LENGTH(CONCAT('/uploads/', r.file_path))) = CONCAT('/uploads/', r.file_path)
      )) OR
      (r.tag = 'favicon' AND RIGHT(COALESCE(o.favicon_url, ''), CHAR_LENGTH(CONCAT('/uploads/', r.file_path))) = CONCAT('/uploads/', r.file_path))
-   )) OR EXISTS (SELECT 1 FROM ` + "`applications`" + ` a WHERE a.organization_id = r.organization_id AND (
+   )) OR EXISTS (SELECT 1 FROM ` + "`applications`" + ` a WHERE a.organization_id = r.organization_id AND a.deleted_at IS NULL AND a.status = 'active' AND (
      (r.tag IN ('logo', 'logo-dark') AND RIGHT(COALESCE(a.logo, ''), CHAR_LENGTH(CONCAT('/uploads/', r.file_path))) = CONCAT('/uploads/', r.file_path)) OR
      (r.tag = 'favicon' AND RIGHT(COALESCE(a.favicon, ''), CHAR_LENGTH(CONCAT('/uploads/', r.file_path))) = CONCAT('/uploads/', r.file_path))
    ))

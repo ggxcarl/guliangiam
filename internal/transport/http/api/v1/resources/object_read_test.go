@@ -93,8 +93,11 @@ func TestCleanUploadObjectKeyRejectsListingsAndTraversal(t *testing.T) {
 
 func TestServeUploadedObjectAnonymousOnlyPublicReference(t *testing.T) {
 	repo := &objectReadRepo{resource: &domain.Resource{
+		ID:                 "01900000-0000-7000-8000-000000000002",
+		Name:               testObjectKey,
 		OrganizationID:     "01900000-0000-7000-8000-000000000001",
 		FilePath:           testObjectKey,
+		Tag:                "logo",
 		MimeType:           "image/png",
 		PubliclyReferenced: false,
 	}}
@@ -119,6 +122,8 @@ func TestServeUploadedObjectOwnerDoesNotNeedResourcePermission(t *testing.T) {
 	repo := &objectReadRepo{resource: &domain.Resource{
 		OrganizationID: "01900000-0000-7000-8000-000000000001",
 		CreatedBy:      "01900000-0000-7000-8000-000000000009",
+		ID:             "01900000-0000-7000-8000-000000000002",
+		Name:           testObjectKey,
 		FilePath:       testObjectKey,
 		MimeType:       "image/png",
 	}}
@@ -173,6 +178,8 @@ func TestServeUploadedObjectNonOwnerRequiresBusinessRead(t *testing.T) {
 				OrganizationID: "01900000-0000-7000-8000-000000000001",
 				CreatedBy:      "01900000-0000-7000-8000-000000000009",
 				Tag:            tc.tag,
+				ID:             "01900000-0000-7000-8000-000000000002",
+				Name:           testObjectKey,
 				FilePath:       testObjectKey,
 				MimeType:       "image/png",
 			}}
@@ -213,6 +220,8 @@ func TestServeUploadedObjectCrossTenantRequiresScopeBeforeLookup(t *testing.T) {
 	const sourceOrg = "01900000-0000-7000-8000-000000000003"
 	repo := &objectReadRepo{resource: &domain.Resource{
 		OrganizationID: "01900000-0000-7000-8000-000000000001",
+		ID:             "01900000-0000-7000-8000-000000000002",
+		Name:           testObjectKey,
 		FilePath:       testObjectKey,
 	}}
 	scope := &objectReadScope{allowed: false}

@@ -18,7 +18,10 @@ SELECT r.id, r.organization_id, r.created_by, r.application_id, r.name, r.displa
        (r.tag IN ('logo', 'logo-dark', 'favicon') AND (
          EXISTS (
            SELECT 1 FROM guliangiam.organizations o
-           WHERE o.id = r.organization_id AND (
+           WHERE o.id = r.organization_id
+             AND o.deleted_at IS NULL
+             AND o.status IN ('active', 'normal')
+             AND (
              (r.tag IN ('logo', 'logo-dark') AND (
                RIGHT(COALESCE(o.logo_url, ''), LENGTH('/uploads/' || r.file_path)) = '/uploads/' || r.file_path OR
                RIGHT(COALESCE(o.logo_dark_url, ''), LENGTH('/uploads/' || r.file_path)) = '/uploads/' || r.file_path
@@ -27,7 +30,10 @@ SELECT r.id, r.organization_id, r.created_by, r.application_id, r.name, r.displa
            )
          ) OR EXISTS (
            SELECT 1 FROM guliangiam.applications a
-           WHERE a.organization_id = r.organization_id AND (
+           WHERE a.organization_id = r.organization_id
+             AND a.deleted_at IS NULL
+             AND a.status = 'active'
+             AND (
              (r.tag IN ('logo', 'logo-dark') AND RIGHT(COALESCE(a.logo, ''), LENGTH('/uploads/' || r.file_path)) = '/uploads/' || r.file_path) OR
              (r.tag = 'favicon' AND RIGHT(COALESCE(a.favicon, ''), LENGTH('/uploads/' || r.file_path)) = '/uploads/' || r.file_path)
            )

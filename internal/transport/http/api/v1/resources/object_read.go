@@ -14,7 +14,6 @@ import (
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/platform/scopeauthorizer"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
-	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
 	authtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/auth"
 	"github.com/guliangiam/guliangiam/internal/transport/http/route"
 )
@@ -36,7 +35,10 @@ type ObjectReadAuthorizer struct {
 // session and either the uploader or resources/read (Casbin + ReBAC).
 func ServeUploadedObject(service appresources.Service, authorizer ObjectReadAuthorizer) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		objectKey, ok := cleanUploadObjectKey(r.URL.Path)
+		// EscapedPath preserves %2F/%5C for validation. r.URL.Path has already
+		// been decoded and can turn an encoded separator into an apparently
+		// ordinary segment before this security boundary sees it.
+		objectKey, ok := cleanUploadObjectKey(r.URL.EscapedPath())
 		if !ok {
 			http.NotFound(w, r)
 			return
@@ -84,6 +86,10 @@ func ServeUploadedObject(service appresources.Service, authorizer ObjectReadAuth
 			route.WriteError(w, r, err)
 			return
 		}
+		// Verified uploader attribution is an object-level grant, not a
+		// login-only bypass. Legacy rows without created_by never use it.
+		// Everyone else must pass the closed tag-to-business-read map and
+		// ReBAC override; generic resources/read cannot cover another domain.
 		isOwner := descriptor.Resource.CreatedBy != "" && descriptor.Resource.CreatedBy == session.UserID
 		if !isOwner {
 			permission := objectReadPermission(descriptor.Resource.Tag)
@@ -127,15 +133,7 @@ func (a ObjectReadAuthorizer) authorizeCrossTenant(ctx context.Context, session 
 }
 
 func objectReadPermission(tag string) string {
-	switch strings.ToLower(strings.TrimSpace(tag)) {
-	case "avatar", "id-card-front", "id-card-back", "id-card-person", "passport-photo",
-		"driver-license-front", "driver-license-back", "face":
-		return "users"
-	case "ticket", "ticket-attachment":
-		return "tickets"
-	default:
-		return "resources"
-	}
+	return appresources.ObjectReadPermission(tag)
 }
 
 func (a ObjectReadAuthorizer) canReadResource(ctx context.Context, session authtransport.SessionContext, targetOrg, object string) (bool, error) {
@@ -175,7 +173,10 @@ func (a ObjectReadAuthorizer) canReadResource(ctx context.Context, session autht
 		return true, nil
 	}
 	decision, err := a.ReBAC.Check(ctx, apprebac.CheckRequest{
-		OrganizationID: session.OrganizationSlug,
+		// Relation rows are keyed by organization UUID. After an authorized
+		// cross-tenant scope check, evaluate the target tenant's graph, never
+		// the source session slug/UUID.
+		OrganizationID: targetOrg,
 		NamespaceID:    nsUUID,
 		Tuple: apprebac.TupleKey{
 			Subject:  "user:" + session.Username,
@@ -217,17 +218,13 @@ func writeObject(w http.ResponseWriter, r *http.Request, descriptor *appresource
 
 func cleanUploadObjectKey(requestPath string) (string, bool) {
 	escaped := strings.TrimPrefix(requestPath, "/uploads/")
-	if escaped == "" || strings.Contains(escaped, "\\") || strings.Contains(escaped, "\x00") {
+	if escaped == "" || strings.Contains(escaped, "%") || strings.Contains(escaped, "\\") || strings.Contains(escaped, "\x00") {
 		return "", false
 	}
-	decoded, err := url.PathUnescape(escaped)
-	if err != nil || strings.Contains(decoded, "\\") || strings.Contains(decoded, "\x00") {
-		return "", false
-	}
-	if decoded != escaped && strings.Contains(decoded, "/") {
-		// Encoded separators are never legitimate in an object key.
-		return "", false
-	}
+	// A generated upload key contains only UUIDs and a lowercase extension, so
+	// any percent escape is unnecessary. Rejecting the whole class blocks
+	// encoded separators, NUL and double-encoding before path normalization.
+	decoded := escaped
 	clean := path.Clean(decoded)
 	if clean == "." || clean != decoded || strings.HasPrefix(clean, "../") || !strings.HasPrefix(clean, "organizations/") {
 		return "", false
@@ -236,19 +233,28 @@ func cleanUploadObjectKey(requestPath string) (string, bool) {
 	if len(parts) != 4 || parts[0] != "organizations" || parts[2] != "uploads" || parts[3] == "" {
 		return "", false
 	}
-	if !platformuuid.IsValid(parts[1]) {
+	if !canonicalUploadUUID(parts[1]) {
 		return "", false
 	}
-	objectID := strings.TrimSuffix(parts[3], path.Ext(parts[3]))
-	if !platformuuid.IsValid(objectID) {
+	extension := path.Ext(parts[3])
+	if extension == "" || extension == "." {
+		return "", false
+	}
+	objectID := strings.TrimSuffix(parts[3], extension)
+	if !canonicalUploadUUID(objectID) {
 		return "", false
 	}
 	return clean, true
 }
 
+func canonicalUploadUUID(value string) bool {
+	parsed, err := uuid.Parse(value)
+	return err == nil && parsed.String() == value
+}
+
 func organizationFromObjectKey(key string) (string, bool) {
 	parts := strings.Split(key, "/")
-	if len(parts) != 4 || parts[0] != "organizations" || parts[2] != "uploads" || !platformuuid.IsValid(parts[1]) {
+	if len(parts) != 4 || parts[0] != "organizations" || parts[2] != "uploads" || !canonicalUploadUUID(parts[1]) {
 		return "", false
 	}
 	return parts[1], true

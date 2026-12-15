@@ -10,6 +10,12 @@ import (
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
 
+// ObjectReadPermission exposes the closed tag-to-business-read mapping to the
+// transport PEP without making transport depend on the domain package.
+func ObjectReadPermission(tag string) string {
+	return domain.PrivateReadPermission(tag)
+}
+
 // ObjectDescriptor is the authorization-checked metadata for one stored object.
 type ObjectDescriptor struct {
 	Resource *domain.Resource
@@ -35,6 +41,12 @@ func (s Service) objectDescriptor(ctx context.Context, organizationID, objectKey
 	}); err != nil {
 		return nil, err
 	}
+	// Repository results are metadata, not a capability. Re-check the exact
+	// tenant/key binding before resolving a storage backend or reading bytes;
+	// this also protects alternate or hand-written Repository implementations.
+	if resource == nil || resource.OrganizationID != organizationID || resource.FilePath != objectKey {
+		return nil, apperrors.NewNotFound("resource not found")
+	}
 	provider, err := s.resolveStorageProvider(ctx, organizationID)
 	if err != nil {
 		return nil, err
@@ -58,7 +70,10 @@ func (s Service) AuthorizePublicObjectRead(ctx context.Context, organizationID, 
 	if err != nil {
 		return nil, err
 	}
-	if descriptor.Resource == nil || !descriptor.Resource.PubliclyReferenced {
+	if descriptor.Resource == nil ||
+		!domain.IsManagedUploadObject(descriptor.Resource, objectKey) ||
+		!domain.IsPublicBrandingTag(descriptor.Resource.Tag) ||
+		!descriptor.Resource.PubliclyReferenced {
 		return nil, apperrors.NewNotFound("resource not found")
 	}
 	return descriptor, nil

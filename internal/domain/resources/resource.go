@@ -1,6 +1,72 @@
 package resources
 
-import "time"
+import (
+	"path"
+	"strings"
+	"time"
+)
+
+// IsManagedUploadObject reports whether metadata is the immutable record
+// created by UploadResource for this exact object key. Management APIs can
+// edit display metadata, but must not repoint an upload row at another object.
+func IsManagedUploadObject(resource *Resource, objectKey string) bool {
+	if resource == nil || objectKey == "" || resource.FilePath != objectKey {
+		return false
+	}
+	name := path.Base(objectKey)
+	objectID := strings.TrimSuffix(name, path.Ext(name))
+	return resource.ID == objectID && resource.Name == objectKey
+}
+
+// PrivateReadPermission maps a stored object tag to the business permission
+// required from a non-uploader. Unknown private tags deliberately remain on
+// the narrow generic resources:read grant.
+func PrivateReadPermission(tag string) string {
+	normalized := strings.ToLower(strings.TrimSpace(tag))
+	switch {
+	case normalized == "avatar" || normalized == "passport-photo" || normalized == "face" ||
+		strings.HasPrefix(normalized, "id-card-") ||
+		strings.HasPrefix(normalized, "driver-license-"):
+		return "users"
+	case normalized == "product" || strings.HasPrefix(normalized, "product-"):
+		return "products"
+	case normalized == "ticket" || strings.HasPrefix(normalized, "ticket-"):
+		return "tickets"
+	default:
+		return "resources"
+	}
+}
+
+// ReadPermissionClass prevents a resources/write PATCH from moving an upload
+// between differently authorized business domains. Branding is its own class
+// because anonymous display additionally requires an exact branding reference.
+func ReadPermissionClass(tag string) string {
+	if IsPublicBrandingTag(tag) {
+		return "public-brand"
+	}
+	return PrivateReadPermission(tag)
+}
+
+// IsUploadObjectLocation is a conservative guard for generated local/object
+// storage keys. It does not validate UUIDs; it only identifies the namespace
+// whose metadata must not be repointed by generic resource management.
+func IsUploadObjectLocation(filePath string) bool {
+	filePath = strings.TrimSpace(filePath)
+	return strings.HasPrefix(filePath, "organizations/") && strings.Contains(filePath, "/uploads/")
+}
+
+// IsPublicBrandingTag reports whether a resource category may participate in
+// pre-login branding display. A true result is necessary but not sufficient:
+// the exact object must also be referenced by the organization/application
+// branding projection (Resource.PubliclyReferenced).
+func IsPublicBrandingTag(tag string) bool {
+	switch strings.ToLower(strings.TrimSpace(tag)) {
+	case "logo", "logo-dark", "favicon":
+		return true
+	default:
+		return false
+	}
+}
 
 type Resource struct {
 	ID             string

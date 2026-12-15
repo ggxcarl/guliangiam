@@ -37,6 +37,9 @@ func (s Service) PatchResource(ctx context.Context, organizationID string, comma
 		if command.Revision > 0 && resource.Revision != command.Revision {
 			return apperrors.NewRevisionMismatch("resource", resource.Revision)
 		}
+		if err := validateUploadMetadataMutation(resource, command); err != nil {
+			return err
+		}
 
 		if command.DisplayName != nil {
 			resource.DisplayName = *command.DisplayName
