@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -163,6 +165,9 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 	newUser("contact-target", true, false)
 	newUser("contact-other", true, false)
 	newUser("contact-bind", true, false)
+	newUser("object-owner", true, false)
+	newUser("object-other", true, false)
+	newUser("object-reader", true, false)
 	// Non-admin management authorization comes from a real direct user→role
 	// grouping and a users:write policy, matching the seeded RBAC model.
 	f.exec(`INSERT INTO models (id, organization_id, name, display_name, model_text)
@@ -173,6 +178,11 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		VALUES (?, ?, 'p', ?, ?, 'users', 'write')`, uuid.NewString(), f.enforcerID, f.adminRole, f.orgSlug)
 	f.exec(`INSERT INTO casbin_rules (id, enforcer_id, ptype, v0, v1, v2, v3)
 		VALUES (?, ?, 'g', ?, ?, ?, '')`, uuid.NewString(), f.enforcerID, f.users["contact-admin"].username, f.adminRole, f.orgSlug)
+	objectReadRole := "v30-users-read-" + suffix
+	f.exec(`INSERT INTO casbin_rules (id, enforcer_id, ptype, v0, v1, v2, v3)
+		VALUES (?, ?, 'p', ?, ?, 'users', 'read')`, uuid.NewString(), f.enforcerID, objectReadRole, f.orgSlug)
+	f.exec(`INSERT INTO casbin_rules (id, enforcer_id, ptype, v0, v1, v2, v3)
+		VALUES (?, ?, 'g', ?, ?, ?, '')`, uuid.NewString(), f.enforcerID, f.users["object-reader"].username, objectReadRole, f.orgSlug)
 	// Deliberately duplicate the phone after both profiles exist. The shared
 	// contact policy rejects the account-level flow rather than changing data.
 	shared := f.users["shared-a"]
@@ -208,6 +218,7 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 			query string
 			args  []any
 		}{
+			{`DELETE FROM resources WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM application_provider_bindings WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM provider_configs WHERE organization_id = ?`, []any{f.orgID}},
 			{`DELETE FROM providers WHERE organization_id = ?`, []any{f.orgID}},
@@ -268,6 +279,9 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 	t.Setenv("SMTP_FROM", "v30-verify@example.test")
 	t.Setenv("EMAIL_PROVIDER", "smtp")
 	t.Setenv("SMS_PROVIDER", "mock")
+	uploadDir := t.TempDir()
+	t.Setenv("STORAGE_TYPE", "local")
+	t.Setenv("STORAGE_LOCAL_BASE_DIR", uploadDir)
 	captchaStore := captcha.NewMemoryStore(10 * time.Minute)
 	previousCaptchaStoreOverride := captchaLocalStoreOverride
 	captchaLocalStoreOverride = func() captcha.Store { return captchaStore }
@@ -846,6 +860,63 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		require.Equal(t, "consumed", f.codeStatus(codeID))
 		require.Equal(t, 1, f.count(`SELECT COUNT(*) FROM user_profiles
 			WHERE user_id = ? AND phone = ? AND phone_verified = `+fmt.Sprint(trueValue(f.db.driver)), u.id, e164Phone))
+	})
+
+	t.Run("uploaded object owner and business read matrix over real HTTP", func(t *testing.T) {
+		owner := f.users["object-owner"]
+		other := f.users["object-other"]
+		reader := f.users["object-reader"]
+		objectID := uuid.NewString()
+		objectKey := "organizations/" + f.orgID + "/uploads/" + objectID + ".png"
+		body := []byte("v30-private-object-" + suffix)
+		f.exec(`INSERT INTO resources
+			(id, organization_id, created_by, name, display_name, type, tag, file_path, file_size, mime_type)
+			VALUES (?, ?, ?, ?, 'private.png', 'file', 'id-card-front', ?, ?, 'image/png')`,
+			objectID, f.orgID, owner.id, objectKey, objectKey, len(body))
+		absolute := filepath.Join(uploadDir, filepath.FromSlash(objectKey))
+		require.NoError(t, os.MkdirAll(filepath.Dir(absolute), 0o755))
+		require.NoError(t, os.WriteFile(absolute, body, 0o600))
+		path := "/uploads/" + objectKey
+
+		status, raw := anon.get(path)
+		require.Equal(t, http.StatusNotFound, status, string(raw))
+
+		ownerClient := f.login(owner.username, v30InitialPassword)
+		status, raw = ownerClient.get(path)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Equal(t, body, raw)
+
+		otherClient := f.login(other.username, v30InitialPassword)
+		status, raw = otherClient.get(path)
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+		require.NotContains(t, string(raw), string(body))
+
+		readerClient := f.login(reader.username, v30InitialPassword)
+		status, raw = readerClient.get(path)
+		require.Equal(t, http.StatusOK, status, string(raw))
+		require.Equal(t, body, raw)
+
+		// A legacy row without uploader attribution cannot use the owner path;
+		// the same ordinary user without users:read remains forbidden.
+		legacyID := uuid.NewString()
+		legacyKey := "organizations/" + f.orgID + "/uploads/" + legacyID + ".png"
+		f.exec(`INSERT INTO resources
+			(id, organization_id, created_by, name, display_name, type, tag, file_path, file_size, mime_type)
+			VALUES (?, ?, NULL, ?, 'legacy.png', 'file', 'id-card-front', ?, ?, 'image/png')`,
+			legacyID, f.orgID, legacyKey, legacyKey, len(body))
+		legacyPath := "/uploads/" + legacyKey
+		absolute = filepath.Join(uploadDir, filepath.FromSlash(legacyKey))
+		require.NoError(t, os.MkdirAll(filepath.Dir(absolute), 0o755))
+		require.NoError(t, os.WriteFile(absolute, body, 0o600))
+		status, raw = ownerClient.get(legacyPath)
+		require.Equal(t, http.StatusForbidden, status, string(raw))
+
+		// A syntactically valid key from another organization must be rejected by
+		// cross-tenant authorization before any resource/storage lookup.
+		foreignID := uuid.NewString()
+		foreignKey := "organizations/" + f.otherID + "/uploads/" + foreignID + ".png"
+		status, raw = ownerClient.get("/uploads/" + foreignKey)
+		require.Equal(t, http.StatusForbidden, status, string(raw))
 	})
 
 	t.Run("same code concurrent resets cannot install two passwords", func(t *testing.T) {

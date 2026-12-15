@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-15 **fix(resources)：真实普通用户对象读取矩阵与 `/uploads` ReBAC 解析回退**：新增 PG/MySQL HTTP 验证匿名私有对象 404、上传者本人 200、同租户无业务读权限他人 403、`users:read` 他人 200、历史 `created_by=NULL` 不走 owner 放行及跨组织键 403。修复 `/uploads` 直接使用可空 `Runtime.Middleware.ReBACNamespaceResolver`，在部分组合根导致 Casbin 已允许仍 503 的接线缺陷；现与主 API 一样按驱动回退 PG/MySQL namespace resolver。平台管理员跨租户、真实对象存储/Range、历史对象业务归属与读取审计仍由 `OPEN-API-114` 跟踪。
+
 - 2026-12-15 **fix(auth/users)：锁后复核当前联系方式归属并修正 MySQL 当前读计数**：账号级 OTP/MFA/重置取得组织联系人锁后，再按可信 user_id、组织、渠道和收件人读取当前 profile；加锁前已发生改绑的陈旧用户对象不能继续消费旧地址证明。MySQL 不再依赖实测仍可能使用 RR 快照的 `COUNT/EXISTS ... FOR UPDATE`，改为锁定匹配用户行并去重计数。真实 MySQL 验证竞争提交后的同号计数与陈旧改绑拒绝，PG/MySQL 完整 HTTP 矩阵及 auth/users 回归通过。
 
 - 2026-12-15 **fix(users)：补齐未变更联系方式的明确复验通道并统一锁顺序**：`PUT /users/{id}/profile` 新增可选 `verificationChannel`；联系方式未变化时必须由该字段指定唯一证明渠道，只有一个渠道变化时必须与变化渠道一致，防止一码证明另一渠道。显式证明可用于重新验证已存储/等价格式化的手机号或邮箱，成功后置 verified；应用层在读取目标用户前获取同一组织联系人锁，与账号级 OTP/MFA/重置保持统一锁顺序。前端重置弹窗提交 `verificationChannel`，ISO 国家码经既有 `dialHintForPhone` 归一化；PG/MySQL 完整验证矩阵通过。

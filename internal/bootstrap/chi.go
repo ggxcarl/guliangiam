@@ -478,11 +478,24 @@ func RegisterPublicRoutes(router chi.Router, runtime *Runtime) {
 	}
 	absDir, _ := filepath.Abs(uploadsDir)
 	if info, err := os.Stat(absDir); err == nil && info.IsDir() {
+		// Use the same driver-aware namespace fallback as the main API PEP.
+		// Reading the optional Runtime override directly made non-owner object
+		// reads fail closed as 503 in compositions where chi.go itself would
+		// otherwise construct the MySQL/PostgreSQL resolver.
+		objectNamespaceResolver := runtime.Middleware.ReBACNamespaceResolver
+		if objectNamespaceResolver == nil {
+			switch runtime.DB.Driver {
+			case driverMySQL:
+				objectNamespaceResolver = mysqlrebac.NewNamespaceResolver(runtime.DB.MySQLPool)
+			default:
+				objectNamespaceResolver = rebacpostgres.NewNamespaceResolver(runtime.DB.Pool)
+			}
+		}
 		objectHandler := resources.ServeUploadedObject(runtime.Services.ResourceService, resources.ObjectReadAuthorizer{
 			Casbin:          runtime.Infra.CasbinManager,
 			Privileged:      runtime.Infra.CasbinManager,
 			ReBAC:           runtime.Infra.RebacEngine,
-			Namespaces:      runtime.Middleware.ReBACNamespaceResolver,
+			Namespaces:      objectNamespaceResolver,
 			ScopeAuthorizer: runtime.Infra.ScopeAuthorizer,
 		})
 		// /uploads remains root-public only so pre-login branding images can
