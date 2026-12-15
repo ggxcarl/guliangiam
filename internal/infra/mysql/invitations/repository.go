@@ -68,10 +68,14 @@ func countArgs(q domain.ListQuery) []any {
 // scanInvitationRow 扫描一行到 invitationRow。
 func scanInvitationRow(scanner interface{ Scan(...any) error }) (*invitationRow, error) {
 	var row invitationRow
+	// invited_by is nullable for system-generated or historical invitations.
+	// Scanning NULL directly into string fails the entire row and makes a
+	// valid invitation look invalid at signup/acceptance time.
+	var invitedBy sql.NullString
 	err := scanner.Scan(
 		&row.ID, &row.OrganizationID, &row.Email, &row.Code,
 		&row.RoleIDs, &row.GroupIDs, &row.Status,
-		&row.ExpiresAt, &row.AcceptedAt, &row.InvitedBy,
+		&row.ExpiresAt, &row.AcceptedAt, &invitedBy,
 		&row.CreatedAt, &row.UpdatedAt, &row.Revision,
 	)
 	if err != nil {
@@ -80,6 +84,7 @@ func scanInvitationRow(scanner interface{ Scan(...any) error }) (*invitationRow,
 		}
 		return nil, err
 	}
+	row.InvitedBy = invitedBy.String
 	return &row, nil
 }
 
@@ -129,16 +134,11 @@ func (r Repository) List(ctx context.Context, q domain.ListQuery) ([]*domain.Inv
 
 	items := make([]*domain.Invitation, 0)
 	for rows.Next() {
-		var row invitationRow
-		if err := rows.Scan(
-			&row.ID, &row.OrganizationID, &row.Email, &row.Code,
-			&row.RoleIDs, &row.GroupIDs, &row.Status,
-			&row.ExpiresAt, &row.AcceptedAt, &row.InvitedBy,
-			&row.CreatedAt, &row.UpdatedAt, &row.Revision,
-		); err != nil {
+		row, err := scanInvitationRow(rows)
+		if err != nil {
 			return nil, 0, err
 		}
-		items = append(items, toInvitation(row))
+		items = append(items, toInvitation(*row))
 	}
 	if rowsErr := rows.Err(); rowsErr != nil {
 		return nil, 0, rowsErr
@@ -277,16 +277,11 @@ func (r Repository) ListExpiring(ctx context.Context, now, deadline time.Time, l
 
 	items := make([]*domain.Invitation, 0)
 	for rows.Next() {
-		var row invitationRow
-		if err := rows.Scan(
-			&row.ID, &row.OrganizationID, &row.Email, &row.Code,
-			&row.RoleIDs, &row.GroupIDs, &row.Status,
-			&row.ExpiresAt, &row.AcceptedAt, &row.InvitedBy,
-			&row.CreatedAt, &row.UpdatedAt, &row.Revision,
-		); err != nil {
+		row, err := scanInvitationRow(rows)
+		if err != nil {
 			return nil, err
 		}
-		items = append(items, toInvitation(row))
+		items = append(items, toInvitation(*row))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
