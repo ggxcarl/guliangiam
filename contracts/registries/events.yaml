@@ -21,7 +21,7 @@ domains:
   audit: [audit.chain_anchored, audit.chain_broken]
   auth: [auth.challenge.issued, auth.exit_impersonate, auth.login.failed, auth.login.success, auth.logout, auth.mfa.disable, auth.mfa.enable, auth.password.changed, auth.remember_me.issued, auth.remember_me.reuse_detected, auth.remember_me.revoked, auth.remember_me.rotated, auth.session.client_mismatch, auth.session.revoke, auth.session.rotate, auth.step_up.completed, auth.trusted_device.registered, auth.trusted_device.revoked]
   authorization_code: [authorization_code.created]
-  authz: [authz.allow, authz.casbin.enforce_error, authz.casbin.init_fail, authz.cross_tenant_denied, authz.deny]
+  authz: [authz.allow, authz.casbin.enforce_error, authz.casbin.init_fail, authz.cross_tenant_denied, authz.deny, authz.users_admin_denied]
   b2b: [b2b.domain.claimed, b2b.domain.deleted, b2b.domain.verified]
   captchaproviders: [captchaproviders.created, captchaproviders.deleted, captchaproviders.updated]
   certs: [certs.created, certs.deleted, certs.exported, certs.updated]
