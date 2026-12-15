@@ -11,6 +11,7 @@ import (
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	platformhttp "github.com/guliangiam/guliangiam/internal/platform/http"
 	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
@@ -95,6 +96,7 @@ func NewWhitelistProxy(allowedHosts []string, client *http.Client) *WhitelistPro
 		if host == "" || !p.Allowed(host) {
 			return ErrProxyDenied
 		}
+		platformhttp.HardenCrossOriginRedirect(req, via)
 		return nil
 	}
 	return p
