@@ -1,0 +1,90 @@
+//go:build integration
+
+package auth
+
+import (
+	"context"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
+
+	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
+	postgresuow "github.com/guliangiam/guliangiam/internal/infra/postgres/uow"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	tenantctx "github.com/guliangiam/guliangiam/internal/platform/tenantctx"
+	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
+)
+
+func TestSocialAutoRegisterIdentityAndConflict_RealPG(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("POSTGRES_TEST_DSN"))
+	if dsn == "" {
+		t.Skip("POSTGRES_TEST_DSN is required for real social provisioning evidence")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+	var database string
+	require.NoError(t, pool.QueryRow(ctx, "SELECT current_database()").Scan(&database))
+	require.Contains(t, database, "verify", "refusing non-isolated database %q", database)
+
+	orgID, suffix := uuid.NewString(), uuid.NewString()[:8]
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.organizations (id, slug, display_name, status) VALUES ($1, $2, 'Social Provisioning Verify', 'active')`, orgID, "social-"+suffix)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM guliangiam.users WHERE organization_id = $1`, orgID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM guliangiam.organizations WHERE id = $1`, orgID)
+	})
+
+	uow := postgresuow.New(pool)
+	svc := &Service{UUIDGenerator: platformuuid.V7Generator{}}
+	org := &orgdomain.Organization{ID: orgID}
+	providerID := uuid.NewString()
+	tenantCtx := tenantctx.WithTenantScope(ctx, orgID, "", tenantctx.TenantFilterStrict)
+	firstInfo := &SocialUserInfo{ID: "social-success-" + suffix, Username: "social-" + suffix, Email: "social-" + suffix + "@example.test"}
+	var firstUserID string
+	require.NoError(t, uow.WithinTransaction(tenantCtx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+		user, createErr := svc.autoRegisterSocialUser(txCtx, tx, org, providerID, "github", firstInfo, time.Now().UTC(), nil)
+		if user != nil {
+			firstUserID = user.ID
+		}
+		return createErr
+	}))
+	require.NotEmpty(t, firstUserID)
+	var storedUserID string
+	require.NoError(t, pool.QueryRow(ctx, `SELECT user_id::text FROM guliangiam.user_identities WHERE provider_id = $1 AND subject = $2`, providerID, firstInfo.ID).Scan(&storedUserID))
+	require.Equal(t, firstUserID, storedUserID)
+
+	existingID := uuid.NewString()
+	duplicateEmail := "social-duplicate-" + suffix + "@example.test"
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.users (id, organization_id, username, user_type, status) VALUES ($1, $2, $3, 'human', 'active')`, existingID, orgID, "existing-"+suffix)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.user_profiles (user_id, email, properties) VALUES ($1, $2, '{}'::jsonb)`, existingID, duplicateEmail)
+	require.NoError(t, err)
+	usersBefore, profilesBefore := 0, 0
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.users WHERE organization_id = $1`, orgID).Scan(&usersBefore))
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.user_profiles p JOIN guliangiam.users u ON u.id = p.user_id WHERE u.organization_id = $1`, orgID).Scan(&profilesBefore))
+	secondInfo := &SocialUserInfo{ID: "social-conflict-" + suffix, Username: "conflict-" + suffix, Email: strings.ToUpper(duplicateEmail)}
+	err = uow.WithinTransaction(tenantCtx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+		_, createErr := svc.autoRegisterSocialUser(txCtx, tx, org, providerID, "github", secondInfo, time.Now().UTC(), nil)
+		return createErr
+	})
+	require.Error(t, err)
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, "email_conflict", appErr.Meta["reason"])
+	usersAfter, profilesAfter, identities := 0, 0, 0
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.users WHERE organization_id = $1`, orgID).Scan(&usersAfter))
+	require.Equal(t, usersBefore, usersAfter)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.user_profiles p JOIN guliangiam.users u ON u.id = p.user_id WHERE u.organization_id = $1`, orgID).Scan(&profilesAfter))
+	require.Equal(t, profilesBefore, profilesAfter)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.user_identities WHERE provider_id = $1 AND subject = $2`, providerID, secondInfo.ID).Scan(&identities))
+	require.Zero(t, identities)
+}

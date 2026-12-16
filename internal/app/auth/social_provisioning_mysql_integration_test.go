@@ -1,0 +1,91 @@
+package auth
+
+import (
+	"context"
+	"database/sql"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	_ "github.com/go-sql-driver/mysql"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+
+	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
+	mysqluow "github.com/guliangiam/guliangiam/internal/infra/mysql/uow"
+	platformdb "github.com/guliangiam/guliangiam/internal/platform/db"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
+)
+
+func TestSocialAutoRegisterIdentityAndConflict_RealMySQL(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("MYSQL_DSN"))
+	if dsn == "" {
+		t.Skip("MYSQL_DSN is required for real social provisioning evidence")
+	}
+	normalized, err := platformdb.NormalizeMySQLDSN(dsn)
+	require.NoError(t, err)
+	db, err := sql.Open("mysql", normalized)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	require.NoError(t, db.PingContext(ctx))
+	var database string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database))
+	require.Contains(t, database, "verify", "refusing non-isolated database %q", database)
+
+	orgID, suffix := uuid.NewString(), uuid.NewString()[:8]
+	_, err = db.ExecContext(ctx, `INSERT INTO organizations (id, slug, display_name, status) VALUES (?, ?, 'Social Provisioning Verify', 'active')`, orgID, "social-"+suffix)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM users WHERE organization_id = ?`, orgID)
+		_, _ = db.ExecContext(context.Background(), `DELETE FROM organizations WHERE id = ?`, orgID)
+	})
+
+	uow := mysqluow.New(db)
+	svc := &Service{UUIDGenerator: platformuuid.V7Generator{}}
+	org := &orgdomain.Organization{ID: orgID}
+	providerID := uuid.NewString()
+	firstInfo := &SocialUserInfo{ID: "social-success-" + suffix, Username: "social-" + suffix, Email: "social-" + suffix + "@example.test"}
+	var firstUserID string
+	require.NoError(t, uow.WithinTransaction(ctx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+		user, createErr := svc.autoRegisterSocialUser(txCtx, tx, org, providerID, "github", firstInfo, time.Now().UTC(), nil)
+		if user != nil {
+			firstUserID = user.ID
+		}
+		return createErr
+	}))
+	require.NotEmpty(t, firstUserID)
+	var storedUserID string
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT user_id FROM user_identities WHERE provider_id = ? AND subject = ?`, providerID, firstInfo.ID).Scan(&storedUserID))
+	require.Equal(t, firstUserID, storedUserID)
+
+	existingID := uuid.NewString()
+	duplicateEmail := "social-duplicate-" + suffix + "@example.test"
+	_, err = db.ExecContext(ctx, `INSERT INTO users (id, organization_id, username, user_type, status) VALUES (?, ?, ?, 'human', 'active')`, existingID, orgID, "existing-"+suffix)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO user_profiles (user_id, email, properties) VALUES (?, ?, JSON_OBJECT())`, existingID, duplicateEmail)
+	require.NoError(t, err)
+	usersBefore, profilesBefore := 0, 0
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE organization_id = ?`, orgID).Scan(&usersBefore))
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_profiles p JOIN users u ON u.id = p.user_id WHERE u.organization_id = ?`, orgID).Scan(&profilesBefore))
+	secondInfo := &SocialUserInfo{ID: "social-conflict-" + suffix, Username: "conflict-" + suffix, Email: strings.ToUpper(duplicateEmail)}
+	err = uow.WithinTransaction(ctx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+		_, createErr := svc.autoRegisterSocialUser(txCtx, tx, org, providerID, "github", secondInfo, time.Now().UTC(), nil)
+		return createErr
+	})
+	require.Error(t, err)
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, "email_conflict", appErr.Meta["reason"])
+	usersAfter, profilesAfter, identities := 0, 0, 0
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE organization_id = ?`, orgID).Scan(&usersAfter))
+	require.Equal(t, usersBefore, usersAfter)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_profiles p JOIN users u ON u.id = p.user_id WHERE u.organization_id = ?`, orgID).Scan(&profilesAfter))
+	require.Equal(t, profilesBefore, profilesAfter)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_identities WHERE provider_id = ? AND subject = ?`, providerID, secondInfo.ID).Scan(&identities))
+	require.Zero(t, identities)
+}
