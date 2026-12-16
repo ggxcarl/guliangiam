@@ -469,6 +469,10 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-16 **test(auth)：非写实例通过 Redis 即时失效权限投影**：显式设置 `PERMISSION_REDIS_TEST_ADDR` 后，测试启动两个独立 runtime 与各自订阅，B 预热缓存后由 A 授予/撤销管理员标志，B 无需等待 TTL 即更新；真实隔离 PG/MySQL 管理矩阵均通过。该证据不替代真实双 OS 进程与 Redis 故障切换，相关边界仍由 `OPEN-API-118` 跟踪。
+
+- 2026-12-16 **fix(users/audit)：模拟登录开始事件可归因到真实操作者**：签发 imp token 的同事务记录 `user.impersonation.started`，actor 为已验证的调用管理员，目标用户、token、源租户与 impersonator 进入结构化 metadata；outbox 继续使用既有 `token.created`。本改动不改变模拟登录授权模型，历史 IsAdmin/跨租户语义仍由 `OPEN-API-118` 跟踪。
+
 - 2026-12-16 **fix(auth/verifications)：公共预检不再废掉业务验证码**：独立校验曾把登录/MFA/重置/注册/绑定码改为 `verified`，而业务消费仅接受 `pending`，先校验后提交会失败。现仅 `general` 保留原观察状态，其他用途由所属流程原子消费；真实 PG/MySQL 全量用途、隔离、重放与并发矩阵通过，并新增重置预检后成功消费的端到端证据。多实例故障切换与真实第三方通道仍由 `OPEN-API-115` 跟踪。
 
 - 2026-12-16 **fix(users/auth)：置备身份与用户聚合同事务落库，并发唯一冲突可判定**：PG/MySQL `Create` 统一写入随用户提交的外部身份并回填聚合字段，移除 LDAP 重复插入；用户名、邮箱和外部身份唯一冲突分别保留 409 `username_conflict`/`email_conflict`/`identity_conflict`，组织锁前移避免 MySQL 并发建号死锁 500。真实隔离库完成身份失败整笔回滚，管理端同用户名并发创建在双方言各连续 3 轮为一成一冲突；历史存量与其余协议渠道矩阵仍由 `OPEN-API-109` 跟踪。
