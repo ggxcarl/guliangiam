@@ -6,6 +6,7 @@ import { Form } from "antd";
 import { AccountProfileSection } from "./AccountProfileSection";
 import type { UserDetail, UpdateUserProfilePayload } from "@/shared/api/iam/user-types";
 import type { AuthAccountContext } from "@/shared/api/iam/auth";
+import { HttpError } from "@/shared/api/http";
 import { createTestWrapper } from "../../test-utils/render";
 
 // ─────────────────────────────────────────────
@@ -506,6 +507,35 @@ describe("AccountProfileSection", () => {
     const payload = mutateAsync.mock.calls[0][0] as UpdateUserProfilePayload;
     expect(payload).not.toHaveProperty("countryCode");
   });
+
+  it.each([422, 409, 412, 403])(
+    "keeps self-service profile input after HTTP %i",
+    async (status) => {
+      const user = userEvent.setup();
+      const rejection = new HttpError(status, {}, "profile rejected");
+      if (status === 422) rejection.details = { field: "displayName" };
+      const mutateAsync = vi
+        .fn<(...args: unknown[]) => Promise<unknown>>()
+        .mockRejectedValue(rejection);
+      render(<TestWrapper mutationOverrides={{ mutateAsync }} />, {
+        wrapper: createWrapper(),
+      });
+      const displayName = await screen.findByLabelText(/account\.displayName/i);
+      await user.clear(displayName);
+      await user.type(displayName, "Unsaved Self Name");
+      await user.click(screen.getByRole("button", { name: /account\.saveChanges/i }));
+
+      await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+      expect(screen.getByLabelText(/account\.displayName/i)).toHaveValue("Unsaved Self Name");
+      if (status === 422) {
+        await waitFor(() =>
+          expect(
+            screen.getByLabelText(/account\.displayName/i).closest(".ant-form-item"),
+          ).toHaveClass("ant-form-item-has-error"),
+        );
+      }
+    },
+  );
 
   describe("phone normalization", () => {
     it("submits E.164 phone with ISO country code", async () => {

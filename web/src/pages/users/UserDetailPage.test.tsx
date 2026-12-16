@@ -477,6 +477,36 @@ describe("UserDetailPage profile-style saves", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["users"] });
   });
 
+  it.each([422, 409, 412, 403])(
+    "preserves administrator profile edits when PUT /profile returns %i",
+    async (status) => {
+      const user = userEvent.setup();
+      const { invalidateSpy } = renderPage();
+      api.getUserByOrganizationSlugAndUsername.mockResolvedValue({
+        ...buildUser(),
+        profile: { ...buildUser().profile, homepage: "https://server-old.example.com" },
+      });
+      api.updateUserProfile.mockRejectedValueOnce(new HttpError(status, {}, "profile rejected"));
+
+      await openTab(user, "resource:user.tabs.basic");
+      const homepage = await screen.findByLabelText("resource:user.homepage");
+      await user.clear(homepage);
+      await user.type(homepage, "https://unsaved.example.com");
+      invalidateSpy.mockClear();
+      await user.click(screen.getByRole("button", { name: "save" }));
+
+      await waitFor(() => expect(api.updateUserProfile).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(api.getUserByOrganizationSlugAndUsername.mock.calls.length).toBeGreaterThan(1),
+      );
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["user"] });
+      expect(screen.getByLabelText("resource:user.homepage")).toHaveValue(
+        "https://unsaved.example.com",
+      );
+      expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["auth", "account"] });
+    },
+  );
+
   it("saves edited custom properties through PUT /profile", async () => {
     const user = userEvent.setup();
     renderPage();

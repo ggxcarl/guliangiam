@@ -1159,6 +1159,16 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		status, raw = readerClient.get(path)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, body, raw)
+		require.Equal(t, 1, f.count(`SELECT COUNT(*) FROM records
+			WHERE organization_id = ? AND action = 'resources.sensitive_read'
+			  AND resource_id = ? AND actor_id = ?`, f.orgID, objectID, owner.id))
+		require.Equal(t, 1, f.count(`SELECT COUNT(*) FROM records
+			WHERE organization_id = ? AND action = 'resources.sensitive_read'
+			  AND resource_id = ? AND actor_id = ?`, f.orgID, objectID, reader.id))
+		require.Equal(t, 0, f.count(`SELECT COUNT(*) FROM records
+			WHERE organization_id = ? AND action = 'resources.sensitive_read'
+			  AND resource_id = ? AND actor_id = ?`, f.orgID, objectID, other.id),
+			"denied reads must not produce a success audit event")
 
 		// A legacy row without uploader attribution cannot use the owner path;
 		// the same ordinary user without users:read remains forbidden.
@@ -1214,6 +1224,10 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		status, raw = platformClient.get("/uploads/" + foreignKey)
 		require.Equal(t, http.StatusOK, status, string(raw))
 		require.Equal(t, body, raw)
+		require.Equal(t, 1, f.count(`SELECT COUNT(*) FROM records
+			WHERE organization_id = ? AND action = 'resources.sensitive_read'
+			  AND resource_id = ? AND actor_id = ?`, f.otherID, foreignID, f.users["object-platform"].id),
+			"cross-tenant object audit must belong to the target organization and trusted actor")
 
 		// Revoking the owner's session must be visible through the cached-session
 		// activity check on the very next request. The unauthenticated private

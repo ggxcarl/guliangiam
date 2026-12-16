@@ -78,6 +78,53 @@ func TestUserContactVerification_RealRLS(t *testing.T) {
 	require.Equal(t, apperrors.CodeNotFound, appErr.Code)
 }
 
+func TestUserProfileLegacyValues_RealPGRoundTrip(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("POSTGRES_TEST_DSN"))
+	if dsn == "" {
+		t.Skip("POSTGRES_TEST_DSN is required for real PostgreSQL legacy profile evidence")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+	require.NoError(t, pool.Ping(ctx))
+	var database string
+	require.NoError(t, pool.QueryRow(ctx, "SELECT current_database()").Scan(&database))
+	if database == "guliangiam" || (!strings.Contains(database, "integration") && !strings.Contains(database, "verify")) {
+		t.Fatalf("refusing non-isolated database %q; use a dedicated *_integration or *_verify database", database)
+	}
+
+	orgID, userID := uuid.NewString(), uuid.NewString()
+	tx, err := pool.Begin(ctx)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	_, err = tx.Exec(ctx, "SELECT set_config('app.current_organization_id', $1, true)", orgID)
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `INSERT INTO guliangiam.organizations (id, slug, display_name) VALUES ($1,$2,'Legacy Profile Verify')`, orgID, "legacy-"+userID[:8])
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `INSERT INTO guliangiam.users (id, organization_id, username) VALUES ($1,$2,$3)`, userID, orgID, "legacy-"+userID[:8])
+	require.NoError(t, err)
+	_, err = tx.Exec(ctx, `INSERT INTO guliangiam.user_profiles
+		(user_id, display_name, country_code, birthday, bio, properties)
+		VALUES ($1,'Legacy User','+86','1988-02-29','before','{}'::jsonb)`, userID)
+	require.NoError(t, err)
+
+	repo := NewRepository(tx)
+	before, err := repo.GetByIDForOrganization(ctx, userID, orgID)
+	require.NoError(t, err)
+	require.Equal(t, "+86", before.Profile.CountryCode)
+	require.Equal(t, "1988-02-29", before.Profile.Birthday)
+
+	before.Profile.Bio = "after unrelated edit"
+	require.NoError(t, repo.UpdateProfile(ctx, &before.Profile))
+	after, err := repo.GetByIDForOrganization(ctx, userID, orgID)
+	require.NoError(t, err)
+	require.Equal(t, "+86", after.Profile.CountryCode, "unchanged legacy country must survive a full profile upsert")
+	require.Equal(t, "1988-02-29", after.Profile.Birthday, "valid historical DATE must round-trip exactly")
+	require.Equal(t, "after unrelated edit", after.Profile.Bio)
+}
+
 func TestUserRepository_Integration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")

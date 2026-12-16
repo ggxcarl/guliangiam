@@ -10,6 +10,7 @@ import type {
 import type { getIDVVerification as GetIDVVerification } from "@/shared/api/iam/idv";
 import type { getOrganizationSettings as GetOrganizationSettings } from "@/shared/api/iam/organization";
 
+import { HttpError } from "@/shared/api/http";
 import { createTestQueryClient, createTestWrapper } from "../../test-utils/render";
 
 // ─────────────────────────────────────────────
@@ -377,6 +378,79 @@ describe("useAccountPage", () => {
         expect(result.current.preferredMfa).toBe("totp");
       });
     });
+  });
+
+  describe("profile update identity synchronization", () => {
+    function renderProfileHook() {
+      const queryClient = createTestQueryClient();
+      mockGetAuthAccountContext.mockResolvedValue(mockAccount);
+      mockGetOwnProfile.mockResolvedValue(mockUserDetail);
+      for (const queryKey of [
+        ["user", "user-1"],
+        ["users"],
+        ["auth", "account"],
+        ["session"],
+        ["session", "current"],
+      ]) {
+        queryClient.setQueryData(queryKey, { seeded: true });
+      }
+      const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+      const utils = renderHook(() => useAccountPage(), {
+        wrapper: createWrapper({ queryClient }),
+      });
+      return { ...utils, queryClient, invalidateSpy };
+    }
+
+    it("refreshes user, account and both session cache roots after success", async () => {
+      mockUpdateOwnProfile.mockResolvedValue(undefined);
+      const { result, invalidateSpy, queryClient } = renderProfileHook();
+      await waitFor(() => expect(result.current.userId).toBe("user-1"));
+      invalidateSpy.mockClear();
+
+      await act(async () => {
+        await result.current.updateProfileMutation.mutateAsync({ displayName: "Renamed" });
+      });
+
+      for (const queryKey of [
+        ["user"],
+        ["users"],
+        ["auth", "account"],
+        ["session"],
+        ["session", "current"],
+      ]) {
+        expect(invalidateSpy).toHaveBeenCalledWith({ queryKey });
+      }
+      expect(mockUpdateOwnProfile).toHaveBeenCalledWith({ displayName: "Renamed" });
+      queryClient.clear();
+    });
+
+    it.each([422, 409, 412, 403])(
+      "does not invalidate identity caches after profile update HTTP %i",
+      async (status) => {
+        mockUpdateOwnProfile.mockRejectedValue(new HttpError(status, {}, "profile rejected"));
+        const { result, invalidateSpy, queryClient } = renderProfileHook();
+        await waitFor(() => expect(result.current.userId).toBe("user-1"));
+        invalidateSpy.mockClear();
+
+        await act(async () => {
+          await expect(
+            result.current.updateProfileMutation.mutateAsync({ displayName: "Unsaved" }),
+          ).rejects.toBeInstanceOf(HttpError);
+        });
+
+        await waitFor(() => expect(result.current.updateProfileMutation.isError).toBe(true));
+        for (const queryKey of [
+          ["user"],
+          ["users"],
+          ["auth", "account"],
+          ["session"],
+          ["session", "current"],
+        ]) {
+          expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey });
+        }
+        queryClient.clear();
+      },
+    );
   });
 
   describe("mutations", () => {

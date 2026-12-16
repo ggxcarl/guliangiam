@@ -57,6 +57,42 @@ func cleanupIntegrationOrg(t *testing.T, db *sql.DB, orgID string) {
 	require.NoError(t, err)
 }
 
+func TestIntegration_LegacyProfileValuesRoundTrip(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx := context.Background()
+	var database string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database))
+	if database == "guliangiam" || (!strings.Contains(database, "verify") && !strings.Contains(database, "integration")) {
+		t.Fatalf("refusing non-isolated database %q; use a dedicated *_verify or *_integration database", database)
+	}
+
+	orgID := insertIntegrationOrg(t, db)
+	t.Cleanup(func() { cleanupIntegrationOrg(t, db, orgID) })
+	userID := uuid.NewString()
+	_, err := db.ExecContext(ctx,
+		"INSERT INTO `users` (id, organization_id, username) VALUES (?, ?, ?)",
+		userID, orgID, "legacy-"+userID[:8])
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO user_profiles
+		(user_id, display_name, country_code, birthday, bio, properties)
+		VALUES (?, 'Legacy User', '+86', '1988-02-29', 'before', JSON_OBJECT())`, userID)
+	require.NoError(t, err)
+
+	repo := NewRepository(db)
+	before, err := repo.GetByIDForOrganization(ctx, userID, orgID)
+	require.NoError(t, err)
+	require.Equal(t, "+86", before.Profile.CountryCode)
+	require.Equal(t, "1988-02-29", before.Profile.Birthday)
+
+	before.Profile.Bio = "after unrelated edit"
+	require.NoError(t, repo.UpdateProfile(ctx, &before.Profile))
+	after, err := repo.GetByIDForOrganization(ctx, userID, orgID)
+	require.NoError(t, err)
+	require.Equal(t, "+86", after.Profile.CountryCode, "unchanged legacy country must survive a full profile update")
+	require.Equal(t, "1988-02-29", after.Profile.Birthday, "valid historical DATE must round-trip exactly")
+	require.Equal(t, "after unrelated edit", after.Profile.Bio)
+}
+
 func TestIntegration_ContactVerificationGuardsCurrentRecipient(t *testing.T) {
 	db := openIntegrationDB(t)
 	ctx := context.Background()

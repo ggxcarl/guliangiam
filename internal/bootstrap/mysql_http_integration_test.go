@@ -1088,16 +1088,20 @@ func TestMySQLHTTPLoginManagementReadAndPaymentConfig(t *testing.T) {
 		mysqlVerifyOrgID, mysqlVerifyItemID).Scan(&approvalOutbox))
 	require.Equal(t, 1, approvalOutbox)
 
-	// A forged organization query must not expose the batch items to another
-	// tenant. Use a second nonexistent-but-well-formed UUID: MySQL has no RLS,
-	// so the explicit organization predicate is the boundary under test.
+	// An all-scope administrator may target the independent second tenant, but
+	// the first tenant's batch ID must not make its items visible under that
+	// target. MySQL has no RLS, so the explicit organization predicate is the
+	// boundary under test. A nonexistent target is a separate audit-FK case and
+	// must not be substituted for a real cross-tenant data isolation fixture.
 	forgedResp := mysqlVerifyRequest(t, client, http.MethodGet,
-		server.URL+"/api/v1/pay-recon-batches/"+mysqlVerifyBatchID+"/items?organizationId=00000000-0000-7000-8000-000000009999",
+		server.URL+"/api/v1/pay-recon-batches/"+mysqlVerifyBatchID+"/items?organizationId="+mysqlVerifyOrg2ID,
 		csrf, "", nil)
-	_, _ = io.Copy(io.Discard, forgedResp.Body)
+	forgedBody, _ := io.ReadAll(forgedResp.Body)
 	_ = forgedResp.Body.Close()
-	require.Contains(t, []int{http.StatusForbidden, http.StatusNotFound}, forgedResp.StatusCode,
-		"a forged foreign organization must be rejected before or at the tenant-scoped query")
+	require.Equal(t, http.StatusOK, forgedResp.StatusCode, string(forgedBody))
+	require.JSONEq(t, "[]", string(forgedBody),
+		"a batch from another organization must produce an empty item list")
+	require.NotContains(t, string(forgedBody), mysqlVerifyItemID)
 
 	constraintsResp := mysqlVerifyRequest(t, client, http.MethodGet,
 		server.URL+"/api/v1/organizations/"+mysqlVerifyOrgID+"/parent-move-constraints", csrf, "", nil)

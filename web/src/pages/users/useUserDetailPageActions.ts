@@ -7,7 +7,7 @@
  *
  * 所有分支、提示文案、失效 query key 与默认值均与原实现保持一致。
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { App } from "antd";
 import type { FormInstance } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -182,6 +182,16 @@ export function useUserDetailPageActions({
     NonNullable<ProfileFormValues["properties"]>
   >([]);
   const [syncedUser, setSyncedUser] = useState<typeof user>(undefined);
+  // A later save stage failed after earlier stages committed. Refreshing the
+  // aggregate is still necessary for revision/list caches, but replaying any
+  // refresh snapshot into the form would erase the failed stage's unsaved
+  // edits. Keep preserving until a successful save or explicit reset clears it;
+  // a single snapshot guard is insufficient when query invalidation produces
+  // multiple authoritative responses.
+  const preserveFormThroughRefetch = useRef(false);
+  useEffect(() => {
+    preserveFormThroughRefetch.current = false;
+  }, [id]);
 
   // ─── Editable identity state ───────────────────────────────
   const [addIdentityVisible, setAddIdentityVisible] = useState(false);
@@ -225,6 +235,7 @@ export function useUserDetailPageActions({
   // enough and keeps last-fetch data authoritative after each refetch.
   useEffect(() => {
     if (!user) return;
+    if (preserveFormThroughRefetch.current) return;
     form.setFieldsValue({ ...buildUserFormValues(user), ...buildProfileFormValues(user) });
   }, [user, form]);
 
@@ -321,10 +332,12 @@ export function useUserDetailPageActions({
       // 第一阶段失败时没有任何部分写入，不能重拉详情覆盖用户仍在编辑的表单；
       // 只有后续阶段失败（前面的阶段已落库）才刷新实际结果。
       if (!(error instanceof UserSaveStageError)) return;
+      preserveFormThroughRefetch.current = true;
       queryClient.invalidateQueries({ queryKey: ["user"] });
       queryClient.invalidateQueries({ queryKey: ["users"] });
     },
     onSuccess: (plan) => {
+      preserveFormThroughRefetch.current = false;
       const credentialsOnly = plan.length === 1 && plan[0] === "credentials";
       message.success(credentialsOnly ? t("resource:user.credentialsUpdated") : t("updateSuccess"));
       form.setFieldsValue({ rotateAccessSecret: false });
@@ -519,6 +532,7 @@ export function useUserDetailPageActions({
 
   const handleReset = () => {
     if (!user) return;
+    preserveFormThroughRefetch.current = false;
     form.resetFields();
     form.setFieldsValue({ ...buildUserFormValues(user), ...buildProfileFormValues(user) });
     setCustomProperties(buildCustomProperties(user.profile));
