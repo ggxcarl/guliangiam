@@ -1,6 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpError } from "@/shared/api/http";
-import { getUser, getUserByOrganizationSlugAndUsername } from "./user";
+import {
+  getUser,
+  getUserByOrganizationSlugAndUsername,
+  updateUser,
+  updateUserCollections,
+  updateUserCredentials,
+  updateUserProfile,
+} from "./user";
 
 const mockRequestDocumentJson = vi.fn<(...args: unknown[]) => unknown>();
 
@@ -137,5 +144,39 @@ describe("admin cross-tenant user detail access", () => {
     expect(String(mockRequestDocumentJson.mock.calls[0][0])).toBe(
       "/api/v1/users/user-bob?organizationId=org-other",
     );
+  });
+});
+
+describe("management user write revisions", () => {
+  beforeEach(() => mockRequestDocumentJson.mockReset());
+
+  it("reads the post-write revision from PATCH, PUT profile and collections responses", async () => {
+    mockRequestDocumentJson.mockResolvedValue({ status: "updated", data: { revision: 12 } });
+    const payload = { revision: 11 };
+
+    await expect(updateUser("u-1", payload)).resolves.toBe(12);
+    await expect(updateUserProfile("u-1", payload)).resolves.toBe(12);
+    await expect(
+      updateUserCollections("u-1", {
+        addresses: [],
+        managedAccounts: [],
+        faceIds: [],
+        cart: [],
+        applicationScopes: [],
+      }),
+    ).resolves.toBe(12);
+  });
+
+  it("reads the credentials revision and tolerates legacy responses without one", async () => {
+    mockRequestDocumentJson.mockResolvedValueOnce({ status: "updated", revision: 8 });
+    await expect(updateUserCredentials("u-1", {})).resolves.toMatchObject({ revision: 8 });
+
+    mockRequestDocumentJson.mockResolvedValueOnce({ status: "updated" });
+    const legacy = await updateUserCredentials("u-1", {});
+    expect(legacy.status).toBe("updated");
+    expect(legacy.revision).toBeUndefined();
+
+    mockRequestDocumentJson.mockResolvedValueOnce({ status: "updated" });
+    await expect(updateUser("u-1", { revision: 1 })).resolves.toBeUndefined();
   });
 });

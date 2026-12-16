@@ -335,6 +335,8 @@ export type UpdateUserProfilePayload = {
   affiliation?: string;
   title?: string;
   properties?: Record<string, unknown>;
+  /** Management full-replacement CAS. Omitted by legacy/self-service callers. */
+  revision?: number;
 };
 
 export type UpdateUserCredentialsPayload = {
@@ -357,6 +359,11 @@ export type UpdatedUserCredentialsResult = {
   status: "updated";
   accessKey?: string;
   accessSecret?: string;
+  revision?: number;
+};
+
+export type UserWriteResult = {
+  revision?: number;
 };
 
 export type ReplaceUserMfaMethodItem = {
@@ -675,6 +682,11 @@ export const updatedUserCredentialsResultSchema = z.object({
   status: z.literal("updated"),
   accessKey: z.string().optional(),
   accessSecret: z.string().optional(),
+  revision: z.number().int().nonnegative().optional(),
+});
+
+export const userActionResultSchema = z.object({
+  data: z.object({ revision: z.number().int().nonnegative().optional() }).optional(),
 });
 
 export const userMfaSetupInitiateResultSchema = z.object({

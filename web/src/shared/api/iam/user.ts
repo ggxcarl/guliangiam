@@ -60,6 +60,7 @@ import {
   userDetailSchema,
   createUserResultSchema,
   updatedUserCredentialsResultSchema,
+  userActionResultSchema,
   userMfaSetupInitiateResultSchema,
   userEffectivePermissionsSchema,
   type PromptUser,
@@ -393,14 +394,19 @@ export async function createUser(payload: CreateUserPayload): Promise<CreateUser
   return createUserResultSchema.parse(response);
 }
 
-export async function updateUser(id: string, payload: PatchUserPayload, organizationId?: string) {
-  await requestDocumentJson(withOrgQuery(USER_BY_ID(id), organizationId), {
+export async function updateUser(
+  id: string,
+  payload: PatchUserPayload,
+  organizationId?: string,
+): Promise<number | undefined> {
+  const response = await requestDocumentJson(withOrgQuery(USER_BY_ID(id), organizationId), {
     method: "PATCH",
     body: JSON.stringify(payload),
     headers: {
       "Content-Type": "application/json",
     },
   });
+  return userActionResultSchema.parse(response).data?.revision;
 }
 
 export async function deleteUser(id: string, organizationId?: string) {
@@ -413,14 +419,15 @@ export async function updateUserProfile(
   id: string,
   payload: UpdateUserProfilePayload,
   organizationId?: string,
-) {
-  await requestDocumentJson(withOrgQuery(USER_PROFILE(id), organizationId), {
+): Promise<number | undefined> {
+  const response = await requestDocumentJson(withOrgQuery(USER_PROFILE(id), organizationId), {
     method: "PUT",
     body: JSON.stringify(payload),
     headers: {
       "Content-Type": "application/json",
     },
   });
+  return userActionResultSchema.parse(response).data?.revision;
 }
 
 /**
@@ -432,14 +439,15 @@ export async function updateUserCollections(
   id: string,
   payload: UserCollectionsPayload,
   organizationId?: string,
-) {
-  await requestDocumentJson(withOrgQuery(USER_COLLECTIONS(id), organizationId), {
+): Promise<number | undefined> {
+  const response = await requestDocumentJson(withOrgQuery(USER_COLLECTIONS(id), organizationId), {
     method: "PATCH",
     body: JSON.stringify(payload),
     headers: {
       "Content-Type": "application/json",
     },
   });
+  return userActionResultSchema.parse(response).data?.revision;
 }
 
 /**
