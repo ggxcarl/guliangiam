@@ -215,6 +215,9 @@ func wireAuthSecurity(
 	})
 	// 事务内码匹配（重置/注册/联系方式绑定）与服务侧消费共用同一失败预算
 	// （「失败 3 次即失效该码」，B06）。
+	if provider, ok := sessionCache.(interface{ RedisClient() *redis.Client }); ok {
+		verificationService.RateLimiter.EnableSharedCounter(infracache.NewVerificationFailureCounter(provider.RedisClient()))
+	}
 	appauth.WireVerificationAttemptLimiter(verificationService.RateLimiter)
 
 	captchaFactory := registerCaptchaProviders()

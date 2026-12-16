@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-16 **fix(auth/security)：验证码失败预算支持跨实例共享**：收件人与 IP 失败计数在现有 Redis 会话缓存可用时写入哈希键，原子 `INCR+PEXPIRE`，第二实例执行同一阈值，成功验证清除计数；Redis 故障经短超时与熔断冷却回退本地计数，不改变原有限额。双实例、故障降级和敏感键名回归通过；真实多进程/Redis 故障切换仍由 `OPEN-API-115` 跟踪。
+
 - 2026-12-16 **feat(resources)：授权对象读取支持标准 HTTP Range**：通过授权与敏感读取审计后，`http.ServeContent` 提供单段/多段、HEAD、If-Range 与 416，继续禁止缓存私有响应；真实 PG/MySQL 本地存储 HTTP 验证 206、Content-Range 和截断内容。对象仍整文件读入内存，大对象流式/原生对象存储 Range、历史归属与品牌缓存由 `OPEN-API-114` 继续跟踪。
 
 - 2026-12-16 **feat(users/authz)：管理员标志独立授权与最后管理员保护**：创建或修改 `isAdmin` 必须额外通过精确匹配的 `users:admin`，普通 `users:write`/`users/*` 不再能隐式提权；自我降权和移除最后活跃管理员在用户 PATCH/DELETE、SCIM PUT/PATCH/DELETE、LDAP 停用路径统一由租户锁与当前读保护，授权拒绝写 `authz.users_admin_denied`。V32 仅为已存在的 built-in-admin 补 `users/admin`，显式 seed 后幂等重放；全新隔离 PG V1→V32+seed 与二次重放通过。真实 PG/MySQL 正负向、跨租户、JIT 与并发降权矩阵通过，多实例广播和剩余历史语义仍由 `OPEN-API-118` 跟踪。
