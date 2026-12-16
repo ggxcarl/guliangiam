@@ -20,6 +20,7 @@ import (
 	usersmock "github.com/guliangiam/guliangiam/internal/domain/users/mock"
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	platformhttp "github.com/guliangiam/guliangiam/internal/platform/http"
 	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
 
 	"github.com/stretchr/testify/assert"
@@ -362,6 +363,51 @@ func TestUserWriteBackExistingAdvancesRevision(t *testing.T) {
 			})
 			require.NoError(t, err)
 			assert.False(t, created)
+		})
+	}
+}
+
+func TestUserWriteBackEmailConflictStopsBeforeIdentityAndAudit(t *testing.T) {
+	for _, byUsername := range []bool{false, true} {
+		name := "provider identity"
+		if byUsername {
+			name = "username fallback"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			uow := appuowmock.NewAuditUnitOfWork(ctrl)
+			usersRepo := usersmock.NewMockRepository(ctrl)
+			existing := &users.User{ID: "u1", OrganizationID: "org-1", Username: "alice", Revision: 8}
+			conflict := apperrors.NewWithMeta(apperrors.CodeConflict, "email already exists",
+				map[string]any{"reason": "email_conflict", "field": "email"})
+
+			uow.EXPECT().Users().Return(usersRepo).AnyTimes()
+			uow.EXPECT().WithinTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(ctx context.Context, fn func(context.Context, appuow.UnitOfWork) error) error {
+					return fn(ctx, uow)
+				})
+			if byUsername {
+				usersRepo.EXPECT().GetByProviderIdentity(gomock.Any(), "okta", "ext-1").
+					Return(nil, apperrors.NewNotFound("identity not found"))
+				usersRepo.EXPECT().GetByUsername(gomock.Any(), "org-1", "alice").Return(existing, nil)
+			} else {
+				usersRepo.EXPECT().GetByProviderIdentity(gomock.Any(), "okta", "ext-1").Return(existing, nil)
+			}
+			usersRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
+			usersRepo.EXPECT().UpdateProfile(gomock.Any(), gomock.Any()).Return(conflict)
+			// Neither branch may create an identity or audit after the failed profile write.
+
+			svc := Service{Clock: clock.SystemClock{}, UOW: uow, UUID: &sequenceUUIDGenerator{}}
+			created, err := svc.createUserWriteBack("org-1")(context.Background(), "okta", "ext-1", map[string]interface{}{
+				"username": "alice", "displayName": "Alice", "email": "Duplicate@Example.test",
+			})
+			require.Error(t, err)
+			assert.False(t, created)
+			classified := platformhttp.ClassifyError(err)
+			require.NotNil(t, classified)
+			assert.Equal(t, apperrors.CodeConflict, classified.Code)
+			assert.Equal(t, "email_conflict", classified.Meta["reason"])
+			assert.Empty(t, uow.AuditRecords(), "failed profile write must not append a success audit")
 		})
 	}
 }

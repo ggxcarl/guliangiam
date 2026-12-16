@@ -9,8 +9,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 
+	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
+	mysqluow "github.com/guliangiam/guliangiam/internal/infra/mysql/uow"
 	mysqlusers "github.com/guliangiam/guliangiam/internal/infra/mysql/users"
 	pgusers "github.com/guliangiam/guliangiam/internal/infra/postgres/users"
+	pguow "github.com/guliangiam/guliangiam/internal/infra/postgres/uow"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
 
 func TestEmailOrganizationUniquenessRealDB_PG(t *testing.T) {
@@ -105,4 +110,63 @@ func runEmailOrganizationUniquenessRealDB(t *testing.T, db roleVerifyDB) {
 	}
 	require.Equal(t, userA1, resolvedA)
 	require.Equal(t, userB1, resolvedB)
+
+	t.Run("aggregate update before duplicate profile write rolls back", func(t *testing.T) {
+		rollbackEmail := "rollback-" + suffix + "@example.test"
+		require.NoError(t, db.Exec(ctx,
+			`INSERT INTO user_profiles (user_id, organization_id, email, display_name) VALUES (?, ?, ?, ?)`,
+			userA2, orgA, rollbackEmail, "original-"+suffix))
+		original, err := userRepoForVerifyDB(db).GetByID(ctx, userA2)
+		require.NoError(t, err)
+		originalRevision := original.Revision
+		originalDisplay := "original-" + suffix
+
+		duplicateEmail := strings.ToUpper(email)
+		var unit appuow.UnitOfWork
+		switch db.driver {
+		case "pg":
+			unit = pguow.New(db.pgPool)
+		case "mysql":
+			unit = mysqluow.New(db.sqlDB)
+		}
+		txCtx := tenantctx.WithTenantScope(ctx, orgA, "", tenantctx.TenantFilterSystem)
+		err = unit.WithinTransaction(txCtx, func(ctx context.Context, tx appuow.UnitOfWork) error {
+			user, getErr := tx.Users().GetByID(ctx, userA2)
+			require.NoError(t, getErr)
+			user.Revision++
+			user.Profile.DisplayName = "must-rollback"
+			if updateErr := tx.Users().Update(ctx, user); updateErr != nil {
+				return updateErr
+			}
+			user.Profile.Email = duplicateEmail
+			return tx.Users().UpdateProfile(ctx, &user.Profile)
+		})
+		require.Error(t, err)
+
+		storedDisplay, err := db.scanText(ctx, db.normalize(`SELECT display_name FROM user_profiles WHERE user_id = ?`), userA2)
+		require.NoError(t, err)
+		storedEmail, err := db.scanText(ctx, db.normalize(`SELECT email FROM user_profiles WHERE user_id = ?`), userA2)
+		require.NoError(t, err)
+		storedRevision, err := db.scanInt(ctx, db.normalize(`SELECT revision FROM users WHERE id = ?`), userA2)
+		require.NoError(t, err)
+		require.Equal(t, originalDisplay, storedDisplay)
+		require.Equal(t, strings.ToLower(rollbackEmail), storedEmail)
+		require.Equal(t, int(originalRevision), storedRevision)
+	})
+}
+
+// verifyUserRepo is a small driver adapter that keeps the transaction test
+// independent from the concrete repository constructors.
+type verifyUserRepo interface {
+	GetByID(context.Context, string) (*userdomain.User, error)
+	UpdateProfile(context.Context, *userdomain.UserProfile) error
+}
+
+func userRepoForVerifyDB(db roleVerifyDB) verifyUserRepo {
+	switch db.driver {
+	case "pg":
+		return pgusers.NewRepository(db.pgPool)
+	default:
+		return mysqlusers.NewRepository(db.sqlDB)
+	}
 }
