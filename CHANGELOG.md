@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-16 **test(users)：补齐 LDAP 登录与同步器置备的真实事务回滚证据**：PG/MySQL 隔离库中，大小写变体重复邮箱使 LDAP 自动注册和同步器写回失败，用户、资料、外部身份以及同步器审计/Outbox 均无部分提交；测试不依赖真实 LDAP 目录或第三方身份源。其余协议渠道矩阵与历史存量治理仍由 `OPEN-API-109` 跟踪。
+
 - 2026-12-16 **test(auth)：非写实例通过 Redis 即时失效权限投影**：显式设置 `PERMISSION_REDIS_TEST_ADDR` 后，测试启动两个独立 runtime 与各自订阅，B 预热缓存后由 A 授予/撤销管理员标志，B 无需等待 TTL 即更新；真实隔离 PG/MySQL 管理矩阵均通过。该证据不替代真实双 OS 进程与 Redis 故障切换，相关边界仍由 `OPEN-API-118` 跟踪。
 
 - 2026-12-16 **fix(users/audit)：模拟登录开始事件可归因到真实操作者**：签发 imp token 的同事务记录 `user.impersonation.started`，actor 为已验证的调用管理员，目标用户、token、源租户与 impersonator 进入结构化 metadata；outbox 继续使用既有 `token.created`。本改动不改变模拟登录授权模型，历史 IsAdmin/跨租户语义仍由 `OPEN-API-118` 跟踪。
