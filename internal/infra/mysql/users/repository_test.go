@@ -177,6 +177,15 @@ func TestRepository_GetByID_Found(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestBuildColumnSearchEmailIsExactAndCaseInsensitive(t *testing.T) {
+	column, ok := allowedSearchFields["email"]
+	require.True(t, ok)
+	require.Equal(t, "p.email", column)
+	clause, value := buildColumnSearch("email", "alice@example.test")
+	require.Contains(t, clause, "LOWER(p.email) = LOWER(?)")
+	require.Equal(t, "alice@example.test", value)
+}
+
 func TestRepositoryCreateBackfillsProfileUserID(t *testing.T) {
 	db, mock := newMockDB(t)
 	defer db.Close()
