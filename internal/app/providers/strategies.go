@@ -666,7 +666,10 @@ func configValueUnchanged(value any) bool {
 }
 
 func probeHTTP(ctx context.Context, client *http.Client, rawURL string, timeout time.Duration) (*TestConnectionResult, error) {
-	return probeHTTPWithPolicy(ctx, client, ProviderNetworkPolicy{AllowPrivateTargets: true}, rawURL, timeout)
+	// Backward-compatible test helper: never imply that private targets are
+	// allowed by default. Production strategies pass their explicit policy to
+	// probeHTTPWithPolicy.
+	return probeHTTPWithPolicy(ctx, client, ProviderNetworkPolicy{}, rawURL, timeout)
 }
 
 func probeHTTPWithPolicy(ctx context.Context, client *http.Client, network ProviderNetworkPolicy, rawURL string, timeout time.Duration) (*TestConnectionResult, error) {
