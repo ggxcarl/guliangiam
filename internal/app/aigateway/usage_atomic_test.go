@@ -221,6 +221,33 @@ func TestGatewayService_ChatStream_InterruptedStreamIncrementsObservedQuota(t *t
 		"100000 input + 50000 output tokens at the fixture price cost 1.25 USD = 125 cents")
 }
 
+func TestGatewayService_ChatStream_InterruptedStreamQuotaFailureDoesNotUndoUsageLedger(t *testing.T) {
+	svc, _, upstream, usageLogs := makeService(t)
+	meter := newMockQuotaMeter()
+	meter.incrErr = errors.New("quota store unavailable")
+	svc.Meter = meter
+	events := make(chan *domain.CanonicalStreamEvent, 2)
+	events <- &domain.CanonicalStreamEvent{
+		Type:          "message_delta",
+		UsageMetadata: map[string]any{"input_tokens": 100000, "output_tokens": 50000, "total_tokens": 150000},
+	}
+	events <- &domain.CanonicalStreamEvent{
+		Type:  domain.StreamEventError,
+		Error: &domain.CanonicalStreamError{Code: string(apperrors.CodeUnavailable), Message: "upstream interrupted"},
+	}
+	close(events)
+	upstream.streamCh = events
+
+	out, err := svc.ChatStream(context.Background(), "hash-xyz", "gpt-4", makeValidReq())
+	require.NoError(t, err)
+	for range out {
+	}
+	require.NotNil(t, usageLogs.last)
+	require.Equal(t, domain.UsageStatusFailed, usageLogs.last.Status)
+	assert.Equal(t, 100000, usageLogs.last.InputTokens)
+	assert.Empty(t, meter.counters, "a failed Incr must not fabricate accounted quota")
+}
+
 func TestGatewayService_ChatStream_ClientCancelWithUsageIncrementsObservedQuota(t *testing.T) {
 	svc, _, upstream, _ := makeService(t)
 	meter := newMockQuotaMeter()

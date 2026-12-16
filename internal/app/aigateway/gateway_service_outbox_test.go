@@ -19,6 +19,7 @@ var fixedNow = time.Date(2026, 10, 14, 0, 0, 0, 0, time.UTC)
 type mockQuotaMeter struct {
 	counters map[string]int64
 	incrs    map[string]int64 // last delta used for Incr
+	incrErr  error
 }
 
 func newMockQuotaMeter() *mockQuotaMeter {
@@ -26,6 +27,9 @@ func newMockQuotaMeter() *mockQuotaMeter {
 }
 
 func (m *mockQuotaMeter) Incr(_ context.Context, key string, delta int64, _ time.Duration) (int64, error) {
+	if m.incrErr != nil {
+		return m.counters[key], m.incrErr
+	}
 	m.counters[key] += delta
 	m.incrs[key] = delta
 	return m.counters[key], nil
