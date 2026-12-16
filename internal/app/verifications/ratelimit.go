@@ -1,6 +1,7 @@
 package verifications
 
 import (
+	"strings"
 	"sync"
 	"time"
 
@@ -80,8 +81,21 @@ func NewRateLimiter() *RateLimiter {
 
 // CheckAttempt checks whether a verification attempt is allowed for the given recipient.
 // Returns false if the recipient has exceeded the maximum number of failed attempts.
+func verificationAttemptKey(organizationID, verificationType, recipient string) string {
+	if organizationID = strings.TrimSpace(organizationID); organizationID != "" {
+		return organizationID + "|" + verificationType + ":" + recipient
+	}
+	// Empty organization retains the embedded/legacy single-tenant key.
+	return verificationType + ":" + recipient
+}
+
+// CheckAttempt preserves the legacy organization-agnostic budget.
 func (r *RateLimiter) CheckAttempt(verificationType, recipient string) bool {
-	key := verificationType + ":" + recipient
+	return r.CheckAttemptScoped("", verificationType, recipient)
+}
+
+func (r *RateLimiter) CheckAttemptScoped(organizationID, verificationType, recipient string) bool {
+	key := verificationAttemptKey(organizationID, verificationType, recipient)
 	if r.shared != nil {
 		if allowed, available := r.shared.Allow("attempt:"+key, MaxVerifyAttempts, verificationCodeTimeout); available {
 			return allowed
@@ -103,7 +117,11 @@ func (r *RateLimiter) CheckAttempt(verificationType, recipient string) bool {
 // RecordFailedAttempt records a failed verification attempt for the given recipient.
 // If the maximum number of failed attempts is reached, subsequent attempts will be blocked.
 func (r *RateLimiter) RecordFailedAttempt(verificationType, recipient string) {
-	key := verificationType + ":" + recipient
+	r.RecordFailedAttemptScoped("", verificationType, recipient)
+}
+
+func (r *RateLimiter) RecordFailedAttemptScoped(organizationID, verificationType, recipient string) {
+	key := verificationAttemptKey(organizationID, verificationType, recipient)
 	if r.shared != nil {
 		r.shared.Incr("attempt:"+key, verificationCodeTimeout)
 	}
@@ -124,7 +142,11 @@ func (r *RateLimiter) RecordFailedAttempt(verificationType, recipient string) {
 
 // ResetAttempts clears the failed attempt counter for a recipient after a successful verification.
 func (r *RateLimiter) ResetAttempts(verificationType, recipient string) {
-	key := verificationType + ":" + recipient
+	r.ResetAttemptsScoped("", verificationType, recipient)
+}
+
+func (r *RateLimiter) ResetAttemptsScoped(organizationID, verificationType, recipient string) {
+	key := verificationAttemptKey(organizationID, verificationType, recipient)
 	if r.shared != nil {
 		r.shared.Delete("attempt:" + key)
 	}

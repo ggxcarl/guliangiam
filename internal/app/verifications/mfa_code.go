@@ -35,7 +35,7 @@ func (s Service) matchIssuedCode(ctx context.Context, organizationID, expectedUs
 	if clientIP != "" && s.RateLimiter != nil && !s.RateLimiter.CheckIP(clientIP) {
 		return nil, apperrors.NewTooManyRequests("too many attempts from this address, please try again later")
 	}
-	if s.RateLimiter != nil && !s.RateLimiter.CheckAttempt(verificationType, recipient) {
+	if s.RateLimiter != nil && !s.RateLimiter.CheckAttemptScoped(organizationID, verificationType, recipient) {
 		return nil, apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
 	}
 
@@ -48,7 +48,7 @@ func (s Service) matchIssuedCode(ctx context.Context, organizationID, expectedUs
 		// A cross-tenant match is indistinguishable from an invalid code so the
 		// caller learns nothing about other tenants.
 		if s.RateLimiter != nil {
-			s.RateLimiter.RecordFailedAttempt(verificationType, recipient)
+			s.RateLimiter.RecordFailedAttemptScoped(organizationID, verificationType, recipient)
 			if clientIP != "" {
 				s.RateLimiter.RecordIPAttempt(clientIP)
 			}

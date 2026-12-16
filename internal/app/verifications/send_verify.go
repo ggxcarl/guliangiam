@@ -227,17 +227,9 @@ func (s Service) verifyCode(ctx context.Context, command VerifyCodeCommand, expe
 
 	recipient := strings.TrimSpace(command.Recipient)
 
-	// Check recipient-level rate limit (max 3 failed attempts)
-	if s.RateLimiter != nil && !s.RateLimiter.CheckAttempt(command.Type, recipient) {
-		return apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
-	}
-
-	// Check IP-level rate limit (max 10 attempts per hour)
-	if s.RateLimiter != nil && !s.RateLimiter.CheckIP(command.ClientIP) {
-		return apperrors.NewTooManyRequests("too many verification attempts from this IP")
-	}
-
-	// Resolve the tenant before opening the verification transaction. A slug
+	// Resolve the tenant before checking the recipient budget so equal
+	// contacts in different organizations cannot exhaust each other's quota.
+	// A slug
 	// is public discovery input, not an authorization scope; the resolved ID
 	// is also checked against the stored row below. Empty organization IDs
 	// keep the embedded legacy path, but never silently widen a non-empty
@@ -250,6 +242,15 @@ func (s Service) verifyCode(ctx context.Context, command VerifyCodeCommand, expe
 		}
 		organizationID = resolved
 		command.OrganizationID = resolved
+	}
+
+	// Check recipient-level rate limit (max 3 failed attempts).
+	if s.RateLimiter != nil && !s.RateLimiter.CheckAttemptScoped(organizationID, command.Type, recipient) {
+		return apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
+	}
+	// Check IP-level rate limit (max 10 attempts per hour).
+	if s.RateLimiter != nil && !s.RateLimiter.CheckIP(command.ClientIP) {
+		return apperrors.NewTooManyRequests("too many verification attempts from this IP")
 	}
 
 	return s.runInOrganization(ctx, organizationID, func(ctx context.Context, scoped Service) error {
@@ -267,7 +268,7 @@ func (s Service) verifyCodeInScope(ctx context.Context, command VerifyCodeComman
 	if err != nil {
 		// Record the failed attempt
 		if s.RateLimiter != nil {
-			s.RateLimiter.RecordFailedAttempt(command.Type, recipient)
+			s.RateLimiter.RecordFailedAttemptScoped(organizationID, command.Type, recipient)
 			s.RateLimiter.RecordIPAttempt(command.ClientIP)
 		}
 		return apperrors.NewInvalidArgument("verification code is invalid or expired")
@@ -278,7 +279,7 @@ func (s Service) verifyCodeInScope(ctx context.Context, command VerifyCodeComman
 	// code. organizationID was resolved before the transaction.
 	if organizationID != "" && !strings.EqualFold(verification.OrganizationID, organizationID) {
 		if s.RateLimiter != nil {
-			s.RateLimiter.RecordFailedAttempt(command.Type, recipient)
+			s.RateLimiter.RecordFailedAttemptScoped(organizationID, command.Type, recipient)
 			s.RateLimiter.RecordIPAttempt(command.ClientIP)
 		}
 		return apperrors.NewInvalidArgument("verification code is invalid or expired")
@@ -286,7 +287,7 @@ func (s Service) verifyCodeInScope(ctx context.Context, command VerifyCodeComman
 	if command.ApplicationID != "" && verification.ApplicationID != "" &&
 		!strings.EqualFold(verification.ApplicationID, command.ApplicationID) {
 		if s.RateLimiter != nil {
-			s.RateLimiter.RecordFailedAttempt(command.Type, recipient)
+			s.RateLimiter.RecordFailedAttemptScoped(organizationID, command.Type, recipient)
 			s.RateLimiter.RecordIPAttempt(command.ClientIP)
 		}
 		return apperrors.NewInvalidArgument("verification code is invalid or expired")
@@ -298,7 +299,7 @@ func (s Service) verifyCodeInScope(ctx context.Context, command VerifyCodeComman
 
 	// Clear failed attempts on success
 	if s.RateLimiter != nil {
-		s.RateLimiter.ResetAttempts(command.Type, recipient)
+		s.RateLimiter.ResetAttemptsScoped(organizationID, command.Type, recipient)
 	}
 
 	return nil
@@ -1038,7 +1039,7 @@ func (s Service) consumeVerificationCode(ctx context.Context, organizationID, ex
 
 		// Clear failed attempts on success
 		if scoped.RateLimiter != nil {
-			scoped.RateLimiter.ResetAttempts(verificationType, strings.TrimSpace(recipient))
+			scoped.RateLimiter.ResetAttemptsScoped(organizationID, verificationType, strings.TrimSpace(recipient))
 		}
 		return nil
 	})

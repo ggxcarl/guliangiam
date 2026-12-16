@@ -42,6 +42,18 @@ func TestVerificationFailureCounterSharedAcrossInstances(t *testing.T) {
 	require.False(t, instanceA.CheckIP("192.0.2.10"))
 }
 
+func TestVerificationFailureBudgetIsTenantScoped(t *testing.T) {
+	limiter := appverifications.NewRateLimiter()
+	defer limiter.Stop()
+	for i := 0; i < appverifications.MaxVerifyAttempts; i++ {
+		require.True(t, limiter.CheckAttemptScoped("org-a", "email", "shared@example.test"))
+		limiter.RecordFailedAttemptScoped("org-a", "email", "shared@example.test")
+	}
+	require.False(t, limiter.CheckAttemptScoped("org-a", "email", "shared@example.test"))
+	require.True(t, limiter.CheckAttemptScoped("org-b", "email", "shared@example.test"),
+		"failures in one tenant must not exhaust another tenant's budget")
+}
+
 func TestVerificationFailureCounterFallsBackWhenRedisUnavailable(t *testing.T) {
 	server := miniredis.RunT(t)
 	client := redis.NewClient(&redis.Options{Addr: server.Addr()})

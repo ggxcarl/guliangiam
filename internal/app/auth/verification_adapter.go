@@ -145,7 +145,7 @@ func matchVerificationCodeWithBudgetAndPurpose(ctx context.Context, repo verific
 	if countFailure && clientIP != "" && !verificationIPAllowed(clientIP) {
 		return nil, apperrors.NewTooManyRequests("too many attempts from this address, please try again later")
 	}
-	if countFailure && verificationAttemptLimiter != nil && !verificationAttemptLimiter.CheckAttempt(verificationType, recipient) {
+	if countFailure && !verificationAttemptAllowed(organizationID, verificationType, recipient) {
 		return nil, apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
 	}
 
@@ -158,14 +158,14 @@ func matchVerificationCodeWithBudgetAndPurpose(ctx context.Context, repo verific
 	}
 	if err != nil {
 		if countFailure {
-			recordVerificationMatchFailure(verificationType, recipient, clientIP)
+			recordVerificationMatchFailure(organizationID, verificationType, recipient, clientIP)
 		}
 		return nil, err
 	}
 
 	if organizationID != "" && !strings.EqualFold(verification.OrganizationID, organizationID) {
 		if countFailure {
-			recordVerificationMatchFailure(verificationType, recipient, clientIP)
+			recordVerificationMatchFailure(organizationID, verificationType, recipient, clientIP)
 		}
 		return nil, apperrors.NewNotFound("verification not found or expired")
 	}
@@ -173,13 +173,13 @@ func matchVerificationCodeWithBudgetAndPurpose(ctx context.Context, repo verific
 		!verificationUserMatches(verification.UserID, []string{expectedUserID}) ||
 		!verificationApplicationMatches(verification, expectedApplicationID) {
 		if countFailure {
-			recordVerificationMatchFailure(verificationType, recipient, clientIP)
+			recordVerificationMatchFailure(organizationID, verificationType, recipient, clientIP)
 		}
 		return nil, apperrors.NewNotFound("verification not found or expired")
 	}
 
-	if countFailure && verificationAttemptLimiter != nil {
-		verificationAttemptLimiter.ResetAttempts(verificationType, recipient)
+	if countFailure {
+		resetVerificationAttempts(organizationID, verificationType, recipient)
 	}
 	return verification, nil
 }
@@ -235,10 +235,44 @@ func WireVerificationAttemptLimiter(limiter VerificationAttemptLimiter) {
 	verificationAttemptLimiter = limiter
 }
 
-func recordVerificationFailure(verificationType, recipient string) {
-	if verificationAttemptLimiter != nil {
-		verificationAttemptLimiter.RecordFailedAttempt(verificationType, recipient)
+// VerificationScopedAttemptLimiter is implemented by the production limiter.
+// Test/embedded limiters that do not know the tenant keep the legacy key.
+type VerificationScopedAttemptLimiter interface {
+	CheckAttemptScoped(organizationID, verificationType, recipient string) bool
+	RecordFailedAttemptScoped(organizationID, verificationType, recipient string)
+	ResetAttemptsScoped(organizationID, verificationType, recipient string)
+}
+
+func verificationAttemptAllowed(organizationID, verificationType, recipient string) bool {
+	if verificationAttemptLimiter == nil {
+		return true
 	}
+	if scoped, ok := verificationAttemptLimiter.(VerificationScopedAttemptLimiter); ok {
+		return scoped.CheckAttemptScoped(organizationID, verificationType, recipient)
+	}
+	return verificationAttemptLimiter.CheckAttempt(verificationType, recipient)
+}
+
+func resetVerificationAttempts(organizationID, verificationType, recipient string) {
+	if verificationAttemptLimiter == nil {
+		return
+	}
+	if scoped, ok := verificationAttemptLimiter.(VerificationScopedAttemptLimiter); ok {
+		scoped.ResetAttemptsScoped(organizationID, verificationType, recipient)
+		return
+	}
+	verificationAttemptLimiter.ResetAttempts(verificationType, recipient)
+}
+
+func recordVerificationFailure(organizationID, verificationType, recipient string) {
+	if verificationAttemptLimiter == nil {
+		return
+	}
+	if scoped, ok := verificationAttemptLimiter.(VerificationScopedAttemptLimiter); ok {
+		scoped.RecordFailedAttemptScoped(organizationID, verificationType, recipient)
+		return
+	}
+	verificationAttemptLimiter.RecordFailedAttempt(verificationType, recipient)
 }
 
 func verificationIPAllowed(clientIP string) bool {
@@ -246,8 +280,8 @@ func verificationIPAllowed(clientIP string) bool {
 	return !ok || limiter.CheckIP(clientIP)
 }
 
-func recordVerificationMatchFailure(verificationType, recipient, clientIP string) {
-	recordVerificationFailure(verificationType, recipient)
+func recordVerificationMatchFailure(organizationID, verificationType, recipient, clientIP string) {
+	recordVerificationFailure(organizationID, verificationType, recipient)
 	if clientIP != "" {
 		if limiter, ok := verificationAttemptLimiter.(VerificationIPAttemptLimiter); ok {
 			limiter.RecordIPAttempt(clientIP)
