@@ -34,6 +34,10 @@ type PreserveFormRef = {
   current: boolean;
 };
 
+type ExternalSyncRef = {
+  current: boolean;
+};
+
 export function publishProfileSync(userId: string | undefined): void {
   if (!userId || typeof window === "undefined") return;
   eventSequence += 1;
@@ -114,18 +118,32 @@ export function useProfileIdentitySync({
   queryClient,
   form,
   preserveFormRef,
+  externalSyncRef,
+  onExternalChange,
   includeSession,
 }: {
   userId: string | undefined;
   queryClient: QueryClient;
   form: TouchedForm;
-  preserveFormRef: PreserveFormRef;
+  preserveFormRef?: PreserveFormRef;
+  externalSyncRef?: ExternalSyncRef;
+  onExternalChange?: () => void;
   includeSession: boolean;
 }): void {
   useEffect(() => {
     return subscribeProfileSync(userId, () => {
-      preserveFormRef.current = form.isFieldsTouched();
+      if (preserveFormRef) preserveFormRef.current = form.isFieldsTouched();
+      if (externalSyncRef) externalSyncRef.current = true;
+      onExternalChange?.();
       void invalidateProfileIdentityCaches(queryClient, { includeSession });
     });
-  }, [userId, queryClient, form, preserveFormRef, includeSession]);
+  }, [
+    userId,
+    queryClient,
+    form,
+    preserveFormRef,
+    externalSyncRef,
+    onExternalChange,
+    includeSession,
+  ]);
 }

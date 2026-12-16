@@ -24,6 +24,7 @@ type AccountProfileSectionProps = {
   account: AuthAccountContext | undefined;
   user: UserDetail | undefined;
   profileForm: ReturnType<typeof Form.useForm>[0];
+  /** @deprecated Draft preservation is handled by touched-field inspection. */
   preserveFormThroughRefetch?: { current: boolean };
   updateProfileMutation: UseMutationResult<void, Error, UpdateUserProfilePayload>;
   /** 组织级账户项规则；仅明确为空配置时全部字段可见可编辑。 */
@@ -36,7 +37,6 @@ export function AccountProfileSection({
   account,
   user,
   profileForm,
-  preserveFormThroughRefetch,
   updateProfileMutation,
   accountItems,
   accountItemsError = false,
@@ -69,7 +69,7 @@ export function AccountProfileSection({
 
   useEffect(() => {
     if (!user) return;
-    if (preserveFormThroughRefetch?.current && profileForm.isFieldsTouched()) return;
+    if (profileForm.isFieldsTouched()) return;
     const profile = user.profile;
     const profileCountryCode = typeof profile.countryCode === "string" ? profile.countryCode : "";
     const storedPhone = typeof profile.phone === "string" ? profile.phone : user.phone;
@@ -102,7 +102,7 @@ export function AccountProfileSection({
       "bio",
       "language",
     ]);
-  }, [user, profileForm, preserveFormThroughRefetch]);
+  }, [user, profileForm]);
 
   return (
     <>

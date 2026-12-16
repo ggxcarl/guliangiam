@@ -7,7 +7,7 @@
  *
  * 所有分支、提示文案、失效 query key 与默认值均与原实现保持一致。
  */
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import { App } from "antd";
 import type { FormInstance } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -193,17 +193,25 @@ export function useUserDetailPageActions({
   // edits. Keep preserving until a successful save or explicit reset clears it;
   // a single snapshot guard is insufficient when query invalidation produces
   // multiple authoritative responses.
-  const preserveFormThroughRefetch = useRef(false);
-  useEffect(() => {
-    preserveFormThroughRefetch.current = false;
-  }, [id]);
+  const [preserveAfterStageFailureFor, setPreserveAfterStageFailureFor] = useState<string>();
+  const preserveAfterStageFailure = preserveAfterStageFailureFor === user?.id;
+  const [formBaselineUser, setFormBaselineUser] = useState<UserDetail | undefined>(undefined);
+  const effectiveBaselineUser = formBaselineUser?.id === user?.id ? formBaselineUser : undefined;
+  const [externalSyncUserId, setExternalSyncUserId] = useState<string>();
+  const externalSyncPending = externalSyncUserId === user?.id;
+  const [preservedSubresourcesFor, setPreservedSubresourcesFor] = useState<string>();
+  const preserveSubresources = preservedSubresourcesFor === user?.id;
+  const [acceptNextSnapshotFor, setAcceptNextSnapshotFor] = useState<string>();
 
   const isOwnSession = Boolean(user?.id && (impersonatedUserId ?? sessionAccountId) === user.id);
   useProfileIdentitySync({
     userId: user?.id,
     queryClient,
     form,
-    preserveFormRef: preserveFormThroughRefetch,
+    onExternalChange: () => {
+      setExternalSyncUserId(user?.id);
+      setPreservedSubresourcesFor(user?.id);
+    },
     includeSession: isOwnSession,
   });
 
@@ -244,29 +252,70 @@ export function useUserDetailPageActions({
 
   // ─── Sync user data to forms (split into focused effects) ────
 
+  const hasNonFormDraft = useCallback(
+    (baseline: UserDetail | undefined): boolean => {
+      if (!baseline) return false;
+      const currentCollections = JSON.stringify(
+        buildCollectionsPayload({ addresses, managedAccounts, faceIds, cart, applicationScopes }),
+      );
+      const baselineCollections = JSON.stringify(
+        buildCollectionsPayload({
+          addresses: baseline.addresses ?? [],
+          managedAccounts: baseline.managedAccounts ?? [],
+          faceIds: baseline.faceIds ?? [],
+          cart: baseline.cart ?? [],
+          applicationScopes: baseline.applicationScopes ?? [],
+        }),
+      );
+      return (
+        currentCollections !== baselineCollections ||
+        JSON.stringify(customProperties) !== JSON.stringify(buildCustomProperties(baseline.profile))
+      );
+    },
+    [addresses, managedAccounts, faceIds, cart, applicationScopes, customProperties],
+  );
+
   // Sync every editable field from user data into the single page form.
   // Profile values are a subset of the user form values, so a shallow merge is
   // enough and keeps last-fetch data authoritative after each refetch.
-  useEffect(() => {
-    if (!user) return;
-    if (preserveFormThroughRefetch.current && form.isFieldsTouched()) return;
-    const values = { ...buildUserFormValues(user), ...buildProfileFormValues(user) };
-    form.setFieldsValue(values);
-    clearTouchedFields(form, Object.keys(values));
-  }, [user, form]);
+  // Form and non-Form snapshots are adopted together in the render-phase
+  // block below. Doing this only for a new user object avoids replaying the
+  // form when a Form-external draft changes local state.
 
   // Sync sub-resource arrays, custom properties and identities from user data.
   // These run during render (React's documented alternative to syncing external
   // data into state from an effect), so no extra render pass is triggered.
   if (user && user !== syncedUser) {
     setSyncedUser(user);
-    setAddresses(user.addresses ?? []);
-    setManagedAccounts(user.managedAccounts ?? []);
-    setApplicationScopes(user.applicationScopes ?? []);
-    setCart(user.cart ?? []);
-    setFaceIds(user.faceIds ?? []);
-    setCustomProperties(buildCustomProperties(user.profile));
-    setIdentities(buildIdentities(user));
+    const hasDraft = form.isFieldsTouched() || hasNonFormDraft(effectiveBaselineUser);
+    const revisionChanged =
+      effectiveBaselineUser !== undefined && effectiveBaselineUser.revision !== user.revision;
+    const forceAccept = acceptNextSnapshotFor === user.id;
+    const preserveDraft =
+      !forceAccept &&
+      hasDraft &&
+      (preserveAfterStageFailure || externalSyncPending || preserveSubresources || revisionChanged);
+    if (!preserveDraft) {
+      const values = { ...buildUserFormValues(user), ...buildProfileFormValues(user) };
+      form.setFieldsValue(values);
+      clearTouchedFields(form, Object.keys(values));
+      setFormBaselineUser(user);
+      setExternalSyncUserId(undefined);
+      setAcceptNextSnapshotFor(undefined);
+    }
+    // During an external refresh, unsaved non-Form editors must survive. A
+    // clean form adopts the aggregate and clears the one-snapshot preserve
+    // marker; explicit reset/success paths also clear it from their handlers.
+    if (!preserveDraft) {
+      setAddresses(user.addresses ?? []);
+      setManagedAccounts(user.managedAccounts ?? []);
+      setApplicationScopes(user.applicationScopes ?? []);
+      setCart(user.cart ?? []);
+      setFaceIds(user.faceIds ?? []);
+      setCustomProperties(buildCustomProperties(user.profile));
+      setIdentities(buildIdentities(user));
+      if (preserveSubresources) setPreservedSubresourcesFor(undefined);
+    }
   }
 
   // ─── Mutations ─────────────────────────────────────────────
@@ -318,7 +367,11 @@ export function useUserDetailPageActions({
           stage = current;
           if (current === "users") {
             const updateValues = canAdminUsers ? values : { ...values, isAdmin: undefined };
-            await updateUser(id!, buildUserUpdatePayload(updateValues, user), user?.organizationId);
+            await updateUser(
+              id!,
+              buildUserUpdatePayload(updateValues, effectiveBaselineUser ?? user),
+              user?.organizationId,
+            );
           } else if (current === "profile") {
             await updateUserProfile(
               id!,
@@ -348,12 +401,15 @@ export function useUserDetailPageActions({
       // 第一阶段失败时没有任何部分写入，不能重拉详情覆盖用户仍在编辑的表单；
       // 只有后续阶段失败（前面的阶段已落库）才刷新实际结果。
       if (!(error instanceof UserSaveStageError)) return;
-      preserveFormThroughRefetch.current = true;
+      setPreserveAfterStageFailureFor(user?.id);
       queryClient.invalidateQueries({ queryKey: ["user"] });
       queryClient.invalidateQueries({ queryKey: ["users"] });
     },
     onSuccess: (plan) => {
-      preserveFormThroughRefetch.current = false;
+      setPreserveAfterStageFailureFor(undefined);
+      setExternalSyncUserId(undefined);
+      setPreservedSubresourcesFor(undefined);
+      setAcceptNextSnapshotFor(user?.id);
       const credentialsOnly = plan.length === 1 && plan[0] === "credentials";
       message.success(credentialsOnly ? t("resource:user.credentialsUpdated") : t("updateSuccess"));
       form.setFieldsValue({ rotateAccessSecret: false });
@@ -512,7 +568,9 @@ export function useUserDetailPageActions({
   /** 当前 Tab 的主阶段固定执行，其余阶段只在整份 store 里确实有改动时补发。 */
   const resolveSavePlan = (always: SaveStage | null, values: UserDetailFormValues): SaveStage[] => {
     const updateValues = canAdminUsers ? values : { ...values, isAdmin: undefined };
-    const usersDirty = hasUserUpdateChanges(buildUserUpdatePayload(updateValues, user));
+    const usersDirty = hasUserUpdateChanges(
+      buildUserUpdatePayload(updateValues, effectiveBaselineUser ?? user),
+    );
     const settingsDirty = hasUserSettingsChanges(values, customProperties, user);
     const credentialsDirty = hasCredentialChanges(values, user);
     const collectionsDirty = collectionsBaseline !== JSON.stringify(collectionsPayload());
@@ -526,6 +584,16 @@ export function useUserDetailPageActions({
 
   const runPageSave = (always: SaveStage | null, submitted?: CredentialsFormValues) => {
     const values = readAllValues();
+    const hasDraft = form.isFieldsTouched() || hasNonFormDraft(effectiveBaselineUser);
+    if (
+      hasDraft &&
+      effectiveBaselineUser?.revision !== undefined &&
+      user?.revision !== undefined &&
+      effectiveBaselineUser.revision !== user.revision
+    ) {
+      message.error(t("common:serverError.preconditionFailed"));
+      return Promise.resolve(false);
+    }
     if (submitted?.newPassword && submitted.newPassword !== submitted.confirmPassword) {
       message.error(t("resource:user.validation.passwordMismatch"));
       return Promise.resolve(false);
@@ -543,7 +611,10 @@ export function useUserDetailPageActions({
 
   const handleReset = () => {
     if (!user) return;
-    preserveFormThroughRefetch.current = false;
+    setPreserveAfterStageFailureFor(undefined);
+    setExternalSyncUserId(undefined);
+    setPreservedSubresourcesFor(undefined);
+    setFormBaselineUser(user);
     form.resetFields();
     form.setFieldsValue({ ...buildUserFormValues(user), ...buildProfileFormValues(user) });
     setCustomProperties(buildCustomProperties(user.profile));

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "antd";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -437,6 +437,107 @@ describe("UserDetailPage basic/account save", () => {
     expect(api.updateUserProfile).not.toHaveBeenCalled();
     expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["user"] });
     expect(screen.getByLabelText("resource:user.externalId")).toHaveValue("ext-still-editing");
+  });
+
+  it("blocks saving a stale dirty form after another tab changes the user revision", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderPage();
+    const externalId = await screen.findByLabelText("resource:user.externalId");
+    await user.clear(externalId);
+    await user.type(externalId, "ext-draft-based-on-revision-3");
+    api.getUserByOrganizationSlugAndUsername.mockResolvedValue({
+      ...buildUser(),
+      externalId: "ext-from-other-tab",
+      revision: 4,
+    });
+
+    act(() => {
+      queryClient.setQueryData(["user", "path", "built-in", "alice"], {
+        ...buildUser(),
+        externalId: "ext-from-other-tab",
+        revision: 4,
+      });
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "guliangiam:profile-sync:v1",
+          newValue: JSON.stringify({ v: 1, userId: "u-1", eventId: "other-tab-1" }),
+        }),
+      );
+    });
+
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    await waitFor(() => expect(api.updateUser).not.toHaveBeenCalled());
+    expect(api.updateUserProfile).not.toHaveBeenCalled();
+    expect(
+      screen.queryByText("common:serverError.preconditionFailed") ||
+        screen.queryByText("数据已被其他会话修改，请刷新后重试。"),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("resource:user.externalId")).toHaveValue(
+      "ext-draft-based-on-revision-3",
+    );
+  });
+
+  it("allows a new edit and save after a clean external snapshot is accepted", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderPage();
+    const externalId = await screen.findByLabelText("resource:user.externalId");
+    api.getUserByOrganizationSlugAndUsername.mockResolvedValue({
+      ...buildUser(),
+      externalId: "ext-from-other-tab",
+      revision: 4,
+    });
+
+    act(() => {
+      queryClient.setQueryData(["user", "path", "built-in", "alice"], {
+        ...buildUser(),
+        externalId: "ext-from-other-tab",
+        revision: 4,
+      });
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "guliangiam:profile-sync:v1",
+          newValue: JSON.stringify({ v: 1, userId: "u-1", eventId: "other-tab-clean-2" }),
+        }),
+      );
+    });
+    await waitFor(() => expect(externalId).toHaveValue("ext-from-other-tab"));
+
+    await user.clear(externalId);
+    await user.type(externalId, "ext-new-after-sync");
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    await waitFor(() => expect(api.updateUser).toHaveBeenCalledTimes(1));
+    expect(api.updateUser.mock.calls[0][1]).toMatchObject({
+      externalId: "ext-new-after-sync",
+      revision: 4,
+    });
+  });
+
+  it("preserves custom property drafts when an external user snapshot arrives", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderPage();
+    await openTab(user, "resource:user.tabs.realname");
+    const department = await screen.findByDisplayValue("Engineering");
+    await user.clear(department);
+    await user.type(department, "Draft Platform");
+
+    act(() => {
+      queryClient.setQueryData(["user", "path", "built-in", "alice"], {
+        ...buildUser(),
+        revision: 4,
+        profile: { ...buildUser().profile, department: "Other Tab" },
+      });
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "guliangiam:profile-sync:v1",
+          newValue: JSON.stringify({ v: 1, userId: "u-1", eventId: "other-tab-2" }),
+        }),
+      );
+    });
+
+    await waitFor(() => expect(screen.getByDisplayValue("Draft Platform")).toBeInTheDocument());
+    expect(screen.queryByDisplayValue("Other Tab")).not.toBeInTheDocument();
   });
 
   it("names the failed stage when a later request in the serial save fails", async () => {
