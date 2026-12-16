@@ -299,6 +299,7 @@ func (s Service) PatchOrder(ctx context.Context, organizationID string, c PatchO
 		if c.CouponDiscount != nil {
 			o.CouponDiscount = *c.CouponDiscount
 		}
+		fromState := o.State
 		if c.State != nil {
 			if err := o.TransitionTo(*c.State); err != nil {
 				return err
@@ -316,17 +317,7 @@ func (s Service) PatchOrder(ctx context.Context, organizationID string, c PatchO
 		if err := tx.Orders().Update(ctx, o); err != nil {
 			return err
 		}
-		if err := s.embedAuditEvent(
-			tx, ctx,
-			"", "", "", "", "",
-			o.OrganizationID, o.User,
-			"order.updated", "Order", o.ID,
-			"Order", "order.updated",
-			map[string]any{},
-		); err != nil {
-			return err
-		}
-		return nil
+		return s.embedOrderUpdatedEvent(ctx, tx, o, fromState, "", "")
 	})
 }
 func (s Service) DeleteOrder(ctx context.Context, organizationID, id string) error {
@@ -491,7 +482,7 @@ func (s Service) PlaceOrder(ctx context.Context, c CreateOrderCommand) (*OrderDe
 	} else {
 		o.PaymentURL = paymentURL
 		o.TradeNo = tradeNo
-		if err := s.applyOrderState(ctx, o, domain.StatePaymentPending, ""); err != nil {
+		if err := s.applyOrderState(ctx, o, domain.StatePaymentPending, "", ""); err != nil {
 			return nil, err
 		}
 	}
@@ -531,11 +522,12 @@ func (s Service) stampPaidAt(o *domain.Order) {
 // so a rejected transition can never be silently swallowed and leave the order
 // looking payable after the channel already refused it. The edge rule itself
 // lives in domain.Order.TransitionTo, not here, so there is one copy of it.
-func (s Service) applyOrderState(ctx context.Context, o *domain.Order, state, message string) error {
+func (s Service) applyOrderState(ctx context.Context, o *domain.Order, state, message, channel string) error {
 	if o.State == state {
 		return nil
 	}
 	return s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx commerceuow.CommerceAccessors) error {
+		fromState := o.State
 		if err := o.TransitionTo(state); err != nil {
 			return err
 		}
@@ -550,8 +542,42 @@ func (s Service) applyOrderState(ctx context.Context, o *domain.Order, state, me
 		}
 		o.UpdatedAt = s.Clock.Now()
 		o.Revision++
-		return tx.Orders().Update(ctx, o)
+		if err := tx.Orders().Update(ctx, o); err != nil {
+			return err
+		}
+		return s.embedOrderUpdatedEvent(ctx, tx, o, fromState, channel, message)
 	})
+}
+
+// embedOrderUpdatedEvent writes the registered order.updated audit/outbox pair
+// in the caller's transaction. Lifecycle fields are present only when the
+// aggregate actually changed state; ordinary PATCH writes retain their
+// original empty payload. The transition and its audit facts therefore commit
+// or roll back together without introducing a new event name.
+func (s Service) embedOrderUpdatedEvent(
+	ctx context.Context,
+	tx commerceuow.CommerceAccessors,
+	o *domain.Order,
+	fromState, channel, message string,
+) error {
+	payload := map[string]any{}
+	if fromState != o.State {
+		payload = map[string]any{
+			"fromState": fromState,
+			"toState":   o.State,
+			"tradeNo":   o.TradeNo,
+			"channel":   channel,
+			"message":   message,
+		}
+	}
+	return s.embedAuditEvent(
+		tx, ctx,
+		"", "", "", "", "",
+		o.OrganizationID, o.User,
+		"order.updated", "Order", o.ID,
+		"Order", "order.updated",
+		payload,
+	)
 }
 
 // CancelOrder cancels an order that has not collected money yet. Ownership is
@@ -572,6 +598,7 @@ func (s Service) CancelOrder(ctx context.Context, organizationID, id string, rev
 		if revision > 0 && o.Revision != revision {
 			return apperrors.NewRevisionMismatch("order", o.Revision)
 		}
+		fromState := o.State
 		// 已收款订单不能走取消，必须走退款（payment_refund_required，422）。
 		if o.PaidAt != nil {
 			return apperrors.NewWithMeta(
@@ -593,7 +620,10 @@ func (s Service) CancelOrder(ctx context.Context, organizationID, id string, rev
 		}
 		o.UpdatedAt = s.Clock.Now()
 		o.Revision++
-		return tx.Orders().Update(ctx, o)
+		if err := tx.Orders().Update(ctx, o); err != nil {
+			return err
+		}
+		return s.embedOrderUpdatedEvent(ctx, tx, o, fromState, "", "")
 	})
 }
 
@@ -662,7 +692,7 @@ func (s Service) PayOrder(ctx context.Context, organizationID, id, paymentRef st
 		}
 		o.PaymentURL = paymentURL
 		o.TradeNo = tradeNo
-		return s.applyOrderState(ctx, o, domain.StatePaymentPending, "")
+		return s.applyOrderState(ctx, o, domain.StatePaymentPending, "", "")
 	}
 
 	gatewayOutcome, err := s.queryPayment(ctx, o.TradeNo)
@@ -671,14 +701,14 @@ func (s Service) PayOrder(ctx context.Context, organizationID, id, paymentRef st
 			"order_id", o.ID, "trade_no", o.TradeNo, "error", err)
 		return apperrors.NewUnavailable("failed to verify payment status with gateway")
 	}
-	return s.applyGatewayOutcome(ctx, o, gatewayOutcome, "")
+	return s.applyGatewayOutcome(ctx, o, gatewayOutcome, "", "")
 }
 
 // applyGatewayOutcome maps a channel verdict onto the order lifecycle. A
 // verdict whose target state is unreachable from the current state is ignored
 // rather than forced: callbacks arrive out of order and are retried, so a stale
 // duplicate must be a no-op, never an error and never a write.
-func (s Service) applyGatewayOutcome(ctx context.Context, o *domain.Order, outcome PaymentOutcome, raw string) error {
+func (s Service) applyGatewayOutcome(ctx context.Context, o *domain.Order, outcome PaymentOutcome, raw, channel string) error {
 	var target, message string
 	switch outcome {
 	case PaymentOutcomeSucceeded:
@@ -709,7 +739,7 @@ func (s Service) applyGatewayOutcome(ctx context.Context, o *domain.Order, outco
 			"current_state", o.State, "target_state", target, "trade_status", raw)
 		return nil
 	}
-	return s.applyOrderState(ctx, o, target, message)
+	return s.applyOrderState(ctx, o, target, message, channel)
 }
 
 // GetUserOrders lists orders for a specific user.
@@ -808,7 +838,7 @@ func (s Service) NotifyOrderPayment(ctx context.Context, tradeNo, providerType, 
 	if err := verifyCallbackBinding(ctx, o, port, outcome, amount, currency); err != nil {
 		return err
 	}
-	return s.applyGatewayOutcome(ctx, o, outcome, tradeStatus)
+	return s.applyGatewayOutcome(ctx, o, outcome, tradeStatus, providerType)
 }
 
 // verifyCallbackBinding binds the verified amount/currency of a callback to the

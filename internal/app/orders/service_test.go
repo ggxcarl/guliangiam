@@ -4,6 +4,8 @@ import (
 	commerceuow "github.com/guliangiam/guliangiam/internal/app/uow/commerce"
 
 	"context"
+	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -108,7 +110,8 @@ func (g *fakeUUIDGenerator) NewString() (string, error) {
 // ---------------------------------------------------------------------------
 
 type mockOrderRepo struct {
-	orders []*domain.Order
+	orders    []*domain.Order
+	updateErr error
 }
 
 func (r *mockOrderRepo) GetByID(ctx context.Context, id string) (*domain.Order, error) {
@@ -150,6 +153,9 @@ func (r *mockOrderRepo) Create(ctx context.Context, order *domain.Order) error {
 }
 
 func (r *mockOrderRepo) Update(ctx context.Context, order *domain.Order) error {
+	if r.updateErr != nil {
+		return r.updateErr
+	}
 	for i, o := range r.orders {
 		if o.ID == order.ID {
 			r.orders[i] = order
@@ -259,6 +265,7 @@ type testUnitOfWork struct {
 	productRepo     *mockProductRepo
 	couponRepo      coupondomain.Repository
 	couponUsageRepo coupondomain.CouponUsageRepository
+	rollbackOnError bool
 }
 
 func (u testUnitOfWork) Applications() applications.Repository                        { return nil }
@@ -336,8 +343,49 @@ func (u testUnitOfWork) Metering() meteringdomain.Repository { return nil }
 
 func (u *testUnitOfWork) Outbox() domainoutbox.Repository { return u.OutboxOrNoop(nil) }
 
+type orderTxSnapshot struct {
+	order *domain.Order
+	value domain.Order
+}
+
+func (u *testUnitOfWork) snapshotOrders() []orderTxSnapshot {
+	if u.orderRepo == nil {
+		return nil
+	}
+	snapshots := make([]orderTxSnapshot, 0, len(u.orderRepo.orders))
+	for _, o := range u.orderRepo.orders {
+		value := *o
+		if o.PaidAt != nil {
+			paidAt := *o.PaidAt
+			value.PaidAt = &paidAt
+		}
+		snapshots = append(snapshots, orderTxSnapshot{order: o, value: value})
+	}
+	return snapshots
+}
+
+func (u *testUnitOfWork) restoreOrders(snapshots []orderTxSnapshot) {
+	orders := make([]*domain.Order, 0, len(snapshots))
+	for _, snapshot := range snapshots {
+		*snapshot.order = snapshot.value
+		orders = append(orders, snapshot.order)
+	}
+	u.orderRepo.orders = orders
+}
+
 func (u *testUnitOfWork) WithinTransaction(ctx context.Context, fn func(ctx context.Context, tx appuow.UnitOfWork) error) error {
-	return fn(ctx, u)
+	if !u.rollbackOnError {
+		return fn(ctx, u)
+	}
+	// The production UoW rolls back SQL on error. The in-memory repository has
+	// no transaction of its own, so restore aggregate values to make the
+	// failure-path assertion observe the same all-or-nothing boundary.
+	snapshots := u.snapshotOrders()
+	if err := fn(ctx, u); err != nil {
+		u.restoreOrders(snapshots)
+		return err
+	}
+	return nil
 }
 func (u testUnitOfWork) IGA() igadomain.Repository { return nil }
 
@@ -414,7 +462,8 @@ func TestService_CancelOrder(t *testing.T) {
 		{ID: "order-1", OrganizationID: "org-1", State: domain.StateCreated, Revision: 1, CreatedAt: now, UpdatedAt: now},
 		{ID: "order-2", OrganizationID: "org-1", State: domain.StatePaid, Revision: 1, CreatedAt: now, UpdatedAt: now, PaidAt: &now},
 	}}
-	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(&testUnitOfWork{orderRepo: repo})}
+	uow := &testUnitOfWork{orderRepo: repo}
+	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
 	ctx := context.Background()
 	err := svc.CancelOrder(ctx, "org-1", "order-1", 1)
 	if err != nil {
@@ -423,6 +472,16 @@ func TestService_CancelOrder(t *testing.T) {
 	if repo.orders[0].State != domain.StateCancelled {
 		t.Errorf("expected State 'Cancelled', got %q", repo.orders[0].State)
 	}
+	records := uow.AuditRecords()
+	if len(records) != 1 {
+		t.Fatalf("cancel audit records=%d, want 1", len(records))
+	}
+	if records[0].Metadata["fromState"] != domain.StateCreated || records[0].Metadata["toState"] != domain.StateCancelled {
+		t.Errorf("cancel audit metadata = %v, want created→cancelled", records[0].Metadata)
+	}
+	if events := uow.AuditEvents(); len(events) != 1 || events[0].EventType != "order.updated" {
+		t.Fatalf("cancel outbox events=%+v, want one order.updated", events)
+	}
 	err = svc.CancelOrder(ctx, "org-1", "order-2", 1)
 	if err == nil {
 		t.Fatalf("expected error for CancelOrder(Paid), got nil")
@@ -430,6 +489,28 @@ func TestService_CancelOrder(t *testing.T) {
 	appErr, ok := err.(*apperrors.Error)
 	if !ok || appErr.Code != apperrors.CodePaymentRefundRequired {
 		t.Fatalf("CancelOrder(Paid) error = %v, want code %s", err, apperrors.CodePaymentRefundRequired)
+	}
+	if records := uow.AuditRecords(); len(records) != 1 {
+		t.Errorf("rejected paid cancellation wrote audit; records=%d, want still 1", len(records))
+	}
+}
+
+func TestService_CancelOrder_UpdateFailureSkipsAuditAndOutbox(t *testing.T) {
+	now := time.Now()
+	repo := &mockOrderRepo{
+		orders: []*domain.Order{
+			{ID: "order-cancel-update-fail", OrganizationID: "org-1", State: domain.StateCreated, Revision: 1, CreatedAt: now, UpdatedAt: now},
+		},
+		updateErr: errors.New("order update unavailable"),
+	}
+	uow := &testUnitOfWork{orderRepo: repo}
+	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
+
+	if err := svc.CancelOrder(context.Background(), "org-1", "order-cancel-update-fail", 1); err == nil {
+		t.Fatal("CancelOrder() error = nil, want update failure")
+	}
+	if records, events := uow.AuditRecords(), uow.AuditEvents(); len(records) != 0 || len(events) != 0 {
+		t.Fatalf("failed cancel update audit records=%d events=%d, want none", len(records), len(events))
 	}
 }
 
@@ -729,7 +810,8 @@ func TestService_PatchOrder_Success(t *testing.T) {
 	repo := &mockOrderRepo{orders: []*domain.Order{
 		{ID: "order-1", OrganizationID: "org-1", Name: "test-order", DisplayName: "Test Order", State: domain.StateCreated, Revision: 1, CreatedAt: now, UpdatedAt: now},
 	}}
-	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(&testUnitOfWork{orderRepo: repo})}
+	uow := &testUnitOfWork{orderRepo: repo}
+	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
 	ctx := context.Background()
 
 	newDisplayName := "Updated Order"
@@ -746,6 +828,10 @@ func TestService_PatchOrder_Success(t *testing.T) {
 	}
 	if repo.orders[0].Revision != 2 {
 		t.Errorf("Revision = %d, want 2", repo.orders[0].Revision)
+	}
+	records := uow.AuditRecords()
+	if len(records) != 1 || len(records[0].Metadata) != 0 {
+		t.Fatalf("ordinary patch audit = %+v, want one record with empty metadata", records)
 	}
 }
 
@@ -767,6 +853,29 @@ func TestService_PatchOrder_DoesNotTouchLifecycle(t *testing.T) {
 	}
 	if repo.orders[0].State != domain.StatePaymentPending {
 		t.Errorf("State = %q, want it untouched at %q", repo.orders[0].State, domain.StatePaymentPending)
+	}
+}
+
+func TestService_PatchOrder_StateTransitionRecordsLifecyclePayload(t *testing.T) {
+	now := time.Now()
+	repo := &mockOrderRepo{orders: []*domain.Order{
+		{ID: "order-1", OrganizationID: "org-1", Name: "test-order", State: domain.StatePaymentPending, Revision: 1, CreatedAt: now, UpdatedAt: now},
+	}}
+	uow := &testUnitOfWork{orderRepo: repo}
+	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
+	target := domain.StateCancelled
+
+	if err := svc.PatchOrder(context.Background(), "org-1", PatchOrderCommand{
+		ID: "order-1", State: &target, Revision: 1,
+	}); err != nil {
+		t.Fatalf("PatchOrder(state) error = %v", err)
+	}
+	records := uow.AuditRecords()
+	if len(records) != 1 {
+		t.Fatalf("state patch audit records=%d, want 1", len(records))
+	}
+	if records[0].Metadata["fromState"] != domain.StatePaymentPending || records[0].Metadata["toState"] != domain.StateCancelled {
+		t.Fatalf("state patch metadata = %v, want payment_pending→cancelled", records[0].Metadata)
 	}
 }
 
@@ -1020,6 +1129,112 @@ func TestService_PlaceOrder_RequiresAProduct(t *testing.T) {
 	}
 }
 
+func TestService_NotifyOrderPayment_CommitsAuditAndOutboxWithTransition(t *testing.T) {
+	now := time.Now()
+	repo := &mockOrderRepo{orders: []*domain.Order{
+		{ID: "order-audit-1", OrganizationID: "org-1", State: domain.StatePaymentPending, TradeNo: "trade-audit-1", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
+	}}
+	uow := &testUnitOfWork{orderRepo: repo}
+	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
+
+	err := svc.NotifyOrderPayment(context.Background(), "trade-audit-1", "alipay", "TRADE_SUCCESS", 10, "USD")
+	if err != nil {
+		t.Fatalf("NotifyOrderPayment() error = %v", err)
+	}
+	records := uow.AuditRecords()
+	events := uow.AuditEvents()
+	if len(records) != 1 || len(events) != 1 {
+		t.Fatalf("audit records=%d events=%d, want exactly one of each", len(records), len(events))
+	}
+	record := records[0]
+	if record.Action != "order.updated" || record.ResourceID != "order-audit-1" || record.OrganizationID != "org-1" {
+		t.Fatalf("unexpected audit record: %+v", record)
+	}
+	if got := record.Metadata["fromState"]; got != domain.StatePaymentPending {
+		t.Errorf("audit fromState = %v, want %s", got, domain.StatePaymentPending)
+	}
+	if got := record.Metadata["toState"]; got != domain.StatePaid {
+		t.Errorf("audit toState = %v, want %s", got, domain.StatePaid)
+	}
+	if got := record.Metadata["tradeNo"]; got != "trade-audit-1" {
+		t.Errorf("audit tradeNo = %v", got)
+	}
+	if got := record.Metadata["channel"]; got != "alipay" {
+		t.Errorf("audit channel = %v, want alipay", got)
+	}
+	event := events[0]
+	if event.EventType != "order.updated" || event.AggregateID != "order-audit-1" {
+		t.Fatalf("unexpected outbox event: %+v", event)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(event.Payload, &payload); err != nil {
+		t.Fatalf("outbox payload is not JSON: %v", err)
+	}
+	if payload["fromState"] != domain.StatePaymentPending || payload["toState"] != domain.StatePaid {
+		t.Fatalf("outbox payload missing transition: %v", payload)
+	}
+}
+
+func TestService_NotifyOrderPayment_AuditOutboxFailureRollsBackTransition(t *testing.T) {
+	tests := []struct {
+		name      string
+		injectErr func(*testUnitOfWork, error)
+	}{
+		{
+			name: "audit record failure",
+			injectErr: func(uow *testUnitOfWork, err error) {
+				uow.SetAuditRecordsError(err)
+			},
+		},
+		{
+			name: "outbox enqueue failure",
+			injectErr: func(uow *testUnitOfWork, err error) {
+				uow.SetAuditOutboxError(err)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			repo := &mockOrderRepo{orders: []*domain.Order{
+				{ID: "order-audit-fail", OrganizationID: "org-1", State: domain.StatePaymentPending, TradeNo: "trade-audit-fail", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
+			}}
+			uow := &testUnitOfWork{orderRepo: repo, rollbackOnError: true}
+			tc.injectErr(uow, errors.New("audit sink unavailable"))
+			svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
+
+			err := svc.NotifyOrderPayment(context.Background(), "trade-audit-fail", "alipay", "TRADE_SUCCESS", 10, "USD")
+			if err == nil {
+				t.Fatal("audit/outbox failure must propagate so the gateway retries instead of ACKing a divergent state")
+			}
+			o := repo.orders[0]
+			if o.State != domain.StatePaymentPending || o.Revision != 1 || o.PaidAt != nil {
+				t.Fatalf("order after rollback = state %s revision %d paidAt %v, want payment_pending/1/nil", o.State, o.Revision, o.PaidAt)
+			}
+		})
+	}
+}
+
+func TestService_NotifyOrderPayment_UpdateFailureSkipsAuditAndOutbox(t *testing.T) {
+	now := time.Now()
+	repo := &mockOrderRepo{
+		orders: []*domain.Order{
+			{ID: "order-update-fail", OrganizationID: "org-1", State: domain.StatePaymentPending, TradeNo: "trade-update-fail", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		},
+		updateErr: apperrors.NewRevisionMismatch("order", 1),
+	}
+	uow := &testUnitOfWork{orderRepo: repo}
+	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
+
+	err := svc.NotifyOrderPayment(context.Background(), "trade-update-fail", "alipay", "TRADE_SUCCESS", 10, "USD")
+	if err == nil {
+		t.Fatal("order update failure must be returned")
+	}
+	if records, events := uow.AuditRecords(), uow.AuditEvents(); len(records) != 0 || len(events) != 0 {
+		t.Fatalf("failed order update audit records=%d events=%d, want none", len(records), len(events))
+	}
+}
+
 func TestService_NotifyOrderPayment_ConfirmsPayment(t *testing.T) {
 	now := time.Now()
 	repo := &mockOrderRepo{orders: []*domain.Order{
@@ -1114,7 +1329,8 @@ func TestService_NotifyOrderPayment_DuplicateEventIdempotent(t *testing.T) {
 	repo := &mockOrderRepo{orders: []*domain.Order{
 		{ID: "order-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
 	}}
-	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(&testUnitOfWork{orderRepo: repo})}
+	uow := &testUnitOfWork{orderRepo: repo}
+	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
 
 	for i := 0; i < 2; i++ {
 		if err := svc.NotifyOrderPayment(context.Background(), "trade-1", "alipay", "TRADE_SUCCESS", 10, "USD"); err != nil {
@@ -1128,6 +1344,9 @@ func TestService_NotifyOrderPayment_DuplicateEventIdempotent(t *testing.T) {
 	if o.Revision != 2 {
 		t.Errorf("Revision = %d, want exactly one transition (2)", o.Revision)
 	}
+	if records, events := uow.AuditRecords(), uow.AuditEvents(); len(records) != 1 || len(events) != 1 {
+		t.Errorf("duplicate callback audit records=%d events=%d, want exactly one of each", len(records), len(events))
+	}
 }
 
 // TestService_NotifyOrderPayment_IgnoresUnknownStatus pins that an unparsed
@@ -1137,7 +1356,8 @@ func TestService_NotifyOrderPayment_IgnoresUnknownStatus(t *testing.T) {
 	repo := &mockOrderRepo{orders: []*domain.Order{
 		{ID: "order-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Revision: 1, CreatedAt: now, UpdatedAt: now},
 	}}
-	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(&testUnitOfWork{orderRepo: repo})}
+	uow := &testUnitOfWork{orderRepo: repo}
+	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
 
 	if err := svc.NotifyOrderPayment(context.Background(), "trade-1", "alipay", "SOMETHING_NEW", 0, ""); err != nil {
 		t.Fatalf("NotifyOrderPayment() error = %v", err)
@@ -1147,6 +1367,9 @@ func TestService_NotifyOrderPayment_IgnoresUnknownStatus(t *testing.T) {
 	}
 	if repo.orders[0].Revision != 1 {
 		t.Errorf("Revision = %d, want it untouched at 1", repo.orders[0].Revision)
+	}
+	if records, events := uow.AuditRecords(), uow.AuditEvents(); len(records) != 0 || len(events) != 0 {
+		t.Errorf("unknown status audit records=%d events=%d, want none", len(records), len(events))
 	}
 }
 
@@ -1183,13 +1406,17 @@ func TestService_NotifyOrderPayment_IgnoresOutOfOrderVerdict(t *testing.T) {
 	repo := &mockOrderRepo{orders: []*domain.Order{
 		{ID: "order-1", State: domain.StateCompleted, TradeNo: "trade-1", Revision: 3, CreatedAt: now, UpdatedAt: now},
 	}}
-	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(&testUnitOfWork{orderRepo: repo})}
+	uow := &testUnitOfWork{orderRepo: repo}
+	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
 
 	if err := svc.NotifyOrderPayment(context.Background(), "trade-1", "alipay", "WAIT_BUYER_PAY", 0, ""); err != nil {
 		t.Fatalf("NotifyOrderPayment() error = %v", err)
 	}
 	if repo.orders[0].State != domain.StateCompleted {
 		t.Errorf("State = %q, want it untouched at %q", repo.orders[0].State, domain.StateCompleted)
+	}
+	if records, events := uow.AuditRecords(), uow.AuditEvents(); len(records) != 0 || len(events) != 0 {
+		t.Errorf("out-of-order callback audit records=%d events=%d, want none", len(records), len(events))
 	}
 }
 
