@@ -344,6 +344,34 @@ func TestUpsertLDAPUserAlreadyDisabledDoesNotRepeatRevocation(t *testing.T) {
 	require.NoError(t, err)
 }
 
+func TestUpsertLDAPUserCreatePopulatesAggregateTimestamps(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockUOW := appuowmock.NewAuditUnitOfWork(ctrl)
+	userRepo := usersmock.NewMockRepository(ctrl)
+	now := time.Date(2026, time.December, 17, 4, 0, 0, 0, time.UTC)
+
+	mockUOW.EXPECT().Users().Return(userRepo).AnyTimes()
+	mockUOW.EXPECT().WithinTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context, appuow.UnitOfWork) error) error {
+			return fn(ctx, mockUOW)
+		})
+	userRepo.EXPECT().GetByUsername(gomock.Any(), "org1", "alice").Return(nil, apperrors.NewNotFound("user not found"))
+	userRepo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, user *userdomain.User) error {
+			assert.Equal(t, now, user.CreatedAt)
+			assert.Equal(t, now, user.UpdatedAt)
+			assert.Equal(t, int64(1), user.Revision)
+			return nil
+		})
+
+	svc := Service{Clock: fakeClock{fixedTime: now}, UUID: fakeUUIDGenerator{fixedID: "user-1"}, UOW: mockUOW}
+	added, err := svc.upsertLDAPUser(context.Background(), "org1", "ldap1", &domain.LDAPMappedUser{
+		UUID: "uuid-new", Username: "alice", Email: "alice@example.test",
+	}, nil)
+	require.NoError(t, err)
+	assert.True(t, added)
+}
+
 func TestUpsertLDAPUserEmailConflictRemainsClientConflict(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockUOW := appuowmock.NewAuditUnitOfWork(ctrl)

@@ -288,6 +288,7 @@ func (s Service) upsertLDAPUser(ctx context.Context, orgID, ldapProviderID strin
 		return false, apperrors.WrapInternal(err, "generate identity id")
 	}
 
+	now := s.Clock.Now().UTC()
 	newUser := &users.User{
 		ID:             id,
 		OrganizationID: orgID,
@@ -296,6 +297,9 @@ func (s Service) upsertLDAPUser(ctx context.Context, orgID, ldapProviderID strin
 		Status:         "active",
 		RegisterType:   identityTypeLDAP,
 		RegisterSource: identityTypeLDAP,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		Revision:       1,
 		Profile: users.UserProfile{
 			UserID:      "",
 			DisplayName: mu.DisplayName,
