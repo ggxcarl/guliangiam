@@ -192,6 +192,7 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 	newUser("subject-a", true, false)
 	newUser("subject-b", true, false)
 	newUser("concurrent", true, false)
+	newUser("cross-tenant-a", true, false)
 	newUser("concurrent-profile", true, false)
 	newUser("cross-purpose", true, false)
 	newUser("mfa-reset-cross", true, false)
@@ -314,7 +315,7 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 			_ = db.Exec(cleanupCtx, `DELETE FROM user_profiles WHERE user_id = ?`, id)
 			_ = db.Exec(cleanupCtx, `DELETE FROM users WHERE id = ?`, id)
 		}
-		_ = db.Exec(cleanupCtx, `DELETE FROM applications WHERE id IN (?, ?)`, f.appID, f.otherAppID)
+		_ = db.Exec(cleanupCtx, `DELETE FROM applications WHERE id IN (?, ?) OR organization_id = ?`, f.appID, f.otherAppID, f.otherID)
 		_ = db.Exec(cleanupCtx, `DELETE FROM organizations WHERE id IN (?, ?)`, f.orgID, f.otherID)
 	})
 
@@ -1457,6 +1458,77 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		status, raw = ownerClient.get(path)
 		require.Equal(t, http.StatusNotFound, status, string(raw))
 		require.NotContains(t, string(raw), string(body))
+	})
+
+	t.Run("same email across tenants authenticates and resets only within trusted organization", func(t *testing.T) {
+		a := f.users["cross-tenant-a"]
+		sharedEmail := "Cross.Tenant-" + suffix + "@Example.test"
+		f.exec(`UPDATE user_profiles SET email = ?, email_verified = true WHERE user_id = ?`, strings.ToLower(sharedEmail), a.id)
+		b := v30HTTPUser{
+			id: uuid.NewString(), username: "v30-cross-tenant-b-" + suffix, email: strings.ToUpper(sharedEmail),
+		}
+		f.users["cross-tenant-b"] = b
+		f.exec(`INSERT INTO users (id, organization_id, username, user_type, status, is_admin, is_verified)
+			VALUES (?, ?, ?, 'human', 'active', false, true)`, b.id, f.otherID, b.username)
+		f.exec(`INSERT INTO user_credentials (user_id, password_hash, password_algo, password_updated_at, need_update_password)
+			VALUES (?, ?, 'argon2id', NOW(), false)`, b.id, passwordHash)
+		f.exec(`INSERT INTO user_profiles (user_id, organization_id, email, email_verified)
+			VALUES (?, ?, ?, true)`, b.id, f.otherID, b.email)
+
+		// Both organizations may hold the same email, including case variants,
+		// but an email identifier resolves only inside the submitted trusted
+		// organization scope. Passwords remain independent per account.
+		loginWithEmail := func(orgSlug, password string) bool {
+			client := f.newClient()
+			status, body := client.post("/api/v1/auth/login", map[string]any{
+				"organizationSlug": orgSlug, "applicationId": f.appID,
+				"username": sharedEmail, "password": password,
+			})
+			if status == http.StatusOK {
+				return true
+			}
+			require.Equal(t, http.StatusUnauthorized, status, string(body))
+			return false
+		}
+		require.True(t, loginWithEmail(f.orgSlug, v30InitialPassword))
+		otherAppID := uuid.NewString()
+		f.exec(`INSERT INTO applications (id, organization_id, slug, display_name, category, app_type, status, client_id)
+			VALUES (?, ?, 'v30-cross-tenant-app', 'V30 Cross Tenant App', 'identity', 'web', 'active', ?)`,
+			otherAppID, f.otherID, "v30-cross-client-"+suffix)
+		otherLogin := func(password string) (int, []byte) {
+			client := f.newClient()
+			return client.post("/api/v1/auth/login", map[string]any{
+				"organizationSlug": "v30-other-" + suffix, "applicationId": otherAppID,
+				"username": sharedEmail, "password": password,
+			})
+		}
+		status, body := otherLogin(v30InitialPassword)
+		require.Equal(t, http.StatusOK, status, string(body))
+
+		codeID := f.insertCode(a.id, f.orgID, strings.ToLower(sharedEmail), "password_reset", "434343")
+		status, body = anon.post("/api/v1/auth/password/reset", map[string]any{
+			"organizationSlug": f.orgSlug, "username": a.username,
+			"verificationCode": "434343", "newPassword": v30ResetPassword,
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "consumed", f.codeStatus(codeID))
+		require.True(t, loginWithEmail(f.orgSlug, v30ResetPassword))
+		require.False(t, loginWithEmail(f.orgSlug, v30InitialPassword))
+
+		status, body = otherLogin(v30InitialPassword)
+		require.Equal(t, http.StatusOK, status, "reset in organization A must not change organization B: %s", string(body))
+		status, body = otherLogin(v30ResetPassword)
+		require.Equal(t, http.StatusUnauthorized, status, string(body))
+
+		// A's reset code cannot be replayed against B even when B supplies its
+		// own username and organization. The code remains consumed in A.
+		status, body = anon.post("/api/v1/auth/password/reset", map[string]any{
+			"organizationSlug": "v30-other-" + suffix, "username": b.username,
+			"verificationCode": "434343", "newPassword": v30OtherPassword,
+		})
+		require.Equal(t, http.StatusOK, status, string(body))
+		status, body = otherLogin(v30InitialPassword)
+		require.Equal(t, http.StatusOK, status, "cross-tenant replay must not change B: %s", string(body))
 	})
 
 	t.Run("same code concurrent resets cannot install two passwords", func(t *testing.T) {
