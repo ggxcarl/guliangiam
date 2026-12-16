@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -135,7 +137,15 @@ func runUsersAdminFlagHTTP(t *testing.T, db roleVerifyDB) {
 	t.Setenv("AUTO_MIGRATE", "false")
 	t.Setenv("AUTO_SEED", "false")
 	t.Setenv("BOOTSTRAP_INTEGRITY_STRICT", "false")
-	t.Setenv("REDIS_ADDR", "")
+	permissionRedisAddr := strings.TrimSpace(os.Getenv("PERMISSION_REDIS_TEST_ADDR"))
+	if permissionRedisAddr != "" {
+		t.Setenv("SESSION_CACHE_DRIVER", "redis")
+		t.Setenv("REDIS_ADDR", permissionRedisAddr)
+		t.Setenv("REDIS_PASSWORD", "")
+		t.Setenv("REDIS_DB", "15")
+	} else {
+		t.Setenv("REDIS_ADDR", "")
+	}
 	t.Setenv("RATE_LIMIT_REDIS_ADDR", "")
 	t.Setenv("RATE_LIMIT_AUTH_RATE", "10000")
 	t.Setenv("RATE_LIMIT_AUTH_BURST", "10000")
@@ -323,6 +333,46 @@ func runUsersAdminFlagHTTP(t *testing.T, db roleVerifyDB) {
 		require.Equal(t, http.StatusOK, status, string(body))
 		require.NotContains(t, decodeActions(body), "users:admin")
 	})
+
+	if permissionRedisAddr != "" {
+		t.Run("independent runtime observes permission invalidation over Redis", func(t *testing.T) {
+			runtimeB, err := NewRuntimeFromEnv(ctx)
+			require.NoError(t, err)
+			t.Cleanup(runtimeB.Close)
+			serverB := httptest.NewServer(NewChiRouter(runtimeB))
+			defer serverB.Close()
+
+			// The target logs in through B and warms B's local projection. The
+			// operator writes through A, so only Redis can connect B to the write.
+			cachedB := f.newClient()
+			cachedB.baseURL = serverB.URL
+			status, body := cachedB.post("/api/v1/auth/login", map[string]any{
+				"organizationSlug": f.orgSlug,
+				"applicationId":    f.appID,
+				"username":         f.users["cache-target"].username,
+				"password":         v30InitialPassword,
+			})
+			require.Equal(t, http.StatusOK, status, string(body))
+			status, body = cachedB.get("/api/v1/auth/permissions")
+			require.Equal(t, http.StatusOK, status, string(body))
+			require.NotContains(t, decodeActions(body), "users:admin")
+
+			operator := login("operator")
+			status, body = patchAdmin(operator, f.users["cache-target"], true, revision("cache-target"))
+			require.Equal(t, http.StatusOK, status, string(body))
+			require.Eventually(t, func() bool {
+				status, body = cachedB.get("/api/v1/auth/permissions")
+				return status == http.StatusOK && slices.Contains(decodeActions(body), "users:admin")
+			}, 5*time.Second, 50*time.Millisecond, "runtime B must observe the grant without a restart or TTL wait")
+
+			status, body = patchAdmin(operator, f.users["cache-target"], false, revision("cache-target"))
+			require.Equal(t, http.StatusOK, status, string(body))
+			require.Eventually(t, func() bool {
+				status, body = cachedB.get("/api/v1/auth/permissions")
+				return status == http.StatusOK && !slices.Contains(decodeActions(body), "users:admin")
+			}, 5*time.Second, 50*time.Millisecond, "runtime B must drop the revoked permission without a restart or TTL wait")
+		})
+	}
 }
 
 const v35AdminFlagModel = `[request_definition]
