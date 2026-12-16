@@ -15635,7 +15635,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationStatusResponse'
+                $ref: '#/components/schemas/UserWriteResponse'
         '500':
           $ref: '#/components/responses/ErrorResponse'
   /api/v1/users/{id}/collections:
@@ -15657,7 +15657,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationStatusResponse'
+                $ref: '#/components/schemas/UserWriteResponse'
         '500':
           $ref: '#/components/responses/ErrorResponse'
   /api/v1/users/{id}/consents:
@@ -15795,7 +15795,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationStatusResponse'
+                $ref: '#/components/schemas/UpdateUserCredentialsResponse'
         '500':
           $ref: '#/components/responses/ErrorResponse'
   /api/v1/users/{id}/exit-impersonate:
@@ -16370,7 +16370,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationStatusResponse'
+                $ref: '#/components/schemas/UserWriteResponse'
         '500':
           $ref: '#/components/responses/ErrorResponse'
   /api/v1/users/{id}/remove-from-group:
@@ -18083,6 +18083,33 @@ components:
           type: object
           additionalProperties: true
           description: Operation-specific details such as the IDV provider redirect URL.
+    UserWriteResponse:
+      type: object
+      properties:
+        status:
+          type: string
+        msg:
+          type: string
+        data:
+          type: object
+          properties:
+            revision:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Persisted user revision after the write; collection-only writes leave it unchanged.
+    UpdateUserCredentialsResponse:
+      type: object
+      properties:
+        status:
+          type: string
+        accessKey:
+          type: string
+        accessSecret:
+          type: string
+        revision:
+          type: integer
+          format: int64
     CreateApplicationResponse:
       type: object
       required:
@@ -21491,6 +21518,10 @@ components:
     UpdateUserProfileRequest:
       type: object
       properties:
+        revision:
+          type: integer
+          format: int64
+          description: Optional optimistic-lock precondition; zero/omitted preserves legacy last-write-wins behavior.
         firstName:
           type: string
         lastName:

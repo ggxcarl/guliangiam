@@ -750,6 +750,10 @@ def infer_response_schema(op, is_create):
         # dedicated permission point (certs:export / keys:export).
         "ExportCert": "CertExportResponse",
         "ExportKey": "KeyExportResponse",
+        "UpdateUserCredentials": "UpdateUserCredentialsResponse",
+        "PatchUser": "UserWriteResponse",
+        "UpdateUserProfile": "UserWriteResponse",
+        "UpdateUserCollections": "UserWriteResponse",
     }
     if op["operationId"] in auth_responses:
         return auth_responses[op["operationId"]]
@@ -1230,6 +1234,33 @@ def generate_openapi(defs):
     lines.append("          type: object")
     lines.append("          additionalProperties: true")
     lines.append("          description: Operation-specific details such as the IDV provider redirect URL.")
+    lines.append("    UserWriteResponse:")
+    lines.append("      type: object")
+    lines.append("      properties:")
+    lines.append("        status:")
+    lines.append("          type: string")
+    lines.append("        msg:")
+    lines.append("          type: string")
+    lines.append("        data:")
+    lines.append("          type: object")
+    lines.append("          properties:")
+    lines.append("            revision:")
+    lines.append("              type: integer")
+    lines.append("              format: int64")
+    lines.append("              minimum: 0")
+    lines.append("              description: Persisted user revision after the write; collection-only writes leave it unchanged.")
+    lines.append("    UpdateUserCredentialsResponse:")
+    lines.append("      type: object")
+    lines.append("      properties:")
+    lines.append("        status:")
+    lines.append("          type: string")
+    lines.append("        accessKey:")
+    lines.append("          type: string")
+    lines.append("        accessSecret:")
+    lines.append("          type: string")
+    lines.append("        revision:")
+    lines.append("          type: integer")
+    lines.append("          format: int64")
     lines.append("    CreateApplicationResponse:")
     lines.append("      type: object")
     lines.append("      required:")
@@ -2725,6 +2756,10 @@ def generate_component_schemas():
           format: int64""",
         "UpdateUserProfileRequest": """      type: object
       properties:
+        revision:
+          type: integer
+          format: int64
+          description: Optional optimistic-lock precondition; zero/omitted preserves legacy last-write-wins behavior.
         firstName:
           type: string
         lastName:
