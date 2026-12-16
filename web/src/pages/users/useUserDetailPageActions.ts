@@ -41,7 +41,12 @@ import { serverErrorMessage } from "@/shared/lib/server-error";
 import { buildIdvReturnUrl, CloudAuthMetaError, collectMetaInfo } from "@/shared/lib/cloudauth-sdk";
 import { idvPendingStorageKey, useIdvPendingPolling } from "@/shared/hooks/useIdvPendingPolling";
 import { useSessionStore } from "@/features/session/session-store";
-import { queryKeys } from "@/shared/api/query-keys";
+import {
+  clearTouchedFields,
+  invalidateProfileIdentityCaches,
+  publishProfileSync,
+  useProfileIdentitySync,
+} from "@/features/profile/profile-sync";
 import {
   buildCredentialsPayload,
   buildCustomProperties,
@@ -193,6 +198,15 @@ export function useUserDetailPageActions({
     preserveFormThroughRefetch.current = false;
   }, [id]);
 
+  const isOwnSession = Boolean(user?.id && (impersonatedUserId ?? sessionAccountId) === user.id);
+  useProfileIdentitySync({
+    userId: user?.id,
+    queryClient,
+    form,
+    preserveFormRef: preserveFormThroughRefetch,
+    includeSession: isOwnSession,
+  });
+
   // ─── Editable identity state ───────────────────────────────
   const [addIdentityVisible, setAddIdentityVisible] = useState(false);
   const [newIdentity, setNewIdentity] = useState<NewIdentityValues>(EMPTY_NEW_IDENTITY);
@@ -235,8 +249,10 @@ export function useUserDetailPageActions({
   // enough and keeps last-fetch data authoritative after each refetch.
   useEffect(() => {
     if (!user) return;
-    if (preserveFormThroughRefetch.current) return;
-    form.setFieldsValue({ ...buildUserFormValues(user), ...buildProfileFormValues(user) });
+    if (preserveFormThroughRefetch.current && form.isFieldsTouched()) return;
+    const values = { ...buildUserFormValues(user), ...buildProfileFormValues(user) };
+    form.setFieldsValue(values);
+    clearTouchedFields(form, Object.keys(values));
   }, [user, form]);
 
   // Sync sub-resource arrays, custom properties and identities from user data.
@@ -341,13 +357,8 @@ export function useUserDetailPageActions({
       const credentialsOnly = plan.length === 1 && plan[0] === "credentials";
       message.success(credentialsOnly ? t("resource:user.credentialsUpdated") : t("updateSuccess"));
       form.setFieldsValue({ rotateAccessSecret: false });
-      queryClient.invalidateQueries({ queryKey: ["user"] });
-      queryClient.invalidateQueries({ queryKey: ["users"] });
-      const activeSessionUserId = impersonatedUserId ?? sessionAccountId;
-      if (user?.id && activeSessionUserId === user.id) {
-        void queryClient.invalidateQueries({ queryKey: queryKeys.session.all });
-        void queryClient.invalidateQueries({ queryKey: ["auth", "account"] });
-      }
+      publishProfileSync(user?.id);
+      void invalidateProfileIdentityCaches(queryClient, { includeSession: isOwnSession });
     },
   });
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { App, Form } from "antd";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -42,6 +42,11 @@ import {
 } from "@/shared/lib/server-error";
 import { buildIdvReturnUrl, CloudAuthMetaError, collectMetaInfo } from "@/shared/lib/cloudauth-sdk";
 import { idvPendingStorageKey, useIdvPendingPolling } from "@/shared/hooks/useIdvPendingPolling";
+import {
+  invalidateProfileIdentityCaches,
+  publishProfileSync,
+  useProfileIdentitySync,
+} from "@/features/profile/profile-sync";
 
 export function useAccountPage() {
   const { message } = App.useApp();
@@ -49,6 +54,7 @@ export function useAccountPage() {
   const { t: tc } = useTranslation("common");
   const queryClient = useQueryClient();
   const [profileForm] = Form.useForm();
+  const preserveProfileThroughRefetch = useRef(false);
   const [realNameForm] = Form.useForm();
   // SDK 注入 + metaInfo 采集是发起实名认证的前置阶段，按钮据此改文案。
   const [idvCollecting, setIdvCollecting] = useState(false);
@@ -121,14 +127,16 @@ export function useAccountPage() {
   // together so a successful write does not leave stale email/phone/name in
   // the form or top bar until a full page reload.
   const refreshAccountIdentity = async () => {
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ["user"] }),
-      queryClient.invalidateQueries({ queryKey: ["users"] }),
-      queryClient.invalidateQueries({ queryKey: ["auth", "account"] }),
-      queryClient.invalidateQueries({ queryKey: queryKeys.session.all }),
-      queryClient.invalidateQueries({ queryKey: ["session", "current"] }),
-    ]);
+    await invalidateProfileIdentityCaches(queryClient, { includeSession: true });
   };
+
+  useProfileIdentitySync({
+    userId,
+    queryClient,
+    form: profileForm,
+    preserveFormRef: preserveProfileThroughRefetch,
+    includeSession: true,
+  });
 
   // After the hosted provider flow redirects back, resume the pending
   // verification: the shared hook polls the read endpoint (which refreshes from
@@ -145,7 +153,9 @@ export function useAccountPage() {
       return updateOwnProfile(values);
     },
     onSuccess: async () => {
+      preserveProfileThroughRefetch.current = false;
       message.success(t("account.profileUpdated"));
+      publishProfileSync(userId);
       await refreshAccountIdentity();
     },
     onError: (error) => {
@@ -386,6 +396,7 @@ export function useAccountPage() {
     radiusProvidersQuery,
     radiusProviderOptions,
     profileForm,
+    preserveProfileThroughRefetch,
     realNameForm,
     idvCollecting,
     updateProfileMutation,

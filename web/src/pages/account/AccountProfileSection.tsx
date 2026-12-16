@@ -9,6 +9,7 @@ import type { UseMutationResult } from "@tanstack/react-query";
 import { CountryCodeSelect } from "@/shared/ui/CountryCodeSelect";
 import { normalizeIsoCountryCode, toDialCode } from "@/shared/ui/country-data";
 import { toPhoneFieldValue } from "@/features/profile/profile-values";
+import { clearTouchedFields } from "@/features/profile/profile-sync";
 import { FormSection } from "@/shared/ui/FormSection";
 import { isHttpError } from "@/shared/api/http";
 import { applyServerFieldErrors, buildServerFieldResolver } from "@/shared/lib/server-error";
@@ -23,6 +24,7 @@ type AccountProfileSectionProps = {
   account: AuthAccountContext | undefined;
   user: UserDetail | undefined;
   profileForm: ReturnType<typeof Form.useForm>[0];
+  preserveFormThroughRefetch?: { current: boolean };
   updateProfileMutation: UseMutationResult<void, Error, UpdateUserProfilePayload>;
   /** 组织级账户项规则；仅明确为空配置时全部字段可见可编辑。 */
   accountItems?: AccountItem[];
@@ -34,6 +36,7 @@ export function AccountProfileSection({
   account,
   user,
   profileForm,
+  preserveFormThroughRefetch,
   updateProfileMutation,
   accountItems,
   accountItemsError = false,
@@ -66,6 +69,7 @@ export function AccountProfileSection({
 
   useEffect(() => {
     if (!user) return;
+    if (preserveFormThroughRefetch?.current && profileForm.isFieldsTouched()) return;
     const profile = user.profile;
     const profileCountryCode = typeof profile.countryCode === "string" ? profile.countryCode : "";
     const storedPhone = typeof profile.phone === "string" ? profile.phone : user.phone;
@@ -86,7 +90,19 @@ export function AccountProfileSection({
       bio: profile.bio ?? "",
       language: profile.language ?? "",
     });
-  }, [user, profileForm]);
+    clearTouchedFields(profileForm, [
+      "displayName",
+      "email",
+      "phone",
+      "countryCode",
+      "region",
+      "location",
+      "gender",
+      "birthday",
+      "bio",
+      "language",
+    ]);
+  }, [user, profileForm, preserveFormThroughRefetch]);
 
   return (
     <>

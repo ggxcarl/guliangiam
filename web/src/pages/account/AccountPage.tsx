@@ -47,6 +47,7 @@ export default function AccountPage() {
                 account={state.account}
                 user={state.user}
                 profileForm={state.profileForm}
+                preserveFormThroughRefetch={state.preserveProfileThroughRefetch}
                 updateProfileMutation={state.updateProfileMutation}
                 accountItems={state.accountItems}
                 accountItemsError={state.orgSettingsError}
