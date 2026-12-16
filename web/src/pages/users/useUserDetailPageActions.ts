@@ -86,6 +86,8 @@ type UseUserDetailPageActionsParams = {
    * 同一时刻只有一个 Tab 挂载（Tabs destroyOnHidden），校验范围自然收敛到当前 Tab。
    */
   form: FormInstance<UserDetailFormValues>;
+  /** False for ordinary users:write roles; never submit the legacy admin flag. */
+  canAdminUsers: boolean;
 };
 
 const EMPTY_NEW_IDENTITY: NewIdentityValues = {
@@ -149,6 +151,7 @@ export function useUserDetailPageActions({
   groupList,
   returnPath,
   form,
+  canAdminUsers,
 }: UseUserDetailPageActionsParams) {
   const navigate = useNavigate();
   const { message } = App.useApp();
@@ -287,7 +290,8 @@ export function useUserDetailPageActions({
         for (const current of plan) {
           stage = current;
           if (current === "users") {
-            await updateUser(id!, buildUserUpdatePayload(values, user), user?.organizationId);
+            const updateValues = canAdminUsers ? values : { ...values, isAdmin: undefined };
+            await updateUser(id!, buildUserUpdatePayload(updateValues, user), user?.organizationId);
           } else if (current === "profile") {
             await updateUserProfile(
               id!,
@@ -483,7 +487,8 @@ export function useUserDetailPageActions({
 
   /** 当前 Tab 的主阶段固定执行，其余阶段只在整份 store 里确实有改动时补发。 */
   const resolveSavePlan = (always: SaveStage | null, values: UserDetailFormValues): SaveStage[] => {
-    const usersDirty = hasUserUpdateChanges(buildUserUpdatePayload(values, user));
+    const updateValues = canAdminUsers ? values : { ...values, isAdmin: undefined };
+    const usersDirty = hasUserUpdateChanges(buildUserUpdatePayload(updateValues, user));
     const settingsDirty = hasUserSettingsChanges(values, customProperties, user);
     const credentialsDirty = hasCredentialChanges(values, user);
     const collectionsDirty = collectionsBaseline !== JSON.stringify(collectionsPayload());

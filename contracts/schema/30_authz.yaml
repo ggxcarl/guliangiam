@@ -401,6 +401,39 @@ fk_constraints:
 - column: enforcer_id
   ref_table: guliangiam.enforcers
   on_delete: CASCADE
+# V32 only: upgrade existing built-in-admin role grants with the independently
+# required users/admin capability. This is deliberately conditional on the
+# seeded role/enforcer existing. On a fresh database V32 runs before data V1
+# and inserts zero rows; explicit --seed/-seed replays this same idempotent
+# statement after seeding, without changing the immutable data V1 checksum.
+# No broad wildcard or tenant-wide role expansion is performed.
+migration_dml:
+  versions: [32]
+  name: casbin_users_admin_backfill
+  postgresql:
+    up: |
+      INSERT INTO guliangiam.casbin_rules (id, enforcer_id, ptype, v0, v1, v2, v3)
+      SELECT gen_random_uuid(), e.id, 'p', 'built-in-admin', 'built-in', 'users', 'admin'
+      FROM guliangiam.enforcers e
+      JOIN guliangiam.organizations o ON o.id = e.organization_id AND o.slug = 'built-in'
+      WHERE e.name = 'built-in-enforcer'
+        AND EXISTS (
+          SELECT 1 FROM guliangiam.roles r
+          WHERE r.organization_id = o.id AND r.name = 'built-in-admin'
+        )
+      ON CONFLICT DO NOTHING;
+    down: |
+      DELETE FROM guliangiam.casbin_rules cr
+      USING guliangiam.enforcers e, guliangiam.organizations o
+      WHERE cr.enforcer_id = e.id
+        AND e.organization_id = o.id
+        AND o.slug = 'built-in'
+        AND e.name = 'built-in-enforcer'
+        AND cr.ptype = 'p'
+        AND cr.v0 = 'built-in-admin'
+        AND cr.v1 = 'built-in'
+        AND cr.v2 = 'users'
+        AND cr.v3 = 'admin';
 ---
 table_name: guliangiam.resources
 pk: id

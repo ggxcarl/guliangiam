@@ -96,9 +96,9 @@ iam:
     frontend_prefix: "app"
     scenario: "应用管理：GET=read，POST/PATCH=write，DELETE=delete（运行时按 DELETE → delete 判定；前端 action 前缀为 app）"
   users:
-    actions: [read, write, delete, "password:reset"]
+    actions: [read, write, delete, admin, "password:reset"]
     frontend_prefix: "users"
-    scenario: "用户管理：创建、资料、状态、MFA、会话与 Passkey/信任设备的读与写；DELETE=delete；POST /users/{id}/set-password 使用独立权限点 users:password:reset，users:write 不再可改口令；前缀与路由声明同为复数 users"
+    scenario: "用户管理：创建、资料、状态、MFA、会话与 Passkey/信任设备的读与写；DELETE=delete；is_admin 的创建、设置与撤销必须额外通过 users:admin（Casbin users/admin），users:write 不能隐式授予该兼容管理员标志；POST /users/{id}/set-password 使用独立权限点 users:password:reset，users:write 不再可改口令；前缀与路由声明同为复数 users"
   organizations:
     actions: [read, write, delete]
     frontend_prefix: "organizations"

@@ -10,8 +10,12 @@ import (
 )
 
 type PatchUserCommand struct {
-	OrganizationID      string
-	ID                  string
+	OrganizationID string
+	ID             string
+	// ActorID is the authenticated operator from the transport session. It is
+	// used only for the self-demotion guard; audit attribution falls back to
+	// the trusted actor context when this is empty.
+	ActorID             string
 	ExternalID          *string
 	SignupApplicationID *string
 	UserType            *string
@@ -57,7 +61,8 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 		return apperrors.NewPreconditionRequired("user patch requires a revision precondition")
 	}
 
-	return runInTx(ctx, s.UOW, func(ctx context.Context, tx appuow.UnitOfWork) error {
+	var adminAccessChanged bool
+	if err := runInTx(ctx, s.UOW, func(ctx context.Context, tx appuow.UnitOfWork) error {
 		// Ownership is decided before any mutation, so a cross-tenant request
 		// leaves no write and no audit record behind.
 		user, err := tx.Users().GetByIDForOrganization(ctx, command.ID, command.OrganizationID)
@@ -70,6 +75,29 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 			// 重取后可直接重试；409 仅保留给唯一约束等非版本冲突。
 			return apperrors.NewWithMeta(apperrors.CodePreconditionFailed,
 				"user revision mismatch", map[string]any{"revision": user.Revision})
+		}
+
+		demotingAdmin := command.IsAdmin != nil && user.IsAdmin && !*command.IsAdmin
+		deactivatingAdmin := patchDeactivatesActiveAdmin(user, command)
+		if demotingAdmin && effectiveActorID(ctx, command.ActorID) == user.ID {
+			return apperrors.NewForbidden("administrators cannot revoke their own admin flag")
+		}
+		if demotingAdmin || deactivatingAdmin {
+			guard, err := lockAdminFlagMutation(ctx, tx, user.OrganizationID)
+			if err != nil {
+				return err
+			}
+			if err := rejectIfLastActiveAdmin(ctx, guard, user); err != nil {
+				return err
+			}
+			adminAccessChanged = true
+		} else if command.IsAdmin != nil && user.IsAdmin != *command.IsAdmin {
+			// Granting admin also takes the same lock so a concurrent last-admin
+			// count can never race with a newly granted administrator.
+			if _, err := lockAdminFlagMutation(ctx, tx, user.OrganizationID); err != nil {
+				return err
+			}
+			adminAccessChanged = true
 		}
 
 		wasDeactivated := userDeactivated(user)
@@ -223,7 +251,18 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+
+	if adminAccessChanged && s.PermissionCacheInvalidator != nil {
+		// The flag changes both frontend permissions and the auth service's
+		// IsAdmin branch. A full invalidation also covers an operator changing
+		// another account while avoiding a second organization lookup after
+		// commit; the TTL remains the fallback for multi-process deployments.
+		s.PermissionCacheInvalidator.InvalidateAllPermissionCaches()
+	}
+	return nil
 }
 
 // userDeactivated mirrors the login admission rule: empty/active may sign in;

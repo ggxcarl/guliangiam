@@ -7,6 +7,7 @@ import (
 
 	"github.com/guliangiam/guliangiam/internal/app/jml"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	appusers "github.com/guliangiam/guliangiam/internal/app/users"
 	"github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
@@ -309,6 +310,9 @@ func (s Service) DeleteUser(ctx context.Context, orgID, id string) error {
 		if user.OrganizationID != orgID {
 			return apperrors.NewNotFound("user not found")
 		}
+		if err := appusers.RejectLastActiveAdminDeactivation(ctx, tx, user); err != nil {
+			return err
+		}
 
 		now := s.Clock.Now()
 		user.IsForbidden = true
@@ -354,6 +358,14 @@ func (s Service) persistUserWithProfile(ctx context.Context, user *users.User, o
 
 	err := s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
 		repo := tx.Users()
+		if !user.CanLogin() {
+			// user already contains the requested forbidden/status change, so
+			// the guard reloads the persisted row instead of treating it as an
+			// already-inactive administrator and skipping the check.
+			if err := appusers.RejectLastActiveAdminDeactivation(ctx, tx, user); err != nil {
+				return err
+			}
+		}
 		if err := repo.UpdateForOrganization(ctx, user, orgID); err != nil {
 			return err
 		}

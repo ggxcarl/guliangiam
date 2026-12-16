@@ -43,9 +43,11 @@ func TestPGHTTPPlatformAdminGovernanceAllScopeAndSelfProtection(t *testing.T) {
 	}
 
 	const (
-		orgID        = "01a0ea76-0c00-7000-8000-000000000001"
-		appID        = "01a0ea76-0c00-7000-8000-000000000002"
-		enforcerID   = "01a0ea76-0c00-7000-8000-000000000005"
+		orgID        = "01a0ea76-0c00-7000-8000-000000000101"
+		orgSlug      = "pg-governance-verify"
+		appID        = "01a0ea76-0c00-7000-8000-000000000102"
+		modelID      = "01a0ea76-0c00-7000-8000-000000000104"
+		enforcerID   = "01a0ea76-0c00-7000-8000-000000000105"
 		actorUser    = "01a0ea76-0c00-7000-8000-00000000f040"
 		otherUser    = "01a0ea76-0c00-7000-8000-00000000f041"
 		actorAdmin   = "01a0ea76-0c00-7000-8000-00000000f043"
@@ -92,6 +94,11 @@ func TestPGHTTPPlatformAdminGovernanceAllScopeAndSelfProtection(t *testing.T) {
 			{`DELETE FROM guliangiam.user_credentials WHERE user_id = ANY($1::uuid[])`, []any{userIDs}},
 			{`DELETE FROM guliangiam.user_profiles WHERE user_id = ANY($1::uuid[])`, []any{userIDs}},
 			{`DELETE FROM guliangiam.users WHERE id = ANY($1::uuid[])`, []any{userIDs}},
+			{`DELETE FROM guliangiam.casbin_rules WHERE enforcer_id=$1::uuid`, []any{enforcerID}},
+			{`DELETE FROM guliangiam.enforcers WHERE id=$1::uuid AND organization_id=$2::uuid`, []any{enforcerID, orgID}},
+			{`DELETE FROM guliangiam.models WHERE id=$1::uuid AND organization_id=$2::uuid`, []any{modelID, orgID}},
+			{`DELETE FROM guliangiam.applications WHERE id=$1::uuid AND organization_id=$2::uuid`, []any{appID, orgID}},
+			{`DELETE FROM guliangiam.organizations WHERE id=$1::uuid AND slug=$2`, []any{orgID, orgSlug}},
 		}
 		for _, statement := range statements {
 			if _, err := tx.Exec(cleanupCtx, statement.query, statement.args...); err != nil {
@@ -105,6 +112,20 @@ func TestPGHTTPPlatformAdminGovernanceAllScopeAndSelfProtection(t *testing.T) {
 	}
 	cleanup()
 	t.Cleanup(cleanup)
+
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.organizations (id,slug,display_name,status)
+		VALUES ($1,$2,'PG Governance Verify','active')`, orgID, orgSlug)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.applications
+		(id,organization_id,slug,display_name,category,app_type,status,client_id)
+		VALUES ($1,$2,'pg-governance-app','PG Governance App','identity','web','active','pg-governance-client')`, appID, orgID)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.models (id,organization_id,name,display_name,model_text)
+		VALUES ($1,$2,'pg-governance-model','PG Governance Model',$3)`, modelID, orgID, roleVerifyModel)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.enforcers (id,organization_id,name,display_name,model_id,is_enabled)
+		VALUES ($1,$2,'pg-governance-enforcer','PG Governance Enforcer',$3,true)`, enforcerID, orgID, modelID)
+	require.NoError(t, err)
 
 	hash, err := cred.NewArgon2idProvider().Hash(testPassword)
 	require.NoError(t, err)
@@ -128,7 +149,7 @@ func TestPGHTTPPlatformAdminGovernanceAllScopeAndSelfProtection(t *testing.T) {
 			VALUES ($1,$2,'all','{}',NOW()+INTERVAL '1 hour',$3,NOW(),true)`, fixture.scopeID, fixture.adminID, fixture.userID)
 		require.NoError(t, err)
 		_, err = pool.Exec(ctx, `INSERT INTO guliangiam.casbin_rules (id,enforcer_id,ptype,v0,v1,v2,v3)
-			VALUES ($1,$2,'p',$3,'built-in','*','*')`, fixture.ruleID, enforcerID, fixture.username)
+			VALUES ($1,$2,'p',$3,$4,'*','*')`, fixture.ruleID, enforcerID, fixture.username, orgSlug)
 		require.NoError(t, err)
 	}
 
@@ -138,6 +159,9 @@ func TestPGHTTPPlatformAdminGovernanceAllScopeAndSelfProtection(t *testing.T) {
 	t.Setenv("APP_ENV", "development")
 	t.Setenv("AUTO_MIGRATE", "false")
 	t.Setenv("AUTO_SEED", "false")
+	// This fixture intentionally creates only its own organization, not the
+	// full seed baseline; startup integrity is covered by dedicated tests.
+	t.Setenv("BOOTSTRAP_INTEGRITY_STRICT", "false")
 	runtime, err := NewRuntimeFromEnv(ctx)
 	require.NoError(t, err)
 	t.Cleanup(runtime.Close)
@@ -149,7 +173,7 @@ func TestPGHTTPPlatformAdminGovernanceAllScopeAndSelfProtection(t *testing.T) {
 	client := &http.Client{Jar: jar, Timeout: 20 * time.Second}
 	csrf := primeCSRFCookie(t, client, server.URL)
 	payload, err := json.Marshal(map[string]string{
-		"applicationId": appID, "organizationSlug": "built-in",
+		"applicationId": appID, "organizationSlug": orgSlug,
 		"username": actorName, "password": testPassword,
 	})
 	require.NoError(t, err)
@@ -168,7 +192,7 @@ func TestPGHTTPPlatformAdminGovernanceAllScopeAndSelfProtection(t *testing.T) {
 	otherClient := &http.Client{Jar: otherJar, Timeout: 20 * time.Second}
 	otherCSRF := primeCSRFCookie(t, otherClient, server.URL)
 	otherPayload, err := json.Marshal(map[string]string{
-		"applicationId": appID, "organizationSlug": "built-in",
+		"applicationId": appID, "organizationSlug": orgSlug,
 		"username": otherName, "password": testPassword,
 	})
 	require.NoError(t, err)

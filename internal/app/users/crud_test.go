@@ -122,6 +122,8 @@ type mockUserRepo struct {
 	deletePasswordHistoryBeyondFn func(ctx context.Context, userID string, keepCount int) error
 	getByProviderIdentityFn       func(ctx context.Context, providerID, subject string) (*userdomain.User, error)
 	updateCollectionsFn           func(ctx context.Context, userID, organizationID string, collections userdomain.UserCollections) error
+	lockAdminFlagFn               func(ctx context.Context, organizationID string) error
+	countActiveAdminsFn           func(ctx context.Context, organizationID string) (int64, error)
 }
 
 func (r *mockUserRepo) GetByID(ctx context.Context, id string) (*userdomain.User, error) {
@@ -142,6 +144,20 @@ func (r *mockUserRepo) GetByIDForOrganization(ctx context.Context, id, organizat
 
 // LockByID 是会话记账用的行级锁；本测试不经过并发会话策略，占位即可。
 func (r *mockUserRepo) LockByID(context.Context, string) error { return nil }
+
+func (r *mockUserRepo) LockAdminFlagMutations(ctx context.Context, organizationID string) error {
+	if r.lockAdminFlagFn != nil {
+		return r.lockAdminFlagFn(ctx, organizationID)
+	}
+	return nil
+}
+
+func (r *mockUserRepo) CountActiveAdmins(ctx context.Context, organizationID string) (int64, error) {
+	if r.countActiveAdminsFn != nil {
+		return r.countActiveAdminsFn(ctx, organizationID)
+	}
+	return 2, nil
+}
 
 func (r *mockUserRepo) GetByUsername(ctx context.Context, organizationID, username string) (*userdomain.User, error) {
 	if r.getByUsernameFn != nil {

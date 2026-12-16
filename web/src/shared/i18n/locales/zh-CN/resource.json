@@ -551,7 +551,7 @@
     "trustedDeviceStatusRevoked": "已撤销",
     "trustedDeviceStatusExpired": "已过期",
     "propertiesOwnerHint": "共 {{count}} 个自定义属性，请到「属性」页签统一编辑，避免两个页签重复维护。",
-    "adminHint": "管理员可绕过基于角色的权限校验。",
+    "adminHint": "用于控制台权限投影和兼容流程的历史管理员标志。修改需要 users:admin；禁止自我降权，也不能移除最后一个活跃管理员。",
     "contactVerification": "联系方式验证",
     "contactVerificationDesc": "验证码只会发送到账号已保存的邮箱或手机号；如需验证新联系方式，请先修改资料并保存。",
     "manageProviders": "管理身份提供商",

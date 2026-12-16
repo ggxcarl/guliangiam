@@ -498,7 +498,7 @@
     "trustedDeviceStatusRevoked": "失効済み",
     "trustedDeviceStatusExpired": "期限切れ",
     "propertiesOwnerHint": "カスタムプロパティ {{count}} 件。「プロパティ」タブで編集してください。",
-    "adminHint": "Administrators bypass role-based permission checks.",
+    "adminHint": "Legacy administrator flag for console permission projection and compatible flows. Changing it requires users:admin; self-revocation and removing the last active administrator are rejected.",
     "contactVerification": "Contact verification",
     "contactVerificationDesc": "Verification codes are sent to the saved email or phone only. Update and save the profile before verifying a new contact.",
     "manageProviders": "Manage providers",

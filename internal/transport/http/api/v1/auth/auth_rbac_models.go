@@ -108,6 +108,14 @@ func PrincipalModel(principalType string) string {
 // super-admin "*"/"*" policy may match. It is selected per route through
 // PermissionConfig.RestrictWildcardPolicies; ordinary routes keep the default
 // wildcard semantics.
+//
+// RestrictedPrincipalModel exposes the same exact-grant matcher to narrow PEPs for
+// sensitive field-level capabilities (for example users:admin) that must not
+// be satisfied by a broad object/action wildcard.
+func RestrictedPrincipalModel(principalType string) string {
+	return restrictedPermissionModel(principalType)
+}
+
 func restrictedPermissionModel(principalType string) string {
 	orgMatcher := "r.org == p.org"
 	roleDomain := "r.org"

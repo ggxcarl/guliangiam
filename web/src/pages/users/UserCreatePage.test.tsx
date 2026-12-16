@@ -8,8 +8,13 @@ import { createTestQueryClient } from "@/test-utils/render";
 import { useSessionStore } from "@/features/session/session-store";
 import UserCreatePage from "./UserCreatePage";
 
-const { mockCreateUser } = vi.hoisted(() => ({
+const { mockCreateUser, mockHasAction } = vi.hoisted(() => ({
   mockCreateUser: vi.fn<(payload: Record<string, unknown>) => Promise<unknown>>(),
+  mockHasAction: vi.fn<(action: string) => boolean>((action) => action === "users:admin"),
+}));
+
+vi.mock("@/shared/hooks/usePermissions", () => ({
+  usePermissions: () => ({ hasAction: mockHasAction }),
 }));
 
 vi.mock("react-i18next", () => ({
@@ -100,6 +105,7 @@ async function fillRequiredFields(username: string, displayName: string) {
 describe("UserCreatePage password", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockHasAction.mockImplementation((action: string) => action === "users:admin");
     localStorage.clear();
     mockCreateUser.mockResolvedValue({ id: "user-1" });
     useSessionStore.setState({
@@ -236,6 +242,7 @@ const CREATE_FORM_FIELDS = [
 describe("UserCreatePage sections", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mockHasAction.mockImplementation((action: string) => action === "users:admin");
     localStorage.clear();
     mockCreateUser.mockResolvedValue({ id: "user-1" });
     useSessionStore.setState({

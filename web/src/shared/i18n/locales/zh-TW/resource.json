@@ -498,7 +498,7 @@
     "trustedDeviceStatusRevoked": "已撤銷",
     "trustedDeviceStatusExpired": "已過期",
     "propertiesOwnerHint": "共 {{count}} 個自訂屬性，請到「屬性」頁籤統一編輯，避免兩個頁籤重複維護。",
-    "adminHint": "管理員可繞過基於角色的權限校驗。",
+    "adminHint": "用於主控台權限投影和相容流程的歷史管理員標誌。修改需要 users:admin；禁止自我降權，也不能移除最後一個活躍管理員。",
     "contactVerification": "聯絡方式驗證",
     "contactVerificationDesc": "驗證碼只會傳送到帳號已儲存的電子郵件或手機號；如需驗證新聯絡方式，請先修改資料並儲存。",
     "manageProviders": "管理身分提供者",

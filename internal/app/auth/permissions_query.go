@@ -431,7 +431,7 @@ func (s *Service) InvalidateAllPermissionCaches() {
 func adminPermissionSet() *UserPermissionSet {
 	actions := []string{
 		// IAM core
-		"users:read", "users:write", "users:delete", "users:password:reset",
+		"users:read", "users:write", "users:delete", "users:admin", "users:password:reset",
 		"organizations:read", "organizations:write", "organizations:delete",
 		"b2b:read", "b2b:write",
 		"app:read", "app:write", "app:delete",

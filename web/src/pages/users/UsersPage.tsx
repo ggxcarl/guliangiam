@@ -230,10 +230,15 @@ export default function UsersPage() {
         dataIndex: "isAdmin",
         width: 80,
         render: (isAdmin: boolean, record: UserListItem) => (
-          <PermissionGuard action="users:write" resource="users" fallback={null}>
+          <PermissionGuard
+            action="users:admin"
+            resource="users"
+            fallback={isAdmin ? <Tag color="gold">{tr("yes")}</Tag> : null}
+          >
             <Switch
               size="small"
               checked={isAdmin}
+              disabled={record.id === account?.id || record.username === account?.name}
               title={`${tr("user.isAdmin")}: ${record.username}`}
               loading={
                 toggleAdminMutation.isPending && toggleAdminMutation.variables?.userId === record.id
@@ -362,6 +367,7 @@ export default function UsersPage() {
       hoverPrefetch,
       optimisticUserStatus,
       prefetchUserDetail,
+      account?.id,
       account?.name,
       isProtected,
     ],

@@ -22,6 +22,8 @@ interface UserBasicTabProps {
   userId?: string;
   organizationId?: string;
   currentCountryCode?: string;
+  canAdminUsers?: boolean;
+  isSelf?: boolean;
   fieldPermissions?: AccountItemsMap;
   /** 联系方式重置/验证成功后回调：刷新页面数据以同步 verified 标记。 */
   onContactUpdated?: () => void;
@@ -35,6 +37,8 @@ export default function UserBasicTab({
   userId,
   organizationId,
   currentCountryCode,
+  canAdminUsers = false,
+  isSelf = false,
   fieldPermissions = {},
   onContactUpdated,
 }: UserBasicTabProps) {
@@ -296,7 +300,7 @@ export default function UserBasicTab({
           )}
           {/* 管理员开关从「账号与权限」合并至此：与 userType 同属账号身份，
               避免两处都能改管理员属性。 */}
-          {isFieldVisible(fp, "User type") && (
+          {canAdminUsers && isFieldVisible(fp, "User type") && (
             <Col xs={24} sm={12} md={12}>
               <Form.Item
                 label={t("isAdmin", "Administrator")}
@@ -304,10 +308,10 @@ export default function UserBasicTab({
                 valuePropName="checked"
                 extra={t("resource:user.adminHint", {
                   defaultValue:
-                    "Administrators bypass role checks and can manage every tenant resource.",
+                    "Legacy administrator flag for console permission projection and compatible flows. Changing it requires users:admin; self-revocation and removing the last active administrator are rejected.",
                 })}
               >
-                <Switch disabled={isFieldDisabled(fp, "User type")} />
+                <Switch disabled={isSelf || isFieldDisabled(fp, "User type")} />
               </Form.Item>
             </Col>
           )}

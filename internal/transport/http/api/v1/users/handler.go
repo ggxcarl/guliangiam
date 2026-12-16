@@ -27,6 +27,14 @@ type Handler struct {
 	// AuthService backs the trusted-device admin sub-resource. Nil only in
 	// tests that never exercise those routes.
 	AuthService *appauth.Service
+	// Authorization backs the field-level users:admin decision for isAdmin.
+	// Nil fails closed only when a request actually changes that flag.
+	Authorization authtransport.AuthorizationPDP
+	// AdminFlagOrganizations resolves the target organization's slug for a
+	// platform administrator's explicit cross-tenant request. The Casbin
+	// enforcer and r.dom must both identify that target; the session's own
+	// organization slug must not be reused as the target domain.
+	AdminFlagOrganizations AdminFlagOrganizationReader
 }
 
 // operatorID returns the authenticated session's user id, or "" for system
@@ -65,6 +73,9 @@ func (h Handler) Get(ctx context.Context, request GetUserRequest) (*UserResponse
 
 func (h Handler) Create(ctx context.Context, request CreateUserRequest) (*CreateUserResponse, error) {
 	command := request.toCommand()
+	if err := h.authorizeCreateAdminFlag(ctx, command.OrganizationID, command.IsAdmin); err != nil {
+		return nil, err
+	}
 	user, err := h.Service.CreateUser(ctx, appusers.CreateUserWithProfileCommand{
 		CreateUserCommand: appusers.CreateUserCommand{
 			OrganizationID: command.OrganizationID,
@@ -121,8 +132,12 @@ func (h Handler) Create(ctx context.Context, request CreateUserRequest) (*Create
 }
 
 func (h Handler) Patch(ctx context.Context, organizationID, id string, request PatchUserRequest) error {
+	if err := h.authorizePatchAdminFlag(ctx, organizationID, id, request.IsAdmin); err != nil {
+		return err
+	}
 	command := request.toCommand(id)
 	command.OrganizationID = organizationID
+	command.ActorID = operatorID(ctx)
 	return h.Service.PatchUser(ctx, command)
 }
 

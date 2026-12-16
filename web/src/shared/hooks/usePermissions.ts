@@ -102,6 +102,7 @@ export const ADMIN_FULL_PERMISSIONS: UserPermissionSet = {
     "users:read",
     "users:write",
     "users:delete",
+    "users:admin",
     "users:password:reset",
     "organizations:read",
     "organizations:write",

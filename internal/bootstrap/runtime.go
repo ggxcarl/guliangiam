@@ -69,6 +69,7 @@ import (
 	aigatewaydomain "github.com/guliangiam/guliangiam/internal/domain/aigateway"
 	domainauth "github.com/guliangiam/guliangiam/internal/domain/auth"
 	domainidem "github.com/guliangiam/guliangiam/internal/domain/idempotency"
+	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	domainradius "github.com/guliangiam/guliangiam/internal/domain/radius"
 	"github.com/guliangiam/guliangiam/internal/infra/captcha"
 	"github.com/guliangiam/guliangiam/internal/infra/casbin"
@@ -380,6 +381,26 @@ type LifecycleConfig struct {
 	FederationJWKSCache interface{ Close() }
 }
 
+type adminFlagOrganizationReader struct {
+	repo orgdomain.Repository
+}
+
+func (r adminFlagOrganizationReader) GetByID(ctx context.Context, id string) (*usertransport.AdminFlagOrganization, error) {
+	organization, err := r.repo.GetByID(ctx, id)
+	if err != nil || organization == nil {
+		return nil, err
+	}
+	return &usertransport.AdminFlagOrganization{ID: organization.ID, Slug: organization.Slug}, nil
+}
+
+func (r adminFlagOrganizationReader) GetBySlug(ctx context.Context, slug string) (*usertransport.AdminFlagOrganization, error) {
+	organization, err := r.repo.GetBySlug(ctx, slug)
+	if err != nil || organization == nil {
+		return nil, err
+	}
+	return &usertransport.AdminFlagOrganization{ID: organization.ID, Slug: organization.Slug}, nil
+}
+
 // Runtime is the top-level application runtime, composing sub-structures by responsibility.
 type Runtime struct {
 	DB         DBConfig
@@ -603,6 +624,11 @@ func NewRuntime(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, driver
 		riskService, actionsService, meteringService, igaService, workloadService, webhookeventsService, idvStoreService,
 		scopeAuthorizer, unitOfWork,
 	)
+	// Field-level is_admin decisions share the route-level Casbin/JIT PDP.
+	// The organization UOW supplies the target slug for cross-tenant platform
+	// decisions; no request-supplied organization name is trusted.
+	handlers.UserHandler.Authorization = casbinManager
+	handlers.UserHandler.AdminFlagOrganizations = adminFlagOrganizationReader{repo: unitOfWork.Organizations()}
 
 	denialAudit := appauditdenial.NewRecorder(unitOfWork, clockProvider, uuidGenerator)
 	if provider, ok := sessionCache.(interface{ RedisClient() *redis.Client }); ok {

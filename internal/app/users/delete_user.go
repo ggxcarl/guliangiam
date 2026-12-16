@@ -42,6 +42,15 @@ func (s *Service) DeleteUser(ctx context.Context, command DeleteUserCommand) err
 		if err := assertCanManagePlatformAdmin(ctx, tx, command.ActorIsPlatformAdmin, user.ID); err != nil {
 			return err
 		}
+		if user.IsAdmin && !userDeactivated(user) {
+			guard, err := lockAdminFlagMutation(ctx, tx, user.OrganizationID)
+			if err != nil {
+				return err
+			}
+			if err := rejectIfLastActiveAdmin(ctx, guard, user); err != nil {
+				return err
+			}
+		}
 
 		organization, err := tx.Organizations().GetByID(ctx, user.OrganizationID)
 		if err != nil {

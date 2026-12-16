@@ -6,6 +6,7 @@ import (
 
 	"github.com/guliangiam/guliangiam/internal/app/jml"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	appusers "github.com/guliangiam/guliangiam/internal/app/users"
 	"github.com/guliangiam/guliangiam/internal/domain/groups"
 	domain "github.com/guliangiam/guliangiam/internal/domain/ldaps"
 	"github.com/guliangiam/guliangiam/internal/domain/users"
@@ -234,6 +235,16 @@ func (s Service) upsertLDAPUser(ctx context.Context, orgID, ldapProviderID strin
 		existingUser.Profile.Properties["ldapDN"] = mu.DN
 
 		return false, s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
+			if !wasDeactivated && !existingUser.CanLogin() {
+				// Directory disable is another active→inactive provisioning
+				// path. Reuse the last-active-administrator lock/count before
+				// any profile or aggregate write; the guard reloads the
+				// persisted row because existingUser already carries the new
+				// disabled status.
+				if err := appusers.RejectLastActiveAdminDeactivation(ctx, tx, existingUser); err != nil {
+					return err
+				}
+			}
 			if err := tx.Users().UpdateProfile(ctx, &existingUser.Profile); err != nil {
 				return apperrors.WrapInternal(err, "update user profile")
 			}
