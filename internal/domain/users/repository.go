@@ -81,6 +81,9 @@ type Repository interface {
 	// representations of the same shared number cannot each look unique.
 	CountLoginPhoneUsers(ctx context.Context, organizationID string, phones []string) (int64, error)
 	List(ctx context.Context, query ListQuery) ([]*User, int64, error)
+	// Create atomically persists the user aggregate, including profile,
+	// credentials and Identities. Callers must not insert those identities
+	// again after a successful Create.
 	Create(ctx context.Context, user *User) error
 	Update(ctx context.Context, user *User) error
 	// UpdateForOrganization persists the user aggregate only when it belongs to

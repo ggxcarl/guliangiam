@@ -2,13 +2,18 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	appuowmock "github.com/guliangiam/guliangiam/internal/app/uow/mock"
 	applicationdomain "github.com/guliangiam/guliangiam/internal/domain/applications"
+	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	providerdomain "github.com/guliangiam/guliangiam/internal/domain/providers"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	usersmock "github.com/guliangiam/guliangiam/internal/domain/users/mock"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	platformhttp "github.com/guliangiam/guliangiam/internal/platform/http"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -57,6 +62,48 @@ func TestSocialBindingRules(t *testing.T) {
 		[]string{"email", "phone", "name"},
 		socialBindingRules(&applicationdomain.ProviderItem{BindingRule: []string{" Email ", "PHONE", "name", ""}}),
 	)
+}
+
+func TestAutoRegisterSocialUserReturnsClassifiedConflictAndAggregateIdentity(t *testing.T) {
+	newFixture := func(createErr error) (*Service, *appuowmock.AuditUnitOfWork, *usersmock.MockRepository) {
+		ctrl := gomock.NewController(t)
+		uow := appuowmock.NewAuditUnitOfWork(ctrl)
+		repo := usersmock.NewMockRepository(ctrl)
+		uow.EXPECT().Users().Return(repo).AnyTimes()
+		svc := &Service{UUIDGenerator: fakeUUIDGenerator{fixedID: "01900000-0000-7000-8000-000000000042"}}
+		repo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(
+			func(_ context.Context, user *userdomain.User) error {
+				require.Len(t, user.Identities, 1, "the provider link must be part of Create")
+				assert.Equal(t, "provider-1", user.Identities[0].ProviderID)
+				assert.Equal(t, "external-subject", user.Identities[0].Subject)
+				return createErr
+			})
+		return svc, uow, repo
+	}
+	org := &orgdomain.Organization{ID: "org-1"}
+	info := &SocialUserInfo{ID: "external-subject", Email: "alice@example.test"}
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+
+	t.Run("email conflict remains a 409 through the outer login wrapper", func(t *testing.T) {
+		conflict := apperrors.NewWithMeta(apperrors.CodeConflict, "email already exists in this organization", map[string]any{"reason": "email_conflict", "field": "email"})
+		svc, uow, _ := newFixture(conflict)
+		user, err := svc.autoRegisterSocialUser(context.Background(), uow, org, "provider-1", "github", info, now, nil)
+		require.Error(t, err)
+		assert.Nil(t, user)
+		assert.True(t, errors.Is(err, conflict))
+		// Login wraps auto-registration once more. The shared HTTP classifier
+		// must still preserve the explicit email conflict instead of 500.
+		wrapped := apperrors.WrapInternal(err, "auto-register social user")
+		assert.Equal(t, 409, platformhttp.ClassifyError(wrapped).HTTPStatus())
+	})
+
+	t.Run("successful create needs no second identity write", func(t *testing.T) {
+		svc, uow, _ := newFixture(nil)
+		user, err := svc.autoRegisterSocialUser(context.Background(), uow, org, "provider-1", "github", info, now, nil)
+		require.NoError(t, err)
+		require.NotNil(t, user)
+		assert.Equal(t, "01900000-0000-7000-8000-000000000042", user.ID)
+	})
 }
 
 func TestMatchUserByEmailFailsClosedOnLegacyDuplicates(t *testing.T) {

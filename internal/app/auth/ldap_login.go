@@ -411,14 +411,9 @@ func (s *Service) autoRegisterLdapUser(ctx context.Context, tx appuow.UnitOfWork
 	if err := tx.Users().Create(ctx, user); err != nil {
 		return nil, apperrors.WrapInternal(err, "create user")
 	}
-	// Users().Create 只持久化用户聚合本身，不写 user_identities；必须在同一
-	// 登录事务内显式落 LDAP 身份链接，否则下次登录无法按 provider identity
-	// 命中，只能退化为按用户名匹配（用户名变更后会重复自动注册）。
-	for i := range user.Identities {
-		if err := tx.Users().CreateIdentity(ctx, &user.Identities[i]); err != nil {
-			return nil, apperrors.WrapInternal(err, "create LDAP user identity")
-		}
-	}
+	// user.Identities is part of the create aggregate: both production
+	// repositories insert it in the same transaction. Writing it again here
+	// would violate uq_identity_provider_subject.
 
 	return user, nil
 }

@@ -57,6 +57,59 @@ func cleanupIntegrationOrg(t *testing.T, db *sql.DB, orgID string) {
 	require.NoError(t, err)
 }
 
+func TestCreateUserPersistsIdentitiesAtomically_RealMySQL(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx := context.Background()
+	var database string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database))
+	if database == "guliangiam" || (!strings.Contains(database, "verify") && !strings.Contains(database, "integration")) {
+		t.Fatalf("refusing non-isolated database %q; use a dedicated *_verify or *_integration database", database)
+	}
+
+	orgID := uuid.NewString()
+	_, err := db.ExecContext(ctx, `INSERT INTO organizations (id, slug, display_name, status) VALUES (?, ?, 'Identity Atomicity Verify', 'active')`, orgID, "identity-"+orgID[:8])
+	require.NoError(t, err)
+	t.Cleanup(func() { cleanupIntegrationOrg(t, db, orgID) })
+
+	providerID := uuid.NewString()
+	subject := "external-" + uuid.NewString()[:12]
+	firstUserID := uuid.NewString()
+	now := time.Now().UTC()
+	repo := NewRepository(db)
+	first := &domain.User{
+		ID: firstUserID, OrganizationID: orgID, Username: "identity-" + firstUserID[:8],
+		UserType: "normal", Status: "active", CreatedAt: now, UpdatedAt: now, Revision: 1,
+		Profile: domain.UserProfile{UserID: firstUserID, Email: "first-" + firstUserID[:8] + "@example.test", Properties: map[string]any{}},
+		Identities: []domain.UserIdentity{{
+			ProviderID: providerID, IdentityType: "social", Subject: subject,
+			ProfileSnapshot: map[string]any{},
+		}},
+	}
+	require.NoError(t, repo.Create(ctx, first))
+	require.Equal(t, firstUserID, first.Identities[0].UserID)
+	require.NotEmpty(t, first.Identities[0].ID)
+	require.False(t, first.Identities[0].LinkedAt.IsZero())
+	var identityCount int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_identities WHERE user_id = ?`, firstUserID).Scan(&identityCount))
+	require.Equal(t, 1, identityCount)
+
+	secondUserID := uuid.NewString()
+	second := &domain.User{
+		ID: secondUserID, OrganizationID: orgID, Username: "identity-" + secondUserID[:8],
+		UserType: "normal", Status: "active", CreatedAt: now, UpdatedAt: now, Revision: 1,
+		Profile: domain.UserProfile{UserID: secondUserID, Email: "second-" + secondUserID[:8] + "@example.test", Properties: map[string]any{}},
+		Identities: []domain.UserIdentity{{
+			ProviderID: providerID, IdentityType: "social", Subject: subject,
+			ProfileSnapshot: map[string]any{},
+		}},
+	}
+	require.Error(t, repo.Create(ctx, second), "duplicate provider subject must reject the whole aggregate")
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE id = ?`, secondUserID).Scan(&identityCount))
+	require.Zero(t, identityCount, "user row must roll back when its identity insert fails")
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_profiles WHERE user_id = ?`, secondUserID).Scan(&identityCount))
+	require.Zero(t, identityCount, "profile row must roll back with the failed identity")
+}
+
 func TestIntegration_LegacyProfileValuesRoundTrip(t *testing.T) {
 	db := openIntegrationDB(t)
 	ctx := context.Background()

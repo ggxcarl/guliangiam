@@ -705,7 +705,9 @@ func (s *Service) autoRegisterSocialUser(ctx context.Context, tx appuow.UnitOfWo
 	}
 
 	if err := tx.Users().Create(ctx, user); err != nil {
-		return nil, apperrors.WrapInternal(err, "create user")
+		// Keep classified email/username conflicts intact for the transport
+		// error classifier; wrapping them in Internal turns a client 409 into 500.
+		return nil, err
 	}
 
 	if providerItem != nil {

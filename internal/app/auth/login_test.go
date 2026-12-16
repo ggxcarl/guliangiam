@@ -478,6 +478,11 @@ func (r *loginTestUserRepository) Create(ctx context.Context, user *userdomain.U
 		r.usersByOrg[user.OrganizationID] = make(map[string]*userdomain.User)
 	}
 	r.usersByOrg[user.OrganizationID][user.Username] = user
+	// Model the production repository contract: Create persists the complete
+	// user aggregate, including externally supplied identities.
+	for i := range user.Identities {
+		r.createdIdentities = append(r.createdIdentities, &user.Identities[i])
+	}
 	return nil
 }
 func (r *loginTestUserRepository) Update(ctx context.Context, user *userdomain.User) error {

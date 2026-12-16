@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 
 	mysqldriver "github.com/go-sql-driver/mysql"
+	"github.com/google/uuid"
 	domain "github.com/guliangiam/guliangiam/internal/domain/users"
 	mysqlshared "github.com/guliangiam/guliangiam/internal/infra/mysql/shared"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
@@ -83,6 +85,14 @@ func (r Repository) Create(ctx context.Context, user *domain.User) error {
 		}
 		if err := r.createCredentialsTx(ctx, tx, &user.Credentials); err != nil {
 			return err
+		}
+		for i := range user.Identities {
+			if user.Identities[i].UserID == "" {
+				user.Identities[i].UserID = user.ID
+			}
+			if err := r.createIdentityTx(ctx, tx, &user.Identities[i]); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -441,11 +451,31 @@ func (r Repository) ReplaceIdentities(ctx context.Context, userID string, identi
 }
 
 func (r Repository) CreateIdentity(ctx context.Context, identity *domain.UserIdentity) error {
+	return r.createIdentityTx(ctx, r.db, identity)
+}
+
+func (r Repository) createIdentityTx(ctx context.Context, tx mysqlshared.DBTX, identity *domain.UserIdentity) error {
+	if identity == nil {
+		return apperrors.NewInternal("user identity is required")
+	}
+	if identity.ID == "" {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return apperrors.WrapInternal(err, "generate user identity id")
+		}
+		identity.ID = id.String()
+	}
+	if identity.UserID == "" {
+		return apperrors.NewInternal("user identity user id is required")
+	}
+	if identity.LinkedAt.IsZero() {
+		identity.LinkedAt = time.Now().UTC()
+	}
 	profileSnapshot, err := mysqlshared.MarshalJSON(identity.ProfileSnapshot)
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, queryInsertUserIdentity,
+	_, err = tx.ExecContext(ctx, queryInsertUserIdentity,
 		identity.ID, identity.UserID, identity.ProviderID, identity.IdentityType,
 		identity.Subject, identity.ProviderAccount, profileSnapshot, identity.LinkedAt,
 	)

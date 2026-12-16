@@ -125,6 +125,69 @@ func TestUserProfileLegacyValues_RealPGRoundTrip(t *testing.T) {
 	require.Equal(t, "after unrelated edit", after.Profile.Bio)
 }
 
+func TestCreateUserPersistsIdentitiesAtomically_RealPG(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("POSTGRES_TEST_DSN"))
+	if dsn == "" {
+		t.Skip("POSTGRES_TEST_DSN is required for real PostgreSQL user-identity atomicity evidence")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+	var database string
+	require.NoError(t, pool.QueryRow(ctx, "SELECT current_database()").Scan(&database))
+	if database == "guliangiam" || (!strings.Contains(database, "integration") && !strings.Contains(database, "verify")) {
+		t.Fatalf("refusing non-isolated database %q; use a dedicated *_integration or *_verify database", database)
+	}
+
+	orgID := uuid.NewString()
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.organizations (id, slug, display_name) VALUES ($1, $2, 'Identity Atomicity Verify')`, orgID, "identity-"+orgID[:8])
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM guliangiam.users WHERE organization_id = $1`, orgID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM guliangiam.organizations WHERE id = $1`, orgID)
+	})
+
+	providerID := uuid.NewString()
+	subject := "external-" + uuid.NewString()[:12]
+	firstUserID := uuid.NewString()
+	now := time.Now().UTC()
+	repo := NewRepository(pool)
+	first := &domain.User{
+		ID: firstUserID, OrganizationID: orgID, Username: "identity-" + firstUserID[:8],
+		UserType: "normal", Status: "active", CreatedAt: now, UpdatedAt: now, Revision: 1,
+		Profile: domain.UserProfile{UserID: firstUserID, Email: "first-" + firstUserID[:8] + "@example.test"},
+		Identities: []domain.UserIdentity{{
+			ProviderID: providerID, IdentityType: "social", Subject: subject,
+			ProfileSnapshot: map[string]any{},
+		}},
+	}
+	require.NoError(t, repo.Create(ctx, first))
+	require.Equal(t, firstUserID, first.Identities[0].UserID, "Create must backfill the aggregate owner")
+	require.NotEmpty(t, first.Identities[0].ID)
+	require.False(t, first.Identities[0].LinkedAt.IsZero())
+	var identityCount int
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.user_identities WHERE user_id = $1`, firstUserID).Scan(&identityCount))
+	require.Equal(t, 1, identityCount)
+
+	secondUserID := uuid.NewString()
+	second := &domain.User{
+		ID: secondUserID, OrganizationID: orgID, Username: "identity-" + secondUserID[:8],
+		UserType: "normal", Status: "active", CreatedAt: now, UpdatedAt: now, Revision: 1,
+		Profile: domain.UserProfile{UserID: secondUserID, Email: "second-" + secondUserID[:8] + "@example.test"},
+		Identities: []domain.UserIdentity{{
+			ProviderID: providerID, IdentityType: "social", Subject: subject,
+			ProfileSnapshot: map[string]any{},
+		}},
+	}
+	require.Error(t, repo.Create(ctx, second), "duplicate provider subject must reject the whole aggregate")
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.users WHERE id = $1`, secondUserID).Scan(&identityCount))
+	require.Zero(t, identityCount, "user row must roll back when its identity insert fails")
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.user_profiles WHERE user_id = $1`, secondUserID).Scan(&identityCount))
+	require.Zero(t, identityCount, "profile row must roll back with the failed identity")
+}
+
 func TestUserRepository_Integration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")

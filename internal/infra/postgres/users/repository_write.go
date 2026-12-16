@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	domain "github.com/guliangiam/guliangiam/internal/domain/users"
 	"github.com/guliangiam/guliangiam/internal/infra/postgres/pgerror"
 	"github.com/guliangiam/guliangiam/internal/infra/postgres/shared"
@@ -82,6 +84,17 @@ func (r Repository) Create(ctx context.Context, user *domain.User) error {
 		// Create credentials within the same transaction
 		if err := r.createCredentialsTx(ctx, tx, &user.Credentials); err != nil {
 			return err
+		}
+		// Provisioning aggregates carry their external identities. Writing them
+		// here prevents a committed social/LDAP user with no provider link when
+		// a later standalone CreateIdentity fails.
+		for i := range user.Identities {
+			if user.Identities[i].UserID == "" {
+				user.Identities[i].UserID = user.ID
+			}
+			if err := r.createIdentityTx(ctx, tx, &user.Identities[i]); err != nil {
+				return err
+			}
 		}
 
 		return nil
@@ -378,11 +391,31 @@ func (r Repository) ReplaceIdentities(ctx context.Context, userID string, identi
 }
 
 func (r Repository) CreateIdentity(ctx context.Context, identity *domain.UserIdentity) error {
+	return r.createIdentityTx(ctx, r.db, identity)
+}
+
+func (r Repository) createIdentityTx(ctx context.Context, tx shared.DBTX, identity *domain.UserIdentity) error {
+	if identity == nil {
+		return apperrors.NewInternal("user identity is required")
+	}
+	if identity.ID == "" {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return apperrors.WrapInternal(err, "generate user identity id")
+		}
+		identity.ID = id.String()
+	}
+	if identity.UserID == "" {
+		return apperrors.NewInternal("user identity user id is required")
+	}
+	if identity.LinkedAt.IsZero() {
+		identity.LinkedAt = time.Now().UTC()
+	}
 	profileSnapshot, err := shared.MarshalJSON(identity.ProfileSnapshot)
 	if err != nil {
 		return err
 	}
-	_, err = r.db.Exec(ctx, queryInsertUserIdentity, identity.ID, identity.UserID, identity.ProviderID, identity.IdentityType, identity.Subject, identity.ProviderAccount, profileSnapshot, identity.LinkedAt)
+	_, err = tx.Exec(ctx, queryInsertUserIdentity, identity.ID, identity.UserID, identity.ProviderID, identity.IdentityType, identity.Subject, identity.ProviderAccount, profileSnapshot, identity.LinkedAt)
 	return err
 }
 
