@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-16 **feat(users/authz)：管理员标志独立授权与最后管理员保护**：创建或修改 `isAdmin` 必须额外通过精确匹配的 `users:admin`，普通 `users:write`/`users/*` 不再能隐式提权；自我降权和移除最后活跃管理员在用户 PATCH/DELETE、SCIM PUT/PATCH/DELETE、LDAP 停用路径统一由租户锁与当前读保护，授权拒绝写 `authz.users_admin_denied`。V32 仅为已存在的 built-in-admin 补 `users/admin`，显式 seed 后幂等重放；全新隔离 PG V1→V32+seed 与二次重放通过。真实 PG/MySQL 正负向、跨租户、JIT 与并发降权矩阵通过，多实例广播和剩余历史语义仍由 `OPEN-API-118` 跟踪。
+
 - 2026-12-16 **feat(auth/cache)：权限投影失效支持多实例广播**：配置 Redis 会话缓存时，角色、策略和 `is_admin` 变更在清空本地缓存后发布无载荷失效事件，其他实例订阅并清空完整权限投影；发布失败不回滚已提交业务写，5 分钟 TTL 继续兜底。双 Redis 客户端跨实例投递与本地清空回归通过，真实双后端进程 E2E 仍由 `OPEN-API-118` 跟踪。
 
 - 2026-12-16 **fix(auth/users)：社交账号绑定不再从重复联系方式中任意选号**：email 绑定先规范化并按可信组织统计，历史大小写重复或仓储异常一律 fail-closed；双方言用户列表新增白名单内的精确 email 查询，修复 `SearchField=email` 未被识别后退化为整租户列表、再在至多 100 行中区分大小写比较的问题。phone 绑定同样先统计共享号码并拒绝歧义，检查与资料写入锁串行。应用回归和真实 PG/MySQL 精确查询通过；完整社交协议 E2E 与历史存量处置仍由 `OPEN-API-109/116` 跟踪。
