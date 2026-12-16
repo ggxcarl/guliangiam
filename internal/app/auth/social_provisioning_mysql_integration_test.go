@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	mysqluow "github.com/guliangiam/guliangiam/internal/infra/mysql/uow"
 	platformdb "github.com/guliangiam/guliangiam/internal/platform/db"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
 )
 
@@ -88,4 +90,54 @@ func TestSocialAutoRegisterIdentityAndConflict_RealMySQL(t *testing.T) {
 	require.Equal(t, profilesBefore, profilesAfter)
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_identities WHERE provider_id = ? AND subject = ?`, providerID, secondInfo.ID).Scan(&identities))
 	require.Zero(t, identities)
+
+	raceEmail := "social-race-" + suffix + "@example.test"
+	tenantCtx := tenantctx.WithTenantScope(ctx, orgID, "", tenantctx.TenantFilterStrict)
+	start := make(chan struct{})
+	type raceResult struct {
+		info *SocialUserInfo
+		err  error
+	}
+	results := make(chan raceResult, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		info := &SocialUserInfo{
+			ID:       "social-race-" + string(rune('a'+i)) + "-" + suffix,
+			Username: "social-race-" + string(rune('a'+i)) + "-" + suffix,
+			Email:    strings.ToUpper(raceEmail),
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			createErr := uow.WithinTransaction(tenantCtx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+				_, err := svc.autoRegisterSocialUser(txCtx, tx, org, providerID, "github", info, time.Now().UTC(), nil)
+				return err
+			})
+			results <- raceResult{info: info, err: createErr}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	successes, conflicts := 0, 0
+	for result := range results {
+		if result.err == nil {
+			successes++
+			continue
+		}
+		var raceAppErr *apperrors.Error
+		require.ErrorAs(t, result.err, &raceAppErr)
+		require.Equal(t, "email_conflict", raceAppErr.Meta["reason"])
+		conflicts++
+		var count int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_identities WHERE provider_id = ? AND subject = ?`, providerID, result.info.ID).Scan(&count))
+		require.Zero(t, count, "failed social registration must roll back its identity")
+	}
+	require.Equal(t, 1, successes)
+	require.Equal(t, 1, conflicts)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE organization_id = ?`, orgID).Scan(&usersAfter))
+	require.Equal(t, usersBefore+1, usersAfter, "only one concurrent winner may be added")
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_profiles p JOIN users u ON u.id = p.user_id WHERE u.organization_id = ?`, orgID).Scan(&profilesAfter))
+	require.Equal(t, profilesBefore+1, profilesAfter)
 }

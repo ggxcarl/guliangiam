@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -87,4 +88,56 @@ func TestSocialAutoRegisterIdentityAndConflict_RealPG(t *testing.T) {
 	require.Equal(t, profilesBefore, profilesAfter)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.user_identities WHERE provider_id = $1 AND subject = $2`, providerID, secondInfo.ID).Scan(&identities))
 	require.Zero(t, identities)
+
+	// Two distinct social identities racing for one new case-insensitive email
+	// must serialize on the same organization contact lock. Exactly one user,
+	// profile and identity may commit; the loser rolls back its whole aggregate.
+	raceEmail := "social-race-" + suffix + "@example.test"
+	start := make(chan struct{})
+	type raceResult struct {
+		info *SocialUserInfo
+		err  error
+	}
+	results := make(chan raceResult, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		info := &SocialUserInfo{
+			ID:       "social-race-" + string(rune('a'+i)) + "-" + suffix,
+			Username: "social-race-" + string(rune('a'+i)) + "-" + suffix,
+			Email:    strings.ToUpper(raceEmail),
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			createErr := uow.WithinTransaction(tenantCtx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+				_, err := svc.autoRegisterSocialUser(txCtx, tx, org, providerID, "github", info, time.Now().UTC(), nil)
+				return err
+			})
+			results <- raceResult{info: info, err: createErr}
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	successes, conflicts := 0, 0
+	for result := range results {
+		if result.err == nil {
+			successes++
+			continue
+		}
+		var raceAppErr *apperrors.Error
+		require.ErrorAs(t, result.err, &raceAppErr)
+		require.Equal(t, "email_conflict", raceAppErr.Meta["reason"])
+		conflicts++
+		var count int
+		require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.user_identities WHERE provider_id = $1 AND subject = $2`, providerID, result.info.ID).Scan(&count))
+		require.Zero(t, count, "failed social registration must roll back its identity")
+	}
+	require.Equal(t, 1, successes)
+	require.Equal(t, 1, conflicts)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.users WHERE organization_id = $1`, orgID).Scan(&usersAfter))
+	require.Equal(t, usersBefore+1, usersAfter, "only one concurrent winner may be added")
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.user_profiles p JOIN guliangiam.users u ON u.id = p.user_id WHERE u.organization_id = $1`, orgID).Scan(&profilesAfter))
+	require.Equal(t, profilesBefore+1, profilesAfter)
 }
