@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	ldapdomain "github.com/guliangiam/guliangiam/internal/domain/ldaps"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	postgresuow "github.com/guliangiam/guliangiam/internal/infra/postgres/uow"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	tenantctx "github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
 )
@@ -74,4 +76,45 @@ func TestLDAPAutoRegisterEmailConflictRollsBack_RealPG(t *testing.T) {
 	require.Zero(t, identities)
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.user_profiles p JOIN guliangiam.users u ON u.id = p.user_id WHERE u.organization_id = $1 AND u.username = $2`, orgID, info.UID).Scan(&profiles))
 	require.Zero(t, profiles)
+
+	raceEmail := "ldap-race-" + suffix + "@example.test"
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		raceInfo := &LdapUserInfo{
+			UID:        "ldap-race-" + string(rune('a'+i)) + "-" + suffix,
+			CommonName: "LDAP Race", Email: strings.ToUpper(raceEmail),
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			createErr := uow.WithinTransaction(tenantCtx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+				_, err := svc.autoRegisterLdapUser(txCtx, tx, org, config, raceInfo, time.Now().UTC())
+				return err
+			})
+			errs <- createErr
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	successes, conflicts := 0, 0
+	for createErr := range errs {
+		if createErr == nil {
+			successes++
+			continue
+		}
+		var appErr *apperrors.Error
+		require.ErrorAs(t, createErr, &appErr)
+		require.Equal(t, "email_conflict", appErr.Meta["reason"], "unexpected LDAP race error: code=%s meta=%v err=%+v", appErr.Code, appErr.Meta, createErr)
+		conflicts++
+	}
+	require.Equal(t, 1, successes)
+	require.Equal(t, 1, conflicts)
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.users WHERE organization_id = $1`, orgID).Scan(&users))
+	require.Equal(t, 2, users, "existing account plus one LDAP race winner")
+	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.user_identities WHERE provider_id = $1`, config.ID).Scan(&identities))
+	require.Equal(t, 1, identities)
 }

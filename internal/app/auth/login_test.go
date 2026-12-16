@@ -330,6 +330,7 @@ type loginTestUserRepository struct {
 	revisionGuard            bool
 	loadedRevisions          map[string]int64
 	updateForOrganizationErr error
+	createErr                error
 	contactCount             int64
 	contactCountErr          error
 }
@@ -466,6 +467,9 @@ func (r *loginTestUserRepository) List(ctx context.Context, query userdomain.Lis
 	return nil, 0, nil
 }
 func (r *loginTestUserRepository) Create(ctx context.Context, user *userdomain.User) error {
+	if r.createErr != nil {
+		return r.createErr
+	}
 	if r.users == nil {
 		r.users = make(map[string]*userdomain.User)
 	}

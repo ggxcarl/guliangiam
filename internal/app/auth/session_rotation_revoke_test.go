@@ -276,6 +276,46 @@ func TestLoginWithLDAP_AutoRegisterPersistsIdentity(t *testing.T) {
 	}
 }
 
+func TestLoginWithLDAP_PreservesProvisioningConflict(t *testing.T) {
+	originalBind := ldapBindAndSearchFunc
+	ldapBindAndSearchFunc = func(ctx context.Context, host string, port int, bindDN, bindPassword, baseDN string, useTLS bool, username, password, filter, attributeName string) (*LdapUserInfo, error) {
+		return &LdapUserInfo{UID: "new-ldap-conflict", CommonName: "LDAP Conflict", Email: "conflict@example.com"}, nil
+	}
+	t.Cleanup(func() { ldapBindAndSearchFunc = originalBind })
+
+	org := newTestOrg()
+	existing := newTestUser()
+	app := newTestApp()
+	base := newTestUow(org, existing, app)
+	base.userRepo.usersByOrg[org.ID] = map[string]*userdomain.User{}
+	base.userRepo.createErr = apperrors.NewWithMeta(apperrors.CodeConflict,
+		"email already exists in this organization",
+		map[string]any{"reason": "email_conflict", "field": "email"})
+	sess := &recordingSessionRepository{loginTestSessionRepository: base.sessRepo}
+	base.sessRepo = nil
+	uow := rotationTestUnitOfWork{
+		loginTestUnitOfWork: base,
+		sessRepo:            sess,
+		ldapRepo: &staticLdapRepository{ldap: &ldapdomain.Ldap{
+			ID: rotationTestLdapID, OrganizationID: testOrgID, Host: "ldap.example.com",
+			Port: 389, BaseDN: "dc=example,dc=com", IsEnabled: true,
+		}},
+	}
+	svc := newRotationTestService(uow)
+
+	_, err := svc.LoginWithLDAP(context.Background(), LdapLoginCommand{
+		OrganizationSlug: testOrgSlug, Username: "new-ldap-conflict", Password: "ldap-secret",
+		LdapID: rotationTestLdapID, ApplicationID: testAppID,
+	})
+	if err == nil || apperrors.FromError(err).Code != apperrors.CodeConflict {
+		t.Fatalf("LoginWithLDAP() error = %v, want conflict", err)
+	}
+	appErr := apperrors.FromError(err)
+	if appErr.Meta["reason"] != "email_conflict" {
+		t.Fatalf("conflict metadata = %#v, want email_conflict", appErr.Meta)
+	}
+}
+
 // TestLoginWithLDAP_RevokePreviousSessionFails_RollsBackRotation 钉住 LDAP 入口。
 func TestLoginWithLDAP_RevokePreviousSessionFails_RollsBackRotation(t *testing.T) {
 	originalBind := ldapBindAndSearchFunc

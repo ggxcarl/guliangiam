@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,8 @@ import (
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	mysqluow "github.com/guliangiam/guliangiam/internal/infra/mysql/uow"
 	platformdb "github.com/guliangiam/guliangiam/internal/platform/db"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
 )
 
@@ -70,4 +73,46 @@ func TestLDAPAutoRegisterEmailConflictRollsBack_RealMySQL(t *testing.T) {
 	require.Zero(t, identities)
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_profiles p JOIN users u ON u.id = p.user_id WHERE u.organization_id = ? AND u.username = ?`, orgID, info.UID).Scan(&profiles))
 	require.Zero(t, profiles)
+
+	raceEmail := "ldap-race-" + suffix + "@example.test"
+	tenantCtx := tenantctx.WithTenantScope(ctx, orgID, "", tenantctx.TenantFilterStrict)
+	start := make(chan struct{})
+	errs := make(chan error, 2)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		raceInfo := &LdapUserInfo{
+			UID:        "ldap-race-" + string(rune('a'+i)) + "-" + suffix,
+			CommonName: "LDAP Race", Email: strings.ToUpper(raceEmail),
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			createErr := uow.WithinTransaction(tenantCtx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+				_, err := svc.autoRegisterLdapUser(txCtx, tx, org, config, raceInfo, time.Now().UTC())
+				return err
+			})
+			errs <- createErr
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	successes, conflicts := 0, 0
+	for createErr := range errs {
+		if createErr == nil {
+			successes++
+			continue
+		}
+		var appErr *apperrors.Error
+		require.ErrorAs(t, createErr, &appErr)
+		require.Equal(t, "email_conflict", appErr.Meta["reason"])
+		conflicts++
+	}
+	require.Equal(t, 1, successes)
+	require.Equal(t, 1, conflicts)
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE organization_id = ?`, orgID).Scan(&users))
+	require.Equal(t, 2, users, "existing account plus one LDAP race winner")
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_identities WHERE provider_id = ?`, config.ID).Scan(&identities))
+	require.Equal(t, 1, identities)
 }

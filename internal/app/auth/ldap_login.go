@@ -178,6 +178,12 @@ func (s *Service) LoginWithLDAP(ctx context.Context, command LdapLoginCommand) (
 
 			user, err = s.autoRegisterLdapUser(ctx, tx, organization, ldapConfig, ldapUser, now)
 			if err != nil {
+				// The aggregate already classifies username/email/identity
+				// conflicts. Keep them as 409 instead of converting a concurrent
+				// provisioning loser into a 500 at the login boundary.
+				if classified := apperrors.FromError(err); classified != nil && classified.Code != apperrors.CodeInternal {
+					return err
+				}
 				return apperrors.WrapInternal(err, "auto-register LDAP user")
 			}
 			registeredUser = user
@@ -409,7 +415,10 @@ func (s *Service) autoRegisterLdapUser(ctx context.Context, tx appuow.UnitOfWork
 	}
 
 	if err := tx.Users().Create(ctx, user); err != nil {
-		return nil, apperrors.WrapInternal(err, "create user")
+		// Preserve email/username/identity conflict classification. The
+		// repository maps both pre-checks and unique-index fallbacks to 409;
+		// wrapping every error as Internal turns a race loser into a 500.
+		return nil, err
 	}
 	// user.Identities is part of the create aggregate: both production
 	// repositories insert it in the same transaction. Writing it again here
