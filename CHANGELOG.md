@@ -469,6 +469,26 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-16 **feat(resources)：敏感对象读取嵌入审计节点**：身份证、护照、人脸、驾照及工单附件在 owner 或业务 read 授权通过后、返回字节前写入 `resources.sensitive_read`，记录目标组织、可信 actor、对象、tag、授权方式、GET/HEAD 与跨租户标记；审计写入失败 fail-closed，不输出文件内容。普通品牌、头像和产品图不逐条审计。真实隔离 PG/MySQL HTTP 矩阵确认 owner、授权读者及跨租户管理员读取均在目标组织落库，拒绝路径无成功事件；历史对象业务归属、真实对象存储/Range 与品牌缓存仍由 `OPEN-API-114` 跟踪。
+
+- 2026-12-16 **fix(invitations)：修复 MySQL 无邀请人记录读取并补齐邀请注册邮箱冲突证据**：`invited_by` 可空，原实现直接扫描进 `string`，导致有效邀请在验证/接受/注册时被当成不存在；`GetByID`、`GetByCode`、`List` 与 `ListExpiring` 统一通过 `sql.NullString` 读取，`accepted_at` 保持可空。新增 sqlmock 回归，并在真实隔离 PG/MySQL HTTP 证明大小写重复邮箱的邀请注册返回 409 `email_conflict`、用户零新增、验证码和邀请均保持 pending。其余邀请/JIT/社交/LDAP 渠道与历史存量治理仍由 `OPEN-API-109` 跟踪。
+
+- 2026-12-16 **fix(providers/security)：收口运行时出站客户端与跨源重定向请求体**：SSRF 客户端在跨源 `307/308` 及跨源后跳回时同时移除敏感头、不可重放请求体与内容类型，同源 `308` 保留 body；Goth 在无自定义头/代理时不再回退 `http.DefaultClient`，支持的类型逐一验证安全 client 注入，Mailru 改走保留原 provider_type 的原生 OAuth 适配，TikTok 使用其公开 `Client` 字段；远程 JWKS、微信公众号/企微应用、Local UniFace 与动作白名单代理默认使用 SSRF 安全 client，SCIM 显式私网例外改为注册式 allowlist 且继续阻断链路本地元数据。真实 PG/MySQL 验证码矩阵通过 custom_http_sms 的生产 resolver/builder、HTTP method/header/JSON 模板、收码重置与登录，PG 额外验证组织 provider 行解析和 `provider_id` 归因；MySQL 仅覆盖 fallback。SMTP 实际发送的私网策略、外部靶场/审计、第三方厂商投递和多实例预算仍由 `OPEN-API-115/119` 等跟踪，未据此关闭开放项。
+
+- 2026-12-16 **fix(security)：阻断跨源重定向的凭据头泄漏**：Provider 敏感头分类下沉为共享出站策略，SSRF 客户端在跨源跳转及“跨源后跳回”时移除 Authorization、API key、会话/签名等头；IdP 自定义头注入器不会在后续 RoundTrip 重新添加，Webhook HMAC 签名同样不随跨源跳转发送。同源保留、跨源抑制、跳回不恢复及 Webhook 签名剥离的真实 HTTP 测试通过；`enableProxy` 的租户授权边界作为待裁决项保留在 `OPEN-API-119`，未擅自改变现有默认授权。
+
+- 2026-12-16 **test(users)：邮箱唯一性扩展到自助注册与 SCIM**：真实 PG/MySQL HTTP 注册中，大小写变体重复邮箱返回 409 `email_conflict`，用户行零写入且验证码不被消费；真实 PG SCIM 创建路径以大小写变体重复邮箱验证 409 与整笔用户创建回滚。`OPEN-API-109` 的历史存量处置、其余渠道逐端到端矩阵与 MySQL 增量链仍保持 open。
+
+- 2026-12-16 **test(resources)：平台管理员跨租户对象读取矩阵**：在真实 PG/MySQL HTTP 认证边界夹具中验证 targeted 源租户可读、未覆盖目标在 ScopeAuthorizer 前拒绝，all scope 配合目标组织独立 enforcer 的 `users/read` 可读取 `created_by=NULL` 历史对象；完整 `TestVerificationBoundaryHTTP_(PG|MySQL)`（含验证码、MFA、并发重置和对象矩阵）双方言通过。历史对象业务记录归属、真实对象存储/Range、品牌缓存与读取审计仍由 `OPEN-API-114` 跟踪。
+
+- 2026-12-16 **fix(auth/iga)：JIT 方言路由与特权会话权威状态**：Casbin Manager 的默认 JIT 回退改为按 enforcer 选择 PolicyStore，MySQL 不再误落 PostgreSQL 适配器；会话缓存命中时的 activity 读取补充可信 user/org 与 `is_privileged/lifecycle_id/ticket_id`，提权、换绑生命周期和撤销在下一次请求即覆盖缓存投影。特权操作审计优先读取同一权威快照，并将事务固定到可信源组织，跨租户平台操作不再因目标租户 RLS 上下文误报会话不存在；MySQL `GetLifecycle` 与 PG 对齐 NotFound 映射，缺失生命周期按失效授权 403 而非 500。真实隔离 PG/MySQL HTTP 跨租户矩阵验证 JIT 精确允许、错误 lifecycle、策略过期、生命周期缺失及提权撤销均零写入，`OPEN-API-118` 的该项证据已补齐并保持 open。
+
+- 2026-12-15 **fix(users/schema)：租户内大小写不敏感邮箱唯一锚点**：按已批准裁决将 `user_profiles.email` 唯一性调整为 `(organization_id, lower(email))`（MySQL 为组织前缀 + 邮箱前缀 + active 生成列），新增由 `users.organization_id` 派生且禁止独立漂移的组织冗余列/触发器；V31 仅允许回填该列，不改邮箱、不合并账号，孤儿档案或同组织大小写重复会使整笔迁移回滚。PG/MySQL 仓储与 SCIM 写路径统一规范化邮箱，修复 MySQL `ON DUPLICATE KEY` 命中其他唯一键时静默覆盖他人档案及无口令建号空 `user_id`；1062/23505 映射为 409 `email_conflict`，保留跨租户同邮箱。全新隔离库 V1→V31+种子及重放、双方言 DB 唯一/触发器/跨租户测试、真实 HTTP 创建与并发资料绑定（一成一冲突）通过；历史存量盘点/清理与全部邀请/JIT/自助渠道矩阵未完成，`OPEN-API-109` 继续保持 open。
+
+- 2026-12-15 **fix(providers/security)：内网探测严格默认与 IDV 端点凭据绑定**：Provider HTTP/AI/通知/SMTP 连接测试不再默认放行回环与 RFC1918，仅 `PROVIDER_ALLOW_PRIVATE_TARGETS=true` 显式恢复自托管例外，链路本地元数据等危险段始终阻断并在例外开启时输出 `provider.private_probe.allowed` 结构化告警（不等于持久化平台审计）。IDV `providerUrl`/`idvEndpoint` 跨主机变更必须在同一事务重录原生客户端密钥（Aliyun/Tencent 为 password）或命中 `IDV_ALLOWED_ENDPOINT_HOSTS` 精确主机白名单，掩码回显不算重录；统一 PATCH 与 config PUT 均执行该校验，OpenAPI/环境变量注册表同步。相关 provider 单测通过；真实网络靶场、其余出站调用链与前端专用重录交互仍由 `OPEN-API-119` 跟踪，未关闭。
+
+- 2026-12-15 **fix(users/authz)：`is_admin` 独立授权与最后活跃管理员保护**：新增 `users:admin`（Casbin `users/admin`），创建管理员及 PATCH 携带 `isAdmin` 时在业务入口执行精确授权，普通 `users:write`/`users/*` 不能隐式授予或撤销，JIT 特权会话沿用 `EnforcePrivileged`；普通资料 PATCH 保持兼容。V32 仅为已存在的内置 `built-in-admin` 角色幂等补一条精确策略，显式 `--seed`/`-seed` 在种子后重放同一语句以覆盖全新库顺序，data V1 保持不可变。应用与 SCIM 停用/删除路径统一在事务内加组织锁并拒绝自我降权、移除最后活跃管理员，PG 使用 advisory xact lock，MySQL 使用组织行锁和当前读管理员行计数；标志变更后清空进程内权限缓存。前端列表/创建/详情按 `users:admin` 收敛，无权限时不提交隐藏或回显的管理员字段。真实 PG/MySQL HTTP 正负矩阵覆盖创建/授予/撤销 403 零写入、显式委派成功、普通资料兼容、自我降权、最后管理员 409 与缓存即时刷新；SCIM 停用及 LDAP 目录停用复用锁后重读的最后管理员守卫，避免已修改聚合跳过检查；前端与帮助文案不再把该标志描述为后端角色检查的统一绕过。PG/MySQL 双事务并发降权验证恰好一成一冲突；`authz.users_admin_denied` 拒绝事件在双方言真实 HTTP 落库并绑定可信 actor，跨租户 PEP 使用目标组织 slug/enforcer。真实 PG/MySQL 跨租户 HTTP 进一步覆盖 all/targeted/none、目标 enforcer 独立授权、零写入与源租户审计归因；真实 JIT 策略组合、多实例缓存和 impersonate 历史语义仍由 `OPEN-API-118` 跟踪。V32 仅覆盖 PostgreSQL，MySQL 不执行该迁移/种子链，内置角色需由既有部署授权流程处理，未关闭。
+
 - 2026-12-15 **fix(resources)：真实普通用户对象读取矩阵与 `/uploads` ReBAC 解析回退**：新增 PG/MySQL HTTP 验证匿名私有对象 404、上传者本人 200、同租户无业务读权限他人 403、`users:read` 他人 200、历史 `created_by=NULL` 不走 owner 放行及跨组织键 403。修复 `/uploads` 直接使用可空 `Runtime.Middleware.ReBACNamespaceResolver`，在部分组合根导致 Casbin 已允许仍 503 的接线缺陷；现与主 API 一样按驱动回退 PG/MySQL namespace resolver。平台管理员跨租户、真实对象存储/Range、历史对象业务归属与读取审计仍由 `OPEN-API-114` 跟踪。
 
 - 2026-12-15 **fix(auth/users)：锁后复核当前联系方式归属并修正 MySQL 当前读计数**：账号级 OTP/MFA/重置取得组织联系人锁后，再按可信 user_id、组织、渠道和收件人读取当前 profile；加锁前已发生改绑的陈旧用户对象不能继续消费旧地址证明。MySQL 不再依赖实测仍可能使用 RR 快照的 `COUNT/EXISTS ... FOR UPDATE`，改为锁定匹配用户行并去重计数。真实 MySQL 验证竞争提交后的同号计数与陈旧改绑拒绝，PG/MySQL 完整 HTTP 矩阵及 auth/users 回归通过。
