@@ -469,6 +469,10 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-16 **fix(auth/verifications)：公共预检不再废掉业务验证码**：独立校验曾把登录/MFA/重置/注册/绑定码改为 `verified`，而业务消费仅接受 `pending`，先校验后提交会失败。现仅 `general` 保留原观察状态，其他用途由所属流程原子消费；真实 PG/MySQL 全量用途、隔离、重放与并发矩阵通过，并新增重置预检后成功消费的端到端证据。多实例故障切换与真实第三方通道仍由 `OPEN-API-115` 跟踪。
+
+- 2026-12-16 **fix(users/auth)：置备身份与用户聚合同事务落库，并发唯一冲突可判定**：PG/MySQL `Create` 统一写入随用户提交的外部身份并回填聚合字段，移除 LDAP 重复插入；用户名、邮箱和外部身份唯一冲突分别保留 409 `username_conflict`/`email_conflict`/`identity_conflict`，组织锁前移避免 MySQL 并发建号死锁 500。真实隔离库完成身份失败整笔回滚，管理端同用户名并发创建在双方言各连续 3 轮为一成一冲突；历史存量与其余协议渠道矩阵仍由 `OPEN-API-109` 跟踪。
+
 - 2026-12-16 **fix(security/config)：启动期 Vault 凭据纳入重定向保护**：`X-Vault-Token` 在跨源跳转时与其他敏感头一样被剥离，请求体同步移除；为避免 `platform/http → config` 循环，纯出站策略下沉到无配置依赖的 `platform/outboundhttp`，原 `platform/http` 保留兼容转发。真实 HTTP 跳转回归、config/http 全量测试与分层门禁通过。
 
 - 2026-12-16 **fix(auth/security)：验证码失败预算支持跨实例共享**：收件人与 IP 失败计数在现有 Redis 会话缓存可用时写入哈希键，原子 `INCR+PEXPIRE`，第二实例执行同一阈值，成功验证清除计数；Redis 故障经短超时与熔断冷却回退本地计数，不改变原有限额。双实例、故障降级和敏感键名回归通过；真实多进程/Redis 故障切换仍由 `OPEN-API-115` 跟踪。
