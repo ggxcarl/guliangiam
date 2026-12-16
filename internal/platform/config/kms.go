@@ -29,7 +29,7 @@ import (
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
-	platformhttp "github.com/guliangiam/guliangiam/internal/platform/http"
+	"github.com/guliangiam/guliangiam/internal/platform/outboundhttp"
 )
 
 // KeyProvider 是根密钥的抽象来源。实现方可以是环境变量（过渡态）、
@@ -140,7 +140,7 @@ func vaultRedirectPolicy(req *http.Request, via []*http.Request) error {
 	if len(via) >= 10 {
 		return errors.New("too many Vault redirects")
 	}
-	platformhttp.HardenCrossOriginRedirect(req, via)
+	outboundhttp.HardenCrossOriginRedirect(req, via)
 	return nil
 }
 
