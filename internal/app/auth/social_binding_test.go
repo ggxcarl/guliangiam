@@ -93,6 +93,42 @@ func TestMatchUserByEmailNormalizesAndReturnsUniqueAccount(t *testing.T) {
 	assert.Same(t, expected, user)
 }
 
+func TestMatchUserByPhoneRejectsSharedNumberAndMatchesNormalized(t *testing.T) {
+	newFixture := func() (*Service, *appuowmock.AuditUnitOfWork, *usersmock.MockRepository) {
+		ctrl := gomock.NewController(t)
+		uow := appuowmock.NewAuditUnitOfWork(ctrl)
+		repo := usersmock.NewMockRepository(ctrl)
+		uow.EXPECT().Users().Return(repo).AnyTimes()
+		return &Service{}, uow, repo
+	}
+
+	t.Run("shared phone fails closed", func(t *testing.T) {
+		svc, uow, repo := newFixture()
+		repo.EXPECT().CountLoginPhoneUsers(gomock.Any(), "org-1", gomock.Any()).Return(int64(2), nil)
+		user, err := svc.matchUserByPhone(context.Background(), uow, "org-1", "+8613800138000")
+		require.Error(t, err)
+		assert.Nil(t, user)
+		assert.Equal(t, 401, appErrorStatus(t, err))
+	})
+
+	t.Run("unique normalized phone selects the account", func(t *testing.T) {
+		svc, uow, repo := newFixture()
+		expected := &userdomain.User{ID: "u-1", OrganizationID: "org-1", Profile: userdomain.UserProfile{Phone: "+8613800138000"}}
+		repo.EXPECT().CountLoginPhoneUsers(gomock.Any(), "org-1", gomock.Any()).Return(int64(1), nil)
+		repo.EXPECT().List(gomock.Any(), gomock.Any()).Times(2).DoAndReturn(
+			func(_ context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error) {
+				assert.Equal(t, "phone", query.SearchField)
+				if query.SearchValue == "+8613800138000" {
+					return []*userdomain.User{expected}, 1, nil
+				}
+				return nil, 0, nil
+			})
+		user, err := svc.matchUserByPhone(context.Background(), uow, "org-1", "+86 138 0013 8000")
+		require.NoError(t, err)
+		assert.Same(t, expected, user)
+	})
+}
+
 func TestSocialProviderConfigCarriesRuntimeOptions(t *testing.T) {
 	provider := &providerdomain.Provider{
 		Category:     providerdomain.CategoryOAuth,

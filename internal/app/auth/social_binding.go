@@ -149,16 +149,21 @@ func (s *Service) matchUserByPhone(ctx context.Context, tx appuow.UnitOfWork, or
 		return nil, apperrors.NewNotFound("user not found by phone")
 	}
 
-	users, _, err := usersRepo.List(ctx, userdomain.ListQuery{
-		OrganizationID: organizationID,
-		PageSize:       100,
-	})
-	if err != nil {
-		return nil, err
-	}
-	for _, user := range users {
-		if strings.TrimSpace(user.Profile.Phone) == phone {
-			return user, nil
+	for _, candidate := range candidates {
+		users, _, listErr := usersRepo.List(ctx, userdomain.ListQuery{
+			OrganizationID: organizationID,
+			Page:           1,
+			PageSize:       2,
+			SearchField:    "phone",
+			SearchValue:    candidate,
+		})
+		if listErr != nil {
+			return nil, listErr
+		}
+		for _, user := range users {
+			if strings.TrimSpace(user.Profile.Phone) == candidate {
+				return user, nil
+			}
 		}
 	}
 	return nil, apperrors.NewNotFound("user not found by phone")

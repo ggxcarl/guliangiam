@@ -168,6 +168,8 @@ var allowedSearchFields = map[string]string{
 	// account linking. Unlike the general keyword filter this is an equality
 	// predicate; callers that need a substring search keep SearchField empty.
 	"email": "p.email",
+	// Exact phone lookup for the same trusted social-binding flow.
+	"phone": "p.phone",
 }
 
 // buildColumnSearch constructs an AND clause for column-specific ILIKE search.
@@ -191,6 +193,9 @@ func buildColumnSearchAt(searchField, searchValue string, ordinal int) (clause s
 	}
 	if searchField == "email" {
 		return fmt.Sprintf("AND lower(%s) = lower($%d)", column, ordinal), searchValue
+	}
+	if searchField == "phone" {
+		return fmt.Sprintf("AND %s = $%d", column, ordinal), searchValue
 	}
 	return fmt.Sprintf("AND %s ILIKE '%%' || $%d || '%%'", column, ordinal), searchValue
 }

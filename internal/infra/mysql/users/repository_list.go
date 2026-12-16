@@ -510,6 +510,7 @@ var allowedSearchFields = map[string]string{
 	columnUsername: "u.username",
 	// Exact contact lookup for trusted server-side social account linking.
 	"email": "p.email",
+	"phone": "p.phone",
 }
 
 func buildColumnSearch(searchField, searchValue string) (clause string, value any) {
@@ -525,6 +526,9 @@ func buildColumnSearch(searchField, searchValue string) (clause string, value an
 	}
 	if searchField == "email" {
 		return fmt.Sprintf("AND LOWER(%s) = LOWER(?)", column), searchValue
+	}
+	if searchField == "phone" {
+		return fmt.Sprintf("AND %s = ?", column), searchValue
 	}
 	return fmt.Sprintf("AND %s LIKE CONCAT('%%', ?, '%%')", column), searchValue
 }
