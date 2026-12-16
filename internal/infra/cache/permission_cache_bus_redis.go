@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"log/slog"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 )
@@ -36,22 +37,33 @@ func (b *RedisPermissionCacheBus) RunPermissionCacheInvalidationSubscriber(ctx c
 		return
 	}
 	go func() {
-		pubsub := b.client.Subscribe(ctx, permissionInvalidationChannel)
-		defer pubsub.Close()
-		if err := pubsub.Ping(ctx); err != nil {
-			slog.WarnContext(ctx, "permission invalidation subscription unavailable; TTL fallback remains", "error", err)
-			return
-		}
-		messages := pubsub.Channel()
-		for {
+		for ctx.Err() == nil {
+			pubsub := b.client.Subscribe(ctx, permissionInvalidationChannel)
+			if err := pubsub.Ping(ctx); err == nil {
+				messages := pubsub.Channel()
+			consume:
+				for {
+					select {
+					case <-ctx.Done():
+						_ = pubsub.Close()
+						return
+					case _, ok := <-messages:
+						if !ok {
+							break consume
+						}
+						invalidate()
+					}
+				}
+			} else if ctx.Err() == nil {
+				slog.WarnContext(ctx, "permission invalidation subscription interrupted; TTL fallback remains", "error", err)
+			}
+			_ = pubsub.Close()
 			select {
 			case <-ctx.Done():
 				return
-			case _, ok := <-messages:
-				if !ok {
-					return
-				}
-				invalidate()
+			case <-time.After(5 * time.Second):
+				// Reconnect after Redis restarts or a dropped subscription. The
+				// bounded permission TTL covers messages missed while offline.
 			}
 		}
 	}()
