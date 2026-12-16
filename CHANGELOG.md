@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-17 **test(auth/users)：验证跨租户同邮箱登录与恢复隔离**：真实 PG/MySQL HTTP 矩阵允许两个组织持有同一邮箱（含大小写变体），但邮箱密码登录、密码重置和重置码重放均限定在可信组织；A 租户改密不影响 B，B 不能用 A 的新密码或已消费码改变账号。`OPEN-API-109` 的跨租户 HTTP 语义子项关闭，历史存量与逐渠道置备矩阵仍保持 open。
+
 - 2026-12-17 **test(auth)：补齐 OTP/MFA/signup 码并发消费证据**：真实隔离 PG/MySQL 经完整 HTTP 栈证明同一登录 OTP、同一 MFA 第二因素码的两个并发请求恰好一个成功，失败方为 401/400 且不新建第二个会话；无 user 绑定的 signup 码并发注册恰好一个 201，失败事务零用户/资料残留，码最终 consumed。完整验证码边界矩阵双方言通过，OTP/MFA 并发连续 3 次复测；其余外部渠道与 Redis 故障切换仍由 `OPEN-API-115` 跟踪。
 
 - 2026-12-17 **fix(providers/audit)：代理网络策略变更进入业务审计链**：创建 Provider 时开启 `enableProxy`，以及 PATCH 实际切换开启/关闭，均在同一事务写入 `provider.network_policy.changed` 记录与 Outbox；普通字段和同值提交不产生额外事件，元数据仅保留前后状态、操作类型和 endpoint host，不记录完整 URL、查询参数或代理环境值。真实隔离 PG/MySQL 经生产 UoW 验证记录与 Outbox 一致，`providers:write` 的代理授权范围仍由 `OPEN-API-119` 跟踪。
