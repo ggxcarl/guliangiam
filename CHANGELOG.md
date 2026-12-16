@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-16 **feat(auth/cache)：权限投影失效支持多实例广播**：配置 Redis 会话缓存时，角色、策略和 `is_admin` 变更在清空本地缓存后发布无载荷失效事件，其他实例订阅并清空完整权限投影；发布失败不回滚已提交业务写，5 分钟 TTL 继续兜底。双 Redis 客户端跨实例投递与本地清空回归通过，真实双后端进程 E2E 仍由 `OPEN-API-118` 跟踪。
+
 - 2026-12-16 **fix(auth/users)：社交账号绑定不再从重复联系方式中任意选号**：email 绑定先规范化并按可信组织统计，历史大小写重复或仓储异常一律 fail-closed；双方言用户列表新增白名单内的精确 email 查询，修复 `SearchField=email` 未被识别后退化为整租户列表、再在至多 100 行中区分大小写比较的问题。phone 绑定同样先统计共享号码并拒绝歧义，检查与资料写入锁串行。应用回归和真实 PG/MySQL 精确查询通过；完整社交协议 E2E 与历史存量处置仍由 `OPEN-API-109/116` 跟踪。
 
 - 2026-12-16 **feat(providers/audit)：私网探测例外写入业务审计链**：`PROVIDER_ALLOW_PRIVATE_TARGETS=true` 时，HTTP/AI/通知/SMTP 连接测试统一产生 `provider.private_probe` 记录及同事务 outbox，仅保存 family、endpoint host、策略与连接结果，不保存完整 URL/查询参数；审计或 outbox 失败使探测失败，严格默认不写安全事件。默认拒绝零请求、放行记录、敏感查询串排除、审计失败及真实隔离 PG/MySQL records+outbox 落库均有回归。真实跨网络区域靶场、SMTP 实际发送策略和其余 SDK 链仍由 `OPEN-API-119` 跟踪，未关闭。

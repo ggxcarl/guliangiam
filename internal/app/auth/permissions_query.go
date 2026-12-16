@@ -422,10 +422,7 @@ func (s *Service) InvalidatePermissionCache(orgSlug, username string) {
 // InvalidateAllPermissionCaches wipes every memoized entry. Use after bulk
 // Casbin policy reloads or org-wide permission changes.
 func (s *Service) InvalidateAllPermissionCaches() {
-	s.permissionCache.Range(func(key, _ any) bool {
-		s.permissionCache.Delete(key)
-		return true
-	})
+	s.invalidateAllPermissionCaches()
 }
 
 func adminPermissionSet() *UserPermissionSet {

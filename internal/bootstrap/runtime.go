@@ -71,6 +71,7 @@ import (
 	domainidem "github.com/guliangiam/guliangiam/internal/domain/idempotency"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	domainradius "github.com/guliangiam/guliangiam/internal/domain/radius"
+	"github.com/guliangiam/guliangiam/internal/infra/cache"
 	"github.com/guliangiam/guliangiam/internal/infra/captcha"
 	"github.com/guliangiam/guliangiam/internal/infra/casbin"
 	"github.com/guliangiam/guliangiam/internal/infra/jwt"
@@ -519,6 +520,10 @@ func NewRuntime(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, driver
 	// permission-cache invalidation to the same auth service used by HTTP.
 	outbox.RoleProjectionHandler.PermissionCacheInvalidator = &services.AuthService
 	services.UserService.PermissionCacheInvalidator = &services.AuthService
+	if provider, ok := sessionCache.(interface{ RedisClient() *redis.Client }); ok {
+		services.AuthService.PermissionCacheBus = cache.NewRedisPermissionCacheBus(provider.RedisClient())
+	}
+	services.AuthService.StartPermissionCacheInvalidationSubscriber(workersCtx)
 	storageProvider := infraDeps.Storage
 	principalResolver := infraDeps.PrincipalResolver
 	scopeAuthorizer := infraDeps.ScopeAuthorizer

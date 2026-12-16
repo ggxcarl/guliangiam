@@ -136,6 +136,9 @@ type Service struct {
 	// expire via cachedPermission.expiresAt; there is no background GC, so the
 	// map only grows as long as distinct (org, user) pairs access it.
 	permissionCache *sync.Map
+	// PermissionCacheBus optionally fans invalidation out to other backend
+	// instances. Nil preserves process-local invalidation only.
+	PermissionCacheBus PermissionCacheInvalidationBus
 }
 
 // ProviderTokenCipher seals and opens the upstream provider access token that
