@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/gateway"
@@ -19,6 +20,21 @@ type HealthCheckResult struct {
 	CheckedAt time.Time `json:"checkedAt"`
 	Latency   string    `json:"latency,omitempty"`
 	Error     string    `json:"error,omitempty"`
+}
+
+// healthCheckURL normalizes a configured host without indexing past short
+// values. An explicit http:// scheme remains http even when HTTPS redirect is
+// enabled; otherwise force HTTPS selects the scheme.
+func healthCheckURL(host, sslMode string, forceHTTPS bool) string {
+	host = strings.TrimSpace(host)
+	lower := strings.ToLower(host)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return host
+	}
+	if sslMode != "off" && forceHTTPS {
+		return "https://" + host
+	}
+	return "http://" + host
 }
 
 // CheckHealth performs an HTTP health check against the site's host.
@@ -40,17 +56,7 @@ func (s *Service) CheckHealth(ctx context.Context, organizationID, siteID string
 		}, nil
 	}
 
-	// Build URL for health check
-	checkURL := site.Host
-	if site.SslMode != "off" && site.ForceHttps {
-		if checkURL != "" && checkURL[:5] != "https" {
-			checkURL = "https://" + checkURL
-		}
-	} else {
-		if checkURL != "" && checkURL[:4] != "http" {
-			checkURL = "http://" + checkURL
-		}
-	}
+	checkURL := healthCheckURL(site.Host, site.SslMode, site.ForceHttps)
 
 	// SSRF 前置校验
 	if err := ssrf.ValidateURL(checkURL); err != nil {
