@@ -2,6 +2,7 @@ package http
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -60,6 +61,52 @@ func serveRequestID(t *testing.T, requestID string, write func(http.ResponseWrit
 	recorder := httptest.NewRecorder()
 	handler.ServeHTTP(recorder, request)
 	return recorder
+}
+
+func TestWriteError_InternalWrapperPreservesClassifiedClientCause(t *testing.T) {
+	conflict := apperrors.NewWithMeta(apperrors.CodeConflict, "email already exists",
+		map[string]any{"reason": "email_conflict", "field": "email"})
+	wrapped := apperrors.WrapInternal(apperrors.WrapInternal(conflict, "create ldap user"), "provision user")
+	recorder := serveRequestID(t, "req-classified-cause", func(w http.ResponseWriter, r *http.Request) {
+		WriteError(w, r, wrapped)
+	})
+	if recorder.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409; body=%s", recorder.Code, recorder.Body.String())
+	}
+	_, envelope := decodeTestEnvelope(t, recorder.Body.Bytes())
+	if envelope.Error["code"] != string(apperrors.CodeConflict) {
+		t.Fatalf("code = %v, want conflict", envelope.Error["code"])
+	}
+	details, ok := envelope.Error["details"].(map[string]any)
+	if !ok || details["reason"] != "email_conflict" {
+		t.Fatalf("details = %#v, want email_conflict", envelope.Error["details"])
+	}
+
+	// A direct outer 503 remains authoritative. Nested non-email decisions keep
+	// their historical Internal mapping; this exception is deliberately narrow.
+	if got := StatusCodeFromError(apperrors.WrapUnavailable(conflict, "provider lookup failed")); got != http.StatusServiceUnavailable {
+		t.Fatalf("outer 503 status = %d, want 503", got)
+	}
+	nestedUnavailable := apperrors.WrapInternal(
+		apperrors.WrapUnavailable(conflict, "provider lookup failed"), "provision user")
+	if got := StatusCodeFromError(nestedUnavailable); got != http.StatusInternalServerError {
+		t.Fatalf("nested 503 status = %d, want historical 500", got)
+	}
+
+	for _, hidden := range []error{
+		apperrors.NewNotFound("missing"),
+		apperrors.NewForbidden("forbidden"),
+	} {
+		wrapped := apperrors.WrapInternal(hidden, "provision user")
+		if got := StatusCodeFromError(wrapped); got != http.StatusInternalServerError {
+			t.Fatalf("wrapped %s status = %d, want 500", hidden.(*apperrors.Error).Code, got)
+		}
+	}
+
+	unknown := apperrors.WrapInternal(errors.New("driver failed"), "create user")
+	if got := StatusCodeFromError(unknown); got != http.StatusInternalServerError {
+		t.Fatalf("unknown cause status = %d, want 500", got)
+	}
 }
 
 func TestWriteError_ForbiddenUnifiedEnvelope(t *testing.T) {

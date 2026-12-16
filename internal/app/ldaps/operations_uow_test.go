@@ -16,6 +16,8 @@ import (
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	usersmock "github.com/guliangiam/guliangiam/internal/domain/users/mock"
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	platformhttp "github.com/guliangiam/guliangiam/internal/platform/http"
 	platformpagination "github.com/guliangiam/guliangiam/internal/platform/pagination"
 
 	"github.com/stretchr/testify/assert"
@@ -340,6 +342,35 @@ func TestUpsertLDAPUserAlreadyDisabledDoesNotRepeatRevocation(t *testing.T) {
 		UUID: "uuid-1", Username: "alice", Disabled: true,
 	}, map[string]string{"uuid-1": "u1"})
 	require.NoError(t, err)
+}
+
+func TestUpsertLDAPUserEmailConflictRemainsClientConflict(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockUOW := appuowmock.NewAuditUnitOfWork(ctrl)
+	userRepo := usersmock.NewMockRepository(ctrl)
+	existing := &userdomain.User{ID: "u1", OrganizationID: "org1", Status: "active", Revision: 3}
+	conflict := apperrors.NewWithMeta(apperrors.CodeConflict, "email already exists",
+		map[string]any{"reason": "email_conflict", "field": "email"})
+
+	mockUOW.EXPECT().Users().Return(userRepo).AnyTimes()
+	mockUOW.EXPECT().WithinTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context, appuow.UnitOfWork) error) error {
+			return fn(ctx, mockUOW)
+		})
+	userRepo.EXPECT().GetByID(gomock.Any(), "u1").Return(existing, nil)
+	userRepo.EXPECT().UpdateProfile(gomock.Any(), gomock.Any()).Return(conflict)
+	// Update and audit must not run after the profile write fails.
+
+	svc := Service{Clock: fakeClock{fixedTime: time.Now()}, UOW: mockUOW}
+	_, err := svc.upsertLDAPUser(context.Background(), "org1", "ldap1", &domain.LDAPMappedUser{
+		UUID: "uuid-1", Username: "alice", Email: "Duplicate@Example.test",
+	}, map[string]string{"uuid-1": "u1"})
+	require.Error(t, err)
+	classified := platformhttp.ClassifyError(err)
+	require.NotNil(t, classified)
+	assert.Equal(t, apperrors.CodeConflict, classified.Code)
+	assert.Equal(t, 409, classified.HTTPStatus())
+	assert.Equal(t, "email_conflict", classified.Meta["reason"])
 }
 
 func TestLDAPPreviewUserResult_Fields(t *testing.T) {
