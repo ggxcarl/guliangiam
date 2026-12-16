@@ -123,6 +123,7 @@ function ProviderDetailContent() {
     saveMutation,
     createdConfigPending,
     createdProviderId,
+    createCommitted,
     enableMutation,
     deleteMutation,
   } = useProviderDetail({
@@ -447,6 +448,7 @@ function ProviderDetailContent() {
               rules={[{ required: true }]}
             >
               <Radio.Group
+                disabled={createCommitted}
                 onChange={(event) => {
                   const source = event.target.value as "dedicated" | "unified";
                   form.setFieldsValue({
@@ -517,7 +519,7 @@ function ProviderDetailContent() {
                     rules={[{ required: true, message: t("required") }]}
                   >
                     <Select
-                      disabled={!isNew}
+                      disabled={!isNew || createCommitted}
                       options={orgOptionsQuery.data?.map((item) => ({
                         label: item.displayName || item.slug,
                         value: item.id,
@@ -529,7 +531,7 @@ function ProviderDetailContent() {
                     name="name"
                     rules={[{ required: true, message: t("required") }]}
                   >
-                    <Input disabled={!isNew} />
+                    <Input disabled={!isNew || createCommitted} />
                   </Form.Item>
                   {/* 专用 captcha_providers 表没有 displayName 列：Captcha 类别
                       不渲染无落库列的字段（统一表单创建时分流到专用端点）。 */}
@@ -549,7 +551,7 @@ function ProviderDetailContent() {
                   >
                     <Select
                       options={categoryOptions}
-                      disabled={lockManagedCategory}
+                      disabled={lockManagedCategory || createCommitted}
                       onChange={(value) => {
                         if (isNew && !canUseCategory(value)) return;
                         // 名称/组织等身份字段保留；跨类别凭据与配置全部清空。
@@ -571,7 +573,7 @@ function ProviderDetailContent() {
                     <Select
                       showSearch
                       optionFilterProp="value"
-                      disabled={lockManagedCategory}
+                      disabled={lockManagedCategory || createCommitted}
                       options={providerTypeOptions.map((option) => ({
                         value: option.value,
                         label: (

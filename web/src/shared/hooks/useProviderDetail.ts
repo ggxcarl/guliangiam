@@ -413,6 +413,8 @@ export type UseProviderDetailReturn = {
   /** Main row exists; the current save only retries its extension config. */
   createdConfigPending: boolean;
   createdProviderId?: string;
+  /** A create POST returned an id; identity fields must not start another POST. */
+  createCommitted: boolean;
   /** Mutation for explicit activation after a successful probe */
   enableMutation: ReturnType<typeof useMutation<void, Error, void>>;
   /** Mutation for deleting */
@@ -444,9 +446,17 @@ export function useProviderDetail(options: UseProviderDetailOptions): UseProvide
     fingerprint: string;
     createdId?: string;
     configPending?: boolean;
+    target: {
+      organizationId: string;
+      name: string;
+      category: string;
+      providerType: string;
+      notificationSource?: "unified" | "dedicated";
+    };
   } | null>(null);
   const [createdProviderId, setCreatedProviderId] = useState<string | undefined>();
   const [createdConfigPending, setCreatedConfigPending] = useState(false);
+  const createCommitted = Boolean(createdProviderId);
 
   // 平台管理员跨组织打开详情时，列表链接携带 ?organizationId=…；
   // 详情级端点不传会回落到会话组织导致 404。
@@ -510,12 +520,37 @@ export function useProviderDetail(options: UseProviderDetailOptions): UseProvide
           values.providerType,
           unifiedValues.notificationSource,
         ]);
-        if (!createIntentRef.current || createIntentRef.current.fingerprint !== fingerprint) {
-          createIntentRef.current = { key: uuidv7(), fingerprint };
+        if (!createIntentRef.current) {
+          createIntentRef.current = {
+            key: uuidv7(),
+            fingerprint,
+            target: {
+              organizationId: values.organizationId,
+              name: values.name,
+              category: values.category,
+              providerType: values.providerType,
+              notificationSource: unifiedValues.notificationSource,
+            },
+          };
+        }
+        const intent = createIntentRef.current;
+        if (!intent.createdId && intent.fingerprint !== fingerprint) {
+          // Before the main resource exists, correcting the logical target
+          // starts a new idempotency intent. After creation, target fields are
+          // immutable and the original target remains authoritative for every
+          // config retry; otherwise a rename/org/type edit could POST again.
+          intent.key = uuidv7();
+          intent.fingerprint = fingerprint;
+          intent.target = {
+            organizationId: values.organizationId,
+            name: values.name,
+            category: values.category,
+            providerType: values.providerType,
+            notificationSource: unifiedValues.notificationSource,
+          };
           setCreatedProviderId(undefined);
           setCreatedConfigPending(false);
         }
-        const intent = createIntentRef.current;
 
         if (!intent.createdId) {
           try {
@@ -567,13 +602,14 @@ export function useProviderDetail(options: UseProviderDetailOptions): UseProvide
         }
 
         const id = intent.createdId;
+        const createdTarget = intent.target;
         // 认证场景 ID 走独立 config 端点：统一 create 请求体不含 config。
-        if (!dedicated && values.category === "IDVerification" && id) {
+        if (createdTarget.category === "IDVerification" && id) {
           try {
             await updateProviderConfig(
               id,
               { idvSceneId: values.idvSceneId ?? "" },
-              values.organizationId,
+              createdTarget.organizationId,
             );
           } catch {
             intent.configPending = true;
@@ -613,8 +649,12 @@ export function useProviderDetail(options: UseProviderDetailOptions): UseProvide
     onSuccess: async (id, values) => {
       await queryClient.invalidateQueries({ queryKey: ["providers"] });
       message.success(isNew ? tr("provider.providerCreated") : tr("provider.providerSaved"));
+      const completedCreateTarget = isNew ? createIntentRef.current?.target : undefined;
       if (isNew) {
-        const dedicated = buildDedicatedCreateRequest(values as UnifiedCreateFormValues);
+        const effectiveValues = completedCreateTarget
+          ? { ...values, ...completedCreateTarget }
+          : values;
+        const dedicated = buildDedicatedCreateRequest(effectiveValues as UnifiedCreateFormValues);
         if (dedicated) {
           const category =
             dedicated.source === "face-id"
@@ -638,12 +678,15 @@ export function useProviderDetail(options: UseProviderDetailOptions): UseProvide
         createIntentRef.current = null;
       }
       if (id) {
+        const navigationValues = completedCreateTarget
+          ? { ...values, ...completedCreateTarget }
+          : values;
         await queryClient.invalidateQueries({ queryKey: ["provider", id] });
-        if (values.category === "IDVerification") {
+        if (navigationValues.category === "IDVerification") {
           await queryClient.invalidateQueries({ queryKey: ["provider-config", id] });
         }
-        const organizationQuery = values.organizationId
-          ? `?organizationId=${encodeURIComponent(values.organizationId)}`
+        const organizationQuery = navigationValues.organizationId
+          ? `?organizationId=${encodeURIComponent(navigationValues.organizationId)}`
           : orgQuerySuffix;
         navigate(`/providers/${id}${organizationQuery}`);
         return;
@@ -696,6 +739,7 @@ export function useProviderDetail(options: UseProviderDetailOptions): UseProvide
     saveMutation,
     createdConfigPending,
     createdProviderId,
+    createCommitted,
     enableMutation,
     deleteMutation,
   };

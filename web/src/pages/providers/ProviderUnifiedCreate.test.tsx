@@ -409,6 +409,36 @@ describe("ProviderDetailPage unified create adapters", () => {
     );
   });
 
+  it("keeps the created ID and original target after identity fields change during config retry", async () => {
+    mockUpdateProviderConfig.mockRejectedValueOnce(new Error("config unavailable"));
+    renderPage("?category=IDVerification");
+    await fillName("idv-original");
+    await fillDisplayName("IDV Original");
+    await chooseInitialType("IDVerification");
+    await selectOption("type", "AliyunIdv");
+    await userEvent.setup().type(await screen.findByLabelText("idvSceneId"), "scene-1");
+    await save();
+
+    await waitFor(() => expect(mockCreateProvider).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mockUpdateProviderConfig).toHaveBeenCalledTimes(1));
+
+    // Simulate a stale/form-store write or browser autofill bypassing disabled
+    // controls. The committed resource identity must remain authoritative.
+    latestForm?.setFieldsValue({
+      name: "idv-changed",
+      organizationId: "org-other",
+    });
+    await save();
+
+    await waitFor(() => expect(mockUpdateProviderConfig).toHaveBeenCalledTimes(2));
+    expect(mockCreateProvider).toHaveBeenCalledTimes(1);
+    const retryCall = mockUpdateProviderConfig.mock.calls[1];
+    expect(retryCall[0]).toBe("provider-new");
+    expect(retryCall[2]).toBe("org-1");
+    expect(screen.getByLabelText("name")).toBeDisabled();
+    expect(document.querySelector(".ant-select-disabled")).not.toBeNull();
+  });
+
   it("uses organizationId from a legacy deep link for the create payload", async () => {
     renderPage("?category=FaceId&organizationId=org-from-list");
     await waitFor(() => expect(latestForm?.getFieldValue("organizationId")).toBe("org-from-list"));
