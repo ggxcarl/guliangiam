@@ -828,9 +828,11 @@ func (s Service) NotifyOrderPayment(ctx context.Context, tradeNo, providerType, 
 			"provider_type", providerType, "trade_status", tradeStatus)
 		return nil
 	}
-	if !domain.IsAwaitingPayment(o.State) {
+	if outcome != PaymentOutcomeRefunded && !domain.IsAwaitingPayment(o.State) {
 		// A duplicate callback for an order that already moved on must not
-		// produce a second side effect on it.
+		// produce a second side effect on it. Refunds are the exception: a
+		// completed order can still legitimately move to refunded, and the
+		// domain transition table remains the authority for every other state.
 		slog.InfoContext(ctx, "ignoring payment notify for order that is no longer awaiting payment",
 			"order_id", o.ID, "trade_no", tradeNo, "current_state", o.State)
 		return nil

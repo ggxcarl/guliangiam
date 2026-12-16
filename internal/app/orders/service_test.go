@@ -1351,6 +1351,34 @@ func TestService_NotifyOrderPayment_DuplicateEventIdempotent(t *testing.T) {
 
 // TestService_NotifyOrderPayment_IgnoresUnknownStatus pins that an unparsed
 // third-party string is not a fact about the order.
+func TestService_NotifyOrderPayment_CompletedRefundTransitionsAndAudits(t *testing.T) {
+	now := time.Now()
+	paidAt := now.Add(-time.Hour)
+	repo := &mockOrderRepo{orders: []*domain.Order{
+		{ID: "order-completed-refund", OrganizationID: "org-1", State: domain.StateCompleted, TradeNo: "trade-completed-refund", Price: 10, Currency: "USD", PaidAt: &paidAt, Revision: 4, CreatedAt: now, UpdatedAt: now},
+	}}
+	uow := &testUnitOfWork{orderRepo: repo}
+	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
+
+	for delivery := 0; delivery < 2; delivery++ {
+		if err := svc.NotifyOrderPayment(context.Background(), "trade-completed-refund", "wechat", "REFUND", 10, "USD"); err != nil {
+			t.Fatalf("REFUND delivery %d error = %v", delivery+1, err)
+		}
+	}
+
+	o := repo.orders[0]
+	if o.State != domain.StateRefunded || o.Revision != 5 {
+		t.Fatalf("order = state %s revision %d, want refunded/5 exactly once", o.State, o.Revision)
+	}
+	records, events := uow.AuditRecords(), uow.AuditEvents()
+	if len(records) != 1 || len(events) != 1 {
+		t.Fatalf("refund audit records=%d events=%d, want one of each", len(records), len(events))
+	}
+	if records[0].Metadata["fromState"] != domain.StateCompleted || records[0].Metadata["toState"] != domain.StateRefunded {
+		t.Fatalf("refund audit metadata = %v", records[0].Metadata)
+	}
+}
+
 func TestService_NotifyOrderPayment_IgnoresUnknownStatus(t *testing.T) {
 	now := time.Now()
 	repo := &mockOrderRepo{orders: []*domain.Order{
