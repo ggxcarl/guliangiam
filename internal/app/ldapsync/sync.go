@@ -289,6 +289,7 @@ func (s *Service) createUserFromLDAP(ctx context.Context, ldapConfig *ldaps.Ldap
 		return
 	}
 
+	now := time.Now().UTC()
 	user := &users.User{
 		ID:             id,
 		OrganizationID: ldapConfig.OrganizationID,
@@ -297,6 +298,9 @@ func (s *Service) createUserFromLDAP(ctx context.Context, ldapConfig *ldaps.Ldap
 		Status:         "active",
 		RegisterType:   "ldap",
 		RegisterSource: ldapConfig.ID,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		Revision:       1,
 		Profile: users.UserProfile{
 			DisplayName: entry.DisplayName,
 			Email:       entry.Email,

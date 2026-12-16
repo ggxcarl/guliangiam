@@ -48,7 +48,13 @@ func TestSyncUsers_NotFound_CreatesUser(t *testing.T) {
 	userRepo.EXPECT().
 		GetByUsername(gomock.Any(), "org-1", "alice").
 		Return(nil, apperrors.NewNotFound("user not found"))
-	userRepo.EXPECT().Create(gomock.Any(), gomock.Any()).Return(nil)
+	userRepo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, user *users.User) error {
+			assert.False(t, user.CreatedAt.IsZero())
+			assert.Equal(t, user.CreatedAt, user.UpdatedAt)
+			assert.Equal(t, int64(1), user.Revision)
+			return nil
+		})
 
 	svc := NewService(nil, nil, userRepo)
 	result := &ldaps.LdapSyncResult{}
