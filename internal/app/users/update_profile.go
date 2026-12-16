@@ -48,6 +48,12 @@ type UpdateUserProfileCommand struct {
 	DriverLicenseFrontURL string
 	DriverLicenseBackURL  string
 	Properties            map[string]any
+	// Revision is an optional optimistic-lock precondition. Zero preserves
+	// the legacy full-profile replacement behavior for older callers; the
+	// management UI supplies the revision it based its form on.
+	Revision int64
+	// ResultRevision is the optional post-write revision output slot.
+	ResultRevision *int64
 }
 
 // normalizeProfileProperties 统一空值语义：PUT /profile 是全量替换，
@@ -73,9 +79,13 @@ func (s *Service) UpdateUserProfile(ctx context.Context, command UpdateUserProfi
 	if err := requireOrganizationID(command.OrganizationID); err != nil {
 		return err
 	}
+	if command.Revision < 0 {
+		return apperrors.NewInvalidArgument("revision must be non-negative")
+	}
 	command.Properties = normalizeProfileProperties(command.Properties)
+	var resultingRevision int64
 
-	return runInTx(ctx, s.UOW, func(ctx context.Context, tx appuow.UnitOfWork) error {
+	if err := runInTx(ctx, s.UOW, func(ctx context.Context, tx appuow.UnitOfWork) error {
 		// Take the same organization contact lock used by account-level OTP/MFA/
 		// reset ambiguity checks before reading the profile. This establishes a
 		// consistent lock order and prevents a concurrent bind from committing
@@ -89,6 +99,10 @@ func (s *Service) UpdateUserProfile(ctx context.Context, command UpdateUserProfi
 		user, err := tx.Users().GetByIDForOrganization(ctx, command.UserID, command.OrganizationID)
 		if err != nil {
 			return err
+		}
+		if command.Revision > 0 && user.Revision != command.Revision {
+			return apperrors.NewWithMeta(apperrors.CodePreconditionFailed,
+				"user profile revision mismatch", map[string]any{"revision": user.Revision})
 		}
 
 		// Admin PUT replaces the full profile. Country code is a text column and
@@ -219,6 +233,7 @@ func (s *Service) UpdateUserProfile(ctx context.Context, command UpdateUserProfi
 		user.Profile = profile
 		user.UpdatedAt = s.Clock.Now()
 		user.Revision++
+		resultingRevision = user.Revision
 
 		if err := tx.Users().UpdateForOrganization(ctx, user, command.OrganizationID); err != nil {
 			return err
@@ -243,7 +258,13 @@ func (s *Service) UpdateUserProfile(ctx context.Context, command UpdateUserProfi
 			return err
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	if command.ResultRevision != nil {
+		*command.ResultRevision = resultingRevision
+	}
+	return nil
 }
 
 // sameProfilePhone treats equivalent E.164 spellings as the same contact so a

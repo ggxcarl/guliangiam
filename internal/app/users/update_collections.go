@@ -79,6 +79,9 @@ type UpdateUserCollectionsCommand struct {
 	OrganizationID string
 	UserID         string
 	Collections    UserCollectionsInput
+	// ResultRevision is the parent user's unchanged revision. Collection
+	// replacement writes JSONB child data and does not increment it.
+	ResultRevision *int64
 }
 
 const (
@@ -104,13 +107,15 @@ func (s *Service) UpdateUserCollections(ctx context.Context, command UpdateUserC
 	if err := validateUserCollections(incoming); err != nil {
 		return err
 	}
+	var resultingRevision int64
 
-	return runInTx(ctx, s.UOW, func(ctx context.Context, tx appuow.UnitOfWork) error {
+	if err := runInTx(ctx, s.UOW, func(ctx context.Context, tx appuow.UnitOfWork) error {
 		// Resolve ownership first: a foreign user must stay untouched.
 		user, err := tx.Users().GetByIDForOrganization(ctx, command.UserID, command.OrganizationID)
 		if err != nil {
 			return err
 		}
+		resultingRevision = user.Revision
 
 		collections := mergeCollectionSecrets(userdomain.UserCollections{
 			Addresses:         user.Addresses,
@@ -143,7 +148,13 @@ func (s *Service) UpdateUserCollections(ctx context.Context, command UpdateUserC
 			"user.collections.updated",
 			map[string]any{},
 		)
-	})
+	}); err != nil {
+		return err
+	}
+	if command.ResultRevision != nil {
+		*command.ResultRevision = resultingRevision
+	}
+	return nil
 }
 
 // mergeCollectionSecrets keeps stored secrets when the incoming entry omits them.

@@ -46,6 +46,10 @@ type PatchUserCommand struct {
 	Custom9             *string
 	Custom10            *string
 	Revision            int64
+	// ResultRevision is an optional app-internal output slot. Transport may
+	// pass a pointer to learn the persisted post-write revision without
+	// changing the historical PatchUser error-only signature.
+	ResultRevision *int64
 }
 
 func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error {
@@ -62,6 +66,7 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 	}
 
 	var adminAccessChanged bool
+	var resultingRevision int64
 	if err := runInTx(ctx, s.UOW, func(ctx context.Context, tx appuow.UnitOfWork) error {
 		// Ownership is decided before any mutation, so a cross-tenant request
 		// leaves no write and no audit record behind.
@@ -213,6 +218,7 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 
 		user.UpdatedAt = s.Clock.Now()
 		user.Revision++
+		resultingRevision = user.Revision
 
 		if err := tx.Users().UpdateForOrganization(ctx, user, command.OrganizationID); err != nil {
 			return err
@@ -255,6 +261,9 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 		return err
 	}
 
+	if command.ResultRevision != nil {
+		*command.ResultRevision = resultingRevision
+	}
 	if adminAccessChanged && s.PermissionCacheInvalidator != nil {
 		// The flag changes both frontend permissions and the auth service's
 		// IsAdmin branch. A full invalidation also covers an operator changing
