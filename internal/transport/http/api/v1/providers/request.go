@@ -125,8 +125,10 @@ type PatchProviderRequest struct {
 }
 
 type UpdateProviderConfigRequest struct {
-	ConfigType string         `json:"configType"`
-	Config     map[string]any `json:"config,omitempty"`
+	ConfigType   string         `json:"configType"`
+	Config       map[string]any `json:"config,omitempty"`
+	ClientSecret *string        `json:"clientSecret,omitempty"`
+	Password     *string        `json:"password,omitempty"`
 }
 
 func (r CreateProviderRequest) toCommand() appproviders.CreateProviderCommand {
@@ -241,8 +243,10 @@ func (r PatchProviderRequest) toCommand(id string) appproviders.PatchProviderCom
 
 func (r UpdateProviderConfigRequest) toCommand(providerID string) appproviders.UpdateProviderConfigCommand {
 	return appproviders.UpdateProviderConfigCommand{
-		ProviderID: providerID,
-		ConfigType: r.ConfigType,
-		Config:     r.Config,
+		ProviderID:   providerID,
+		ConfigType:   r.ConfigType,
+		Config:       r.Config,
+		ClientSecret: r.ClientSecret,
+		Password:     r.Password,
 	}
 }

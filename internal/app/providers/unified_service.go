@@ -42,6 +42,7 @@ type UnifiedService struct {
 	UOW                appuow.TxRunner
 	Encryptor          FieldCipher
 	HTTPClient         *http.Client
+	NetworkPolicy      ProviderNetworkPolicy
 	PaymentTester      PaymentConnectionTester
 	NotificationTester NotificationConnectionTester
 	IDVProbe           IDVConnectionProbe
@@ -55,7 +56,14 @@ type UnifiedService struct {
 }
 
 func NewUnifiedService(c clock.Clock, u platformuuid.Generator, unitOfWork appuow.TxRunner) *UnifiedService {
-	return &UnifiedService{Clock: c, UUID: u, UOW: unitOfWork}
+	return &UnifiedService{Clock: c, UUID: u, UOW: unitOfWork, NetworkPolicy: defaultProviderNetworkPolicy()}
+}
+
+func (s *UnifiedService) networkPolicy() ProviderNetworkPolicy {
+	if s == nil {
+		return defaultProviderNetworkPolicy()
+	}
+	return s.NetworkPolicy
 }
 
 func (s *UnifiedService) strategy(family domain.Family) (ProviderStrategy, error) {

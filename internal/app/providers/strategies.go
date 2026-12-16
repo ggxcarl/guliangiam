@@ -17,20 +17,24 @@ import (
 	platformssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
+// probeAllowlist is retained for tests that call probeHTTP directly with the
+// legacy package-level behavior. Production strategies use NetworkPolicy and
+// fail closed for private targets unless explicitly enabled.
 var probeAllowlist = []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
 
 func (s *UnifiedService) defaultStrategies() map[domain.Family]ProviderStrategy {
 	return map[domain.Family]ProviderStrategy{
-		domain.FamilyIdentity:     &identityStrategy{client: s.HTTPClient, idvProbe: s.IDVProbe},
-		domain.FamilyAI:           &aiStrategy{client: s.HTTPClient, port: s.effectiveAIPort()},
+		domain.FamilyIdentity:     &identityStrategy{client: s.HTTPClient, idvProbe: s.IDVProbe, network: s.NetworkPolicy},
+		domain.FamilyAI:           &aiStrategy{client: s.HTTPClient, port: s.effectiveAIPort(), network: s.NetworkPolicy},
 		domain.FamilyPayment:      &paymentStrategy{tester: s.PaymentTester, cipher: s.cipher, now: s.Clock.Now},
-		domain.FamilyNotification: &notificationStrategy{client: s.HTTPClient, tester: s.NotificationTester},
+		domain.FamilyNotification: &notificationStrategy{client: s.HTTPClient, tester: s.NotificationTester, network: s.NetworkPolicy},
 	}
 }
 
 type identityStrategy struct {
 	client   *http.Client
 	idvProbe IDVConnectionProbe
+	network  ProviderNetworkPolicy
 }
 
 func (s *identityStrategy) Family() domain.Family { return domain.FamilyIdentity }
@@ -51,7 +55,8 @@ func (s *identityStrategy) TestConnection(ctx context.Context, provider *Provide
 	mode := identityConnectionProbeMode(detail)
 	switch mode {
 	case connectionProbeSMTP:
-		return testEmailConnection(ctx, detail)
+		s.network.auditPrivateProbe(ctx, detail.ID, detail.OrganizationID, string(provider.Registration.Family), detail.Host)
+		return testEmailConnectionWithPolicy(ctx, detail, s.network)
 	case connectionProbeAlibabaSMS:
 		if problem := validateSMSProviderConfig(detail); problem != "" {
 			return &TestConnectionResult{
@@ -61,7 +66,8 @@ func (s *identityStrategy) TestConnection(ctx context.Context, provider *Provide
 		}
 		return probeAlibabaSMS(ctx, s.client, alibabaSMSEndpoint, detail)
 	case connectionProbeHTTP:
-		return probeHTTP(ctx, s.client, detail.ProviderURL, 5*time.Second)
+		s.network.auditPrivateProbe(ctx, detail.ID, detail.OrganizationID, string(provider.Registration.Family), detail.ProviderURL)
+		return probeHTTPWithPolicy(ctx, s.client, s.network, detail.ProviderURL, 5*time.Second)
 	case connectionProbeIDV:
 		if s.idvProbe == nil {
 			return &TestConnectionResult{
@@ -209,8 +215,9 @@ func patchRotatesSecret(command PatchProviderCommand) bool {
 }
 
 type aiStrategy struct {
-	client *http.Client
-	port   AIProviderPort
+	client  *http.Client
+	port    AIProviderPort
+	network ProviderNetworkPolicy
 }
 
 func (s *aiStrategy) Family() domain.Family { return domain.FamilyAI }
@@ -231,7 +238,8 @@ func (s *aiStrategy) TestConnection(ctx context.Context, provider *Provider) (*T
 	if err != nil {
 		return nil, err
 	}
-	return probeHTTP(ctx, s.client, url, timeout)
+	s.network.auditPrivateProbe(ctx, provider.Registration.ID, provider.Registration.OrganizationID, string(provider.Registration.Family), url)
+	return probeHTTPWithPolicy(ctx, s.client, s.network, url, timeout)
 }
 func (s *aiStrategy) Sanitize(provider *Provider) map[string]any {
 	if s.port == nil {
@@ -374,8 +382,9 @@ func (s *paymentStrategy) BeforeActivate(ctx context.Context, tx appuow.UnitOfWo
 }
 
 type notificationStrategy struct {
-	client *http.Client
-	tester NotificationConnectionTester
+	client  *http.Client
+	tester  NotificationConnectionTester
+	network ProviderNetworkPolicy
 }
 
 func (s *notificationStrategy) Family() domain.Family { return domain.FamilyNotification }
@@ -409,7 +418,8 @@ func (s *notificationStrategy) TestConnection(ctx context.Context, provider *Pro
 	if detail.WebhookURL == "" {
 		return &TestConnectionResult{Connected: false, Error: "notification connection test requires a webhookUrl or configured tester"}, nil
 	}
-	return probeHTTP(ctx, s.client, detail.WebhookURL, 5*time.Second)
+	s.network.auditPrivateProbe(ctx, detail.ID, detail.OrganizationID, string(provider.Registration.Family), detail.WebhookURL)
+	return probeHTTPWithPolicy(ctx, s.client, s.network, detail.WebhookURL, 5*time.Second)
 }
 func (s *notificationStrategy) Sanitize(provider *Provider) map[string]any {
 	p := provider.Detail.(*domainnotification.NotificationProvider)
@@ -452,7 +462,8 @@ func sanitizeConfig(config map[string]any) map[string]any {
 }
 
 func isProviderHeaderConfigKey(key string) bool {
-	switch strings.ToLower(strings.TrimSpace(key)) {
+	normalized := strings.NewReplacer("_", "", "-", "", " ", "").Replace(strings.ToLower(strings.TrimSpace(key)))
+	switch normalized {
 	case "headers", "httpheaders", "customheader", "customheaders":
 		return true
 	default:
@@ -462,25 +473,41 @@ func isProviderHeaderConfigKey(key string) bool {
 
 func sanitizeProviderHeaderConfigValue(value any) any {
 	switch typed := value.(type) {
+	case nil:
+		return nil
 	case map[string]any:
-		headers := make(map[string]string, len(typed))
+		result := make(map[string]any, len(typed))
 		for name, item := range typed {
 			if text, ok := item.(string); ok {
-				headers[name] = text
+				if text == "" {
+					result[name] = text
+				} else if sensitiveProviderHTTPHeader(name) {
+					result[name] = providerHTTPHeaderMask
+				} else {
+					result[name] = text
+				}
+				continue
 			}
-		}
-		masked := maskedProviderHTTPHeaders(headers)
-		result := make(map[string]any, len(masked))
-		for name, text := range masked {
-			result[name] = text
+			if sensitiveProviderHTTPHeader(name) {
+				result[name] = maskedConfigValue(item)
+			} else {
+				result[name] = sanitizeConfigValue(item)
+			}
 		}
 		return result
 	case map[string]string:
 		return maskedProviderHTTPHeaders(typed)
+	case []any:
+		masked, ok := maskProviderHeaderArrayItems(typed)
+		if !ok {
+			return providerCustomHeaderMask
+		}
+		return masked
 	case string:
 		return maskProviderCustomHeaders(typed)
 	default:
-		return sanitizeConfigValue(value)
+		// Scalar header blobs have no trustworthy name/value classification.
+		return maskedConfigValue(value)
 	}
 }
 
@@ -541,9 +568,10 @@ func maskedConfigValue(value any) any {
 // preserveMaskedProviderSecrets merges a config read-modify-write back into
 // the stored secret values. A client that echoes the "******" sentinel (or
 // sends null for an unchanged secret) must not erase the real credential.
-// Explicit empty strings are honored so an operator can clear a secret
-// intentionally; a new non-mask value rotates it. Keys omitted from a full
-// replacement are intentionally dropped, matching UpdateConfig semantics.
+// Dedicated secret fields retain their existing explicit-empty clear semantics.
+// Free-form HTTP headers additionally treat blank values as unchanged and use
+// an empty object/array or omitted keys for intentional removal. Keys omitted
+// from a full replacement are dropped, matching UpdateConfig semantics.
 func preserveMaskedProviderSecrets(stored, submitted map[string]any) map[string]any {
 	return preserveMaskedProviderSecretsWithin(stored, submitted, false)
 }
@@ -570,37 +598,36 @@ func preserveMaskedProviderSecretsWithin(stored, submitted map[string]any, inher
 }
 
 func preserveProviderHeaderConfigValue(stored, submitted any) any {
+	if submitted == nil && stored != nil {
+		return stored
+	}
 	switch submittedValue := submitted.(type) {
 	case string:
 		storedText, _ := stored.(string)
 		return *mergeProviderCustomHeaderSecrets(&submittedValue, storedText)
+	case []any:
+		storedValues := storedProviderHeaderValues(stored)
+		if merged, ok := mergeProviderHeaderArraySecrets(submittedValue, storedValues); ok {
+			return merged
+		}
+		return submitted
 	case map[string]any:
-		storedHeaders := map[string]string{}
-		switch typed := stored.(type) {
-		case map[string]any:
-			for name, value := range typed {
-				if text, ok := value.(string); ok {
-					storedHeaders[name] = text
-				}
-			}
-		case map[string]string:
-			storedHeaders = typed
-		}
-		submittedHeaders := make(map[string]string, len(submittedValue))
+		storedValues := storedProviderHeaderValues(stored)
+		return mergeProviderHeaderConfigObject(submittedValue, storedValues)
+	case map[string]string:
+		storedValues := storedProviderHeaderValues(stored)
+		submittedValues := make(map[string]any, len(submittedValue))
 		for name, value := range submittedValue {
-			if text, ok := value.(string); ok {
-				submittedHeaders[name] = text
-			}
+			submittedValues[name] = value
 		}
-		merged := mergeProviderHTTPHeaderSecrets(submittedHeaders, storedHeaders)
-		result := make(map[string]any, len(merged))
-		for name, text := range merged {
-			result[name] = text
+		merged := mergeProviderHeaderConfigObject(submittedValues, storedValues)
+		result := make(map[string]string, len(merged))
+		for name, value := range merged {
+			if text, ok := value.(string); ok {
+				result[name] = text
+			}
 		}
 		return result
-	case map[string]string:
-		storedHeaders, _ := stored.(map[string]string)
-		return mergeProviderHTTPHeaderSecrets(submittedValue, storedHeaders)
 	default:
 		return preserveMaskedProviderSecretValue(stored, submitted, false)
 	}
@@ -639,11 +666,15 @@ func configValueUnchanged(value any) bool {
 }
 
 func probeHTTP(ctx context.Context, client *http.Client, rawURL string, timeout time.Duration) (*TestConnectionResult, error) {
+	return probeHTTPWithPolicy(ctx, client, ProviderNetworkPolicy{AllowPrivateTargets: true}, rawURL, timeout)
+}
+
+func probeHTTPWithPolicy(ctx context.Context, client *http.Client, network ProviderNetworkPolicy, rawURL string, timeout time.Duration) (*TestConnectionResult, error) {
 	if err := platformssrf.ValidateURL(rawURL); err != nil {
 		return nil, apperrors.NewInvalidArgumentf("invalid provider endpoint: %v", err)
 	}
 	if client == nil {
-		client = platformssrf.SafeHTTPClientWithAllowlist(timeout, probeAllowlist)
+		client = network.probeClient(timeout)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodHead, rawURL, http.NoBody)
 	if err != nil {

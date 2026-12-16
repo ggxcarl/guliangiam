@@ -3006,7 +3006,17 @@ def generate_component_schemas():
         config:
           type: object
           additionalProperties: true
-          description: Non-secret provider configuration. Secret rotation uses PATCH /api/v1/providers/{id}.""",
+          description: Non-secret provider configuration. Secret rotation normally uses PATCH /api/v1/providers/{id}.
+        clientSecret:
+          type: string
+          format: password
+          writeOnly: true
+          description: Optional fresh credential required when an IDV endpoint host changes outside IDV_ALLOWED_ENDPOINT_HOSTS; rotated in the same transaction and never stored in config.
+        password:
+          type: string
+          format: password
+          writeOnly: true
+          description: Password counterpart for AccessKey-based IDV kinds (Aliyun/Tencent), subject to the same endpoint-change rule.""",
         "CreatePermissionRequest": """      type: object
       required:
         - name

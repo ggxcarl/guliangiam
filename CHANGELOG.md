@@ -469,6 +469,10 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-16 **feat(providers/audit)：私网探测例外写入业务审计链**：`PROVIDER_ALLOW_PRIVATE_TARGETS=true` 时，HTTP/AI/通知/SMTP 连接测试统一产生 `provider.private_probe` 记录及同事务 outbox，仅保存 family、endpoint host、策略与连接结果，不保存完整 URL/查询参数；审计或 outbox 失败使探测失败，严格默认不写安全事件。默认拒绝零请求、放行记录、敏感查询串排除、审计失败及真实隔离 PG/MySQL records+outbox 落库均有回归。真实跨网络区域靶场、SMTP 实际发送策略和其余 SDK 链仍由 `OPEN-API-119` 跟踪，未关闭。
+
+- 2026-12-16 **test(users)：邮箱冲突回滚聚合写入**：同步器按身份或用户名回写时，资料唯一冲突发生在身份绑定与成功审计之前；真实 PG/MySQL 事务证明 `users` 聚合更新、revision 与 displayName 随资料冲突整体回滚，错误经包装仍为 409 `email_conflict`。
+
 - 2026-12-16 **fix(errors/users)：保留 Internal 包装内的已分类客户端错误**：LDAP、同步器、社交登录等供给路径常用 `WrapInternal` 包装仓储错误，导致已映射的邮箱唯一冲突 409 被最外层 500 覆盖。HTTP 状态与错误信封现在仅在最外层为 Internal 时透传链内明确的 4xx 应用错误及 `reason/field` 元数据；显式外层 4xx/5xx 与未知驱动错误语义不变。新增全局映射和 LDAP 资料冲突回归，`OPEN-API-109` 的逐渠道真实协议矩阵仍保持 open。
 
 - 2026-12-16 **feat(resources)：敏感对象读取嵌入审计节点**：身份证、护照、人脸、驾照及工单附件在 owner 或业务 read 授权通过后、返回字节前写入 `resources.sensitive_read`，记录目标组织、可信 actor、对象、tag、授权方式、GET/HEAD 与跨租户标记；审计写入失败 fail-closed，不输出文件内容。普通品牌、头像和产品图不逐条审计。真实隔离 PG/MySQL HTTP 矩阵确认 owner、授权读者及跨租户管理员读取均在目标组织落库，拒绝路径无成功事件；历史对象业务归属、真实对象存储/Range 与品牌缓存仍由 `OPEN-API-114` 跟踪。

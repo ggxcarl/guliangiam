@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	domainpayment "github.com/guliangiam/guliangiam/internal/domain/payments"
 	domain "github.com/guliangiam/guliangiam/internal/domain/providers"
 	recordsdomain "github.com/guliangiam/guliangiam/internal/domain/records"
+	"github.com/guliangiam/guliangiam/internal/platform/clock"
 	"github.com/guliangiam/guliangiam/internal/platform/crypto/cryptotest"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/stretchr/testify/assert"
@@ -73,6 +76,14 @@ func (r *providerRecordRepo) ListChainEntries(ctx context.Context, chainID strin
 func (r *providerRecordRepo) snapshot() func() {
 	items := append([]*recordsdomain.Record(nil), r.items...)
 	return func() { r.items = items }
+}
+
+type failingProviderRecordRepo struct {
+	providerRecordRepo
+}
+
+func (r *failingProviderRecordRepo) Create(_ context.Context, _ *recordsdomain.Record) error {
+	return errors.New("audit unavailable")
 }
 
 type providerOutboxRepo struct {
@@ -297,6 +308,77 @@ func TestUnifiedServiceTestConnectionPassesIDVConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, result.Connected)
 	assert.Equal(t, "scene-1", received["idvSceneId"])
+}
+
+func TestUnifiedServiceTestConnectionPersistsPrivateProbeAudit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	newFixture := func(allowPrivate bool) (*UnifiedService, *mockProviderRepo, *providerRecordRepo, *providerOutboxRepo) {
+		repo := &mockProviderRepo{providers: []*domain.Provider{{
+			ID: "smtp-http-1", OrganizationID: "org-1", Name: "internal-http",
+			Category: domain.ProviderCategory("OAuth"), Kind: domain.Kind("custom"),
+			ProviderType: domain.ProviderType("custom"), ProviderURL: server.URL + "/probe?token=must-not-persist",
+		}}}
+		records := &providerRecordRepo{}
+		outbox := &providerOutboxRepo{}
+		uow := &testUnitOfWork{providerRepo: repo, recordRepo: records, outboxRepo: outbox}
+		svc := NewUnifiedService(clock.SystemClock{}, &uuidSequence{ids: []string{"record-1", "event-1"}}, uow)
+		svc.NetworkPolicy = ProviderNetworkPolicy{AllowPrivateTargets: allowPrivate}
+		return svc, repo, records, outbox
+	}
+
+	t.Run("strict default blocks before request and writes no audit", func(t *testing.T) {
+		svc, _, records, outbox := newFixture(false)
+		result, err := svc.TestConnection(context.Background(), "smtp-http-1", "", "org-1", "actor-1")
+		require.NoError(t, err)
+		assert.False(t, result.Connected)
+		assert.Empty(t, records.items)
+		assert.Empty(t, outbox.items)
+	})
+
+	t.Run("explicit exception records host only and same-transaction outbox", func(t *testing.T) {
+		svc, _, records, outbox := newFixture(true)
+		result, err := svc.TestConnection(context.Background(), "smtp-http-1", "", "org-1", "actor-1")
+		require.NoError(t, err)
+		assert.True(t, result.Connected)
+		require.Len(t, records.items, 1)
+		record := records.items[0]
+		assert.Equal(t, "provider.private_probe", record.Action)
+		assert.Equal(t, "org-1", record.OrganizationID)
+		assert.Equal(t, "actor-1", record.ActorID)
+		assert.Equal(t, "smtp-http-1", record.ResourceID)
+		assert.Equal(t, server.Listener.Addr().String(), record.Metadata["endpoint_host"])
+		assert.Equal(t, true, record.Metadata["connected"])
+		assert.NotContains(t, record.Metadata, "url")
+		encoded, err := json.Marshal(record.Metadata)
+		require.NoError(t, err)
+		assert.NotContains(t, string(encoded), "must-not-persist")
+		require.Len(t, outbox.items, 1)
+		assert.Equal(t, "provider.private_probe", outbox.items[0].EventType)
+	})
+}
+
+func TestUnifiedServiceTestConnectionPrivateProbeAuditFailureFailsClosed(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	repo := &mockProviderRepo{providers: []*domain.Provider{{
+		ID: "probe-1", OrganizationID: "org-1", Category: domain.ProviderCategory("OAuth"),
+		Kind: domain.Kind("custom"), ProviderType: domain.ProviderType("custom"), ProviderURL: server.URL,
+	}}}
+	records := &failingProviderRecordRepo{}
+	outbox := &providerOutboxRepo{}
+	uow := &testUnitOfWork{providerRepo: repo, recordRepo: records, outboxRepo: outbox}
+	svc := NewUnifiedService(clock.SystemClock{}, &uuidSequence{ids: []string{"record-1", "event-1"}}, uow)
+	svc.NetworkPolicy = ProviderNetworkPolicy{AllowPrivateTargets: true}
+
+	_, err := svc.TestConnection(context.Background(), "probe-1", "", "org-1", "actor-1")
+	require.Error(t, err)
+	assert.Empty(t, outbox.items)
 }
 
 func TestNewRegistrationRowPersistsClassification(t *testing.T) {

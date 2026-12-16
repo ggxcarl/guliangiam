@@ -13,16 +13,15 @@ import (
 	platformssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
-var dialSMTPContext = dialProviderSMTP
+var dialSMTPContext = dialProviderSMTPWithPolicy
 
-func dialProviderSMTP(ctx context.Context, host string, port int, config *tls.Config) (*smtp.Client, error) {
-	// Provider SMTP hosts are commonly private intranet mail relays. Keep the
-	// same private-network exception as provider HTTP probes, but validate all
-	// resolved addresses and block metadata/link-local targets. This policy is
-	// scoped to the administrator-triggered connection test; mail sending is
-	// unchanged.
-	dialer := func(ctx context.Context, network, address string) (net.Conn, error) {
-		return platformssrf.SafeDialContext(ctx, network, address, 10*time.Second, probeAllowlist)
+func dialProviderSMTPWithPolicy(ctx context.Context, host string, port int, config *tls.Config, network ProviderNetworkPolicy) (*smtp.Client, error) {
+	// The strict default rejects private/loopback relays. Self-hosted deployments
+	// can explicitly opt in through PROVIDER_ALLOW_PRIVATE_TARGETS; metadata and
+	// other dangerous ranges stay blocked. This policy is scoped to the
+	// administrator-triggered connection test; mail sending is unchanged.
+	dialer := func(ctx context.Context, networkName, address string) (net.Conn, error) {
+		return platformssrf.SafeDialContext(ctx, networkName, address, 10*time.Second, network.probeDialAllowlist())
 	}
 	return smtpclient.DialContextWithDialer(ctx, host, port, config, dialer)
 }
@@ -50,6 +49,10 @@ func (s Service) TestConnection(ctx context.Context, id, organizationID, actorID
 // testEmailConnection tests SMTP connectivity by dialing the mail server and attempting
 // to start a TLS session. It does not send an actual email.
 func testEmailConnection(ctx context.Context, p *domain.Provider) (*TestConnectionResult, error) {
+	return testEmailConnectionWithPolicy(ctx, p, ProviderNetworkPolicy{})
+}
+
+func testEmailConnectionWithPolicy(ctx context.Context, p *domain.Provider, network ProviderNetworkPolicy) (*TestConnectionResult, error) {
 	if p.Host == "" {
 		return &TestConnectionResult{Connected: false, Error: "SMTP host is required"}, nil
 	}
@@ -59,7 +62,7 @@ func testEmailConnection(ctx context.Context, p *domain.Provider) (*TestConnecti
 		addr = fmt.Sprintf("%s:25", p.Host)
 	}
 
-	client, err := dialSMTPContext(ctx, p.Host, p.Port, nil)
+	client, err := dialSMTPContext(ctx, p.Host, p.Port, nil, network)
 	if err != nil {
 		return &TestConnectionResult{
 			Connected: false,
