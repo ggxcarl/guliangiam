@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-17 **test(auth)：补齐 QR 匿名注册同用户名并发证据**：QR guest 注册不写邮箱，因此不存在注册期邮箱冲突；真实 PG/MySQL 两个同名并发注册各连续 3 轮均恰好一个成功、一个 `username_conflict`，失败事务不保留用户、`user.created` 审计或 Outbox，最终各 1 条。测试夹具使用真实应用外键，避免把无关 23503 误判为用户名竞争。
+
 - 2026-12-17 **fix(gateway/ai)：修复健康检查短 Host panic 与 AI 跨源重定向凭据暴露面**：网关健康检查不再对短于 4/5 字节的 Host 做固定切片，改为安全的 scheme 归一化，并覆盖单字符、显式 HTTP/HTTPS、强制 HTTPS 与 ssl off；AI 上游客户端接入平台统一重定向策略，跨源 307/308 剥离 Authorization 等敏感头及请求体，同源保留。真实 HTTP 跨源/同源回归与两个包全量测试通过。
 
 - 2026-12-17 **fix(ldaps)：目录新建用户补齐聚合时间戳并验证冲突回滚**：真实 PG/MySQL 目录同步用例覆盖已有用户改绑重复邮箱与新建用户邮箱冲突，二者均恢复 409 `email_conflict`，资料、用户、审计与 Outbox 无部分提交。MySQL 严格模式暴露新建 LDAP 用户零 `CreatedAt/UpdatedAt/Revision` 会先触发 1292，现由 `upsertLDAPUser` 统一用当前时钟初始化，并增加无数据库时间戳回归；LDAPS 全量单测与分层检查通过。另一条已接入路由与组合根的 `app/ldapsync` 创建链存在同样的零时间戳/Revision 缺口，也已补齐；真实隔离 MySQL 创建并读回 `created_at/updated_at/revision=1` 通过。真实 LDAP 服务器网络 E2E 仍未覆盖。
