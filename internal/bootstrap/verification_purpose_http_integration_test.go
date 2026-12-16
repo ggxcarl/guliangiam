@@ -1170,6 +1170,19 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 			  AND resource_id = ? AND actor_id = ?`, f.orgID, objectID, other.id),
 			"denied reads must not produce a success audit event")
 
+		rangeReq, reqErr := http.NewRequest(http.MethodGet, server.URL+path, nil)
+		require.NoError(t, reqErr)
+		rangeReq.Header.Set("Range", "bytes=0-7")
+		rangeResp, reqErr := ownerClient.client.Do(rangeReq)
+		require.NoError(t, reqErr)
+		rangeBody, readErr := io.ReadAll(rangeResp.Body)
+		_ = rangeResp.Body.Close()
+		require.NoError(t, readErr)
+		require.Equal(t, http.StatusPartialContent, rangeResp.StatusCode, string(rangeBody))
+		require.Equal(t, body[:8], rangeBody)
+		require.Equal(t, "bytes 0-7/"+strconv.Itoa(len(body)), rangeResp.Header.Get("Content-Range"))
+		require.Equal(t, "private, no-store", rangeResp.Header.Get("Cache-Control"))
+
 		// A legacy row without uploader attribution cannot use the owner path;
 		// the same ordinary user without users:read remains forbidden.
 		legacyID := uuid.NewString()

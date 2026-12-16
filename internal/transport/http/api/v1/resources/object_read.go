@@ -1,6 +1,7 @@
 package resources
 
 import (
+	"bytes"
 	"context"
 	"net/http"
 	"net/url"
@@ -223,11 +224,16 @@ func writeObject(w http.ResponseWriter, r *http.Request, descriptor *appresource
 		w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	w.WriteHeader(http.StatusOK)
-	if r.Method == http.MethodHead {
-		return
+	// ServeContent provides the standard single/multi range, If-Range and
+	// unsatisfiable-range semantics. Authorization and the sensitive-read
+	// audit have already completed, so range parsing cannot become an
+	// unauthenticated metadata oracle. Objects are still read through the
+	// storage provider boundary; streaming storage remains an infra follow-up.
+	modTime := descriptor.Resource.UpdatedAt
+	if modTime.IsZero() {
+		modTime = descriptor.Resource.CreatedAt
 	}
-	_, _ = w.Write(data)
+	http.ServeContent(w, r, path.Base(descriptor.Resource.FilePath), modTime, bytes.NewReader(data))
 }
 
 func cleanUploadObjectKey(requestPath string) (string, bool) {

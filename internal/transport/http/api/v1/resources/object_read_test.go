@@ -139,6 +139,55 @@ func TestServeUploadedObjectAnonymousOnlyPublicReference(t *testing.T) {
 	require.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
 }
 
+func TestServeUploadedObjectRanges(t *testing.T) {
+	repo := &objectReadRepo{resource: &domain.Resource{
+		OrganizationID: "01900000-0000-7000-8000-000000000001",
+		CreatedBy:      "01900000-0000-7000-8000-000000000009",
+		ID:             "01900000-0000-7000-8000-000000000002",
+		Name:           testObjectKey, FilePath: testObjectKey,
+		MimeType: "image/png",
+	}}
+	service := newObjectReadTestService(repo, []byte("0123456789"))
+	handler := ServeUploadedObject(service, ObjectReadAuthorizer{})
+	session := authtransport.SessionContext{
+		UserID: "01900000-0000-7000-8000-000000000009", Username: "alice",
+		OrganizationID: "01900000-0000-7000-8000-000000000001",
+	}
+	request := func(method, rangeHeader string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/uploads/"+testObjectKey, nil)
+		req = req.WithContext(authtransport.WithSessionContext(req.Context(), session))
+		if rangeHeader != "" {
+			req.Header.Set("Range", rangeHeader)
+		}
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		return rec
+	}
+
+	rec := request(http.MethodGet, "bytes=2-5")
+	require.Equal(t, http.StatusPartialContent, rec.Code)
+	require.Equal(t, "2345", rec.Body.String())
+	require.Equal(t, "bytes 2-5/10", rec.Header().Get("Content-Range"))
+	require.Equal(t, "bytes", rec.Header().Get("Accept-Ranges"))
+	require.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
+
+	rec = request(http.MethodHead, "bytes=-3")
+	require.Equal(t, http.StatusPartialContent, rec.Code)
+	require.Empty(t, rec.Body.String())
+	require.Equal(t, "bytes 7-9/10", rec.Header().Get("Content-Range"))
+
+	rec = request(http.MethodGet, "bytes=20-30")
+	require.Equal(t, http.StatusRequestedRangeNotSatisfiable, rec.Code)
+	require.Equal(t, "bytes */10", rec.Header().Get("Content-Range"))
+	require.NotContains(t, rec.Body.String(), "0123456789")
+
+	rec = request(http.MethodGet, "bytes=0-1,4-5")
+	require.Equal(t, http.StatusPartialContent, rec.Code)
+	require.Contains(t, rec.Header().Get("Content-Type"), "multipart/byteranges")
+	require.Contains(t, rec.Body.String(), "01")
+	require.Contains(t, rec.Body.String(), "45")
+}
+
 func TestServeUploadedObjectOwnerDoesNotNeedResourcePermission(t *testing.T) {
 	repo := &objectReadRepo{resource: &domain.Resource{
 		OrganizationID: "01900000-0000-7000-8000-000000000001",
