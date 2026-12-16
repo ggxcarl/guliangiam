@@ -469,7 +469,7 @@
 
 ## [Unreleased] — 2026-11-03
 
-- 2026-12-17 **fix(ldaps)：目录新建用户补齐聚合时间戳并验证冲突回滚**：真实 PG/MySQL 目录同步用例覆盖已有用户改绑重复邮箱与新建用户邮箱冲突，二者均恢复 409 `email_conflict`，资料、用户、审计与 Outbox 无部分提交。MySQL 严格模式暴露新建 LDAP 用户零 `CreatedAt/UpdatedAt/Revision` 会先触发 1292，现由 `upsertLDAPUser` 统一用当前时钟初始化，并增加无数据库时间戳回归；LDAPS 全量单测与分层检查通过。真实 LDAP 服务器网络 E2E 仍未覆盖。
+- 2026-12-17 **fix(ldaps)：目录新建用户补齐聚合时间戳并验证冲突回滚**：真实 PG/MySQL 目录同步用例覆盖已有用户改绑重复邮箱与新建用户邮箱冲突，二者均恢复 409 `email_conflict`，资料、用户、审计与 Outbox 无部分提交。MySQL 严格模式暴露新建 LDAP 用户零 `CreatedAt/UpdatedAt/Revision` 会先触发 1292，现由 `upsertLDAPUser` 统一用当前时钟初始化，并增加无数据库时间戳回归；LDAPS 全量单测与分层检查通过。另一条已接入路由与组合根的 `app/ldapsync` 创建链存在同样的零时间戳/Revision 缺口，也已补齐；真实隔离 MySQL 创建并读回 `created_at/updated_at/revision=1` 通过。真实 LDAP 服务器网络 E2E 仍未覆盖。
 
 - 2026-12-17 **fix(auth/ldap)：保留自动注册冲突的应用层分类**：真实 PG/MySQL 并发 LDAP 首次登录置备发现，`Users().Create` 返回的 `email_conflict` 409 被 `autoRegisterLdapUser` 与登录编排连续包装为 Internal，导致 `apperrors.FromError` 在应用边界读不到 reason。现保留已分类的非 Internal 应用错误，未知数据库/内部故障仍按原语义包装；平台 HTTP `ClassifyError` 原本即可从这类包装恢复 409，因此本项不宣称已复现 HTTP 500。新增登录边界回归，双方言两个不同 LDAP UID 同邮箱并发各连续 3 轮均为一个成功、一个 email_conflict，失败方无用户/资料/身份残留，auth 全量单测与分层检查通过。
 
