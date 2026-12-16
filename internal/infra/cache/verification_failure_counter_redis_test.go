@@ -1,10 +1,12 @@
 package cache
 
 import (
+	"os"
 	"testing"
 	"time"
 
 	"github.com/alicebob/miniredis/v2"
+	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
 
@@ -70,6 +72,32 @@ func TestVerificationFailureCounterFallsBackWhenRedisUnavailable(t *testing.T) {
 	}
 	require.False(t, limiter.CheckAttempt("email", "fallback@example.test"),
 		"local accounting remains effective while shared storage is unavailable")
+}
+
+func TestVerificationFailureCounterRealRedisSharedBudget(t *testing.T) {
+	addr := os.Getenv("VERIFICATION_REDIS_TEST_ADDR")
+	if addr == "" {
+		t.Skip("VERIFICATION_REDIS_TEST_ADDR is required for real Redis evidence")
+	}
+	client := redis.NewClient(&redis.Options{Addr: addr})
+	defer client.Close()
+	ctx := t.Context()
+	require.NoError(t, client.Ping(ctx).Err())
+	marker := "real-redis-" + uuid.NewString()
+	counterA := NewVerificationFailureCounter(client)
+	counterB := NewVerificationFailureCounter(client)
+	t.Cleanup(func() { counterA.Delete(marker) })
+
+	for i := 0; i < appverifications.MaxVerifyAttempts; i++ {
+		require.True(t, counterA.Incr(marker, time.Minute))
+	}
+	allowed, available := counterB.Allow(marker, appverifications.MaxVerifyAttempts, time.Minute)
+	require.True(t, available)
+	require.False(t, allowed)
+	require.True(t, counterB.Delete(marker))
+	allowed, available = counterA.Allow(marker, appverifications.MaxVerifyAttempts, time.Minute)
+	require.True(t, available)
+	require.True(t, allowed)
 }
 
 func TestVerificationFailureCounterKeyDoesNotContainRecipient(t *testing.T) {
