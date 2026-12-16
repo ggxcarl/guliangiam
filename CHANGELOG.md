@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-16 **fix(security/config)：启动期 Vault 凭据纳入重定向保护**：`X-Vault-Token` 在跨源跳转时与其他敏感头一样被剥离，请求体同步移除；为避免 `platform/http → config` 循环，纯出站策略下沉到无配置依赖的 `platform/outboundhttp`，原 `platform/http` 保留兼容转发。真实 HTTP 跳转回归、config/http 全量测试与分层门禁通过。
+
 - 2026-12-16 **fix(auth/security)：验证码失败预算支持跨实例共享**：收件人与 IP 失败计数在现有 Redis 会话缓存可用时写入哈希键，原子 `INCR+PEXPIRE`，第二实例执行同一阈值，成功验证清除计数；Redis 故障经短超时与熔断冷却回退本地计数，不改变原有限额。双实例、故障降级和敏感键名回归通过；真实多进程/Redis 故障切换仍由 `OPEN-API-115` 跟踪。
 
 - 2026-12-16 **feat(resources)：授权对象读取支持标准 HTTP Range**：通过授权与敏感读取审计后，`http.ServeContent` 提供单段/多段、HEAD、If-Range 与 416，继续禁止缓存私有响应；真实 PG/MySQL 本地存储 HTTP 验证 206、Content-Range 和截断内容。对象仍整文件读入内存，大对象流式/原生对象存储 Range、历史归属与品牌缓存由 `OPEN-API-114` 继续跟踪。
