@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,6 +29,7 @@ import (
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	platformhttp "github.com/guliangiam/guliangiam/internal/platform/http"
 )
 
 // KeyProvider 是根密钥的抽象来源。实现方可以是环境变量（过渡态）、
@@ -134,6 +136,14 @@ type vaultKeyProvider struct {
 	readErr error // 首次 ReadAll 失败时记录，后续各方法返回空串（让 validate.go 触发 fail-fast）
 }
 
+func vaultRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("too many Vault redirects")
+	}
+	platformhttp.HardenCrossOriginRedirect(req, via)
+	return nil
+}
+
 func newVaultKeyProviderFromEnv() *vaultKeyProvider {
 	p := &vaultKeyProvider{
 		addr:  strings.TrimRight(os.Getenv("VAULT_ADDR"), "/"),
@@ -142,8 +152,9 @@ func newVaultKeyProviderFromEnv() *vaultKeyProvider {
 		client: &http.Client{
 			Timeout: 10 * time.Second,
 			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13},
+				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13}, //nolint:gosec // Vault TLS verification stays enabled
 			},
+			CheckRedirect: vaultRedirectPolicy,
 		},
 	}
 	p.ReadAll()
