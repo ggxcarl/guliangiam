@@ -1,9 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  buildDedicatedCreateRequest,
-  DEDICATED_CHANNEL_FIELDS,
-} from "./provider-create-adapters";
+import { buildDedicatedCreateRequest, DEDICATED_CHANNEL_FIELDS } from "./provider-create-adapters";
 import { buildProviderCategoryReset, CATEGORY_CONFIG_FIELDS } from "./provider-create-state";
 
 describe("buildProviderCategoryReset", () => {
@@ -74,8 +71,8 @@ describe("buildProviderCategoryReset", () => {
         canUseDedicatedNotification: true,
       });
       const next = { ...stale, ...reset };
-      for (const field of CATEGORY_CONFIG_FIELDS) expect(next[field], field).toBe("");
-      for (const field of DEDICATED_CHANNEL_FIELDS) expect(next[field], field).toBe("");
+      for (const field of CATEGORY_CONFIG_FIELDS) expect(next[field]).toBe("");
+      for (const field of DEDICATED_CHANNEL_FIELDS) expect(next[field]).toBe("");
       expect(next.scopes).toEqual([]);
       expect(next.port).toBe(0);
       expect(next.providerType).toBe(
@@ -108,7 +105,7 @@ describe("dedicated create request source isolation", () => {
     expect(request?.source).toBe("captcha");
     expect(request?.payload).toMatchObject({ siteKey: "site", secretKey: "secret" });
     for (const field of ["smtpHost", "accessToken", "accessKeyId", "endpoint", "clientId"]) {
-      expect(request?.payload[field], field).toBeUndefined();
+      expect(request?.payload[field]).toBeUndefined();
     }
   });
 

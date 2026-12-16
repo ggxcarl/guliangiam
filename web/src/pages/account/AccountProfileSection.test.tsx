@@ -527,13 +527,15 @@ describe("AccountProfileSection", () => {
 
       await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
       expect(screen.getByLabelText(/account\.displayName/i)).toHaveValue("Unsaved Self Name");
-      if (status === 422) {
-        await waitFor(() =>
-          expect(
-            screen.getByLabelText(/account\.displayName/i).closest(".ant-form-item"),
-          ).toHaveClass("ant-form-item-has-error"),
+      await waitFor(() => {
+        const hasFieldError = Boolean(
+          screen
+            .getByLabelText(/account\.displayName/i)
+            .closest(".ant-form-item")
+            ?.classList.contains("ant-form-item-has-error"),
         );
-      }
+        expect(hasFieldError).toBe(status === 422);
+      });
     },
   );
 
