@@ -36,11 +36,11 @@ func (s Service) RecordSensitiveObjectRead(ctx context.Context, descriptor *Obje
 		return nil
 	}
 	records := s.AuditRecords
-	if records == nil && s.UOW != nil {
-		records = s.UOW.Records()
-	}
 	if records == nil {
 		return apperrors.NewInternal("resource audit repository is not configured")
+	}
+	if s.UUID == nil || s.Clock == nil {
+		return apperrors.NewInternal("resource audit identity/time dependencies are not configured")
 	}
 	id, err := s.UUID.NewString()
 	if err != nil {
