@@ -2,6 +2,8 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/guliangiam/guliangiam/internal/app/providers"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	recordsdomain "github.com/guliangiam/guliangiam/internal/domain/records"
 	mysqluow "github.com/guliangiam/guliangiam/internal/infra/mysql/uow"
 	pguow "github.com/guliangiam/guliangiam/internal/infra/postgres/uow"
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
@@ -77,7 +80,7 @@ func runProviderProxyNetworkPolicyAuditRealDB(t *testing.T, db roleVerifyDB) {
 		`INSERT INTO provider_configs (provider_id, config_type, config) VALUES (?, '_provider_registry_v1', `+jsonParam+`)`,
 		providerID, registryConfig))
 
-	var unit appuow.TxRunner
+	var unit appuow.UnitOfWork
 	switch db.driver {
 	case "pg":
 		unit = pguow.New(db.pgPool)
@@ -111,6 +114,86 @@ func runProviderProxyNetworkPolicyAuditRealDB(t *testing.T, db roleVerifyDB) {
 	require.NoError(t, err)
 	require.Contains(t, metadata, "idp.internal.example")
 	require.NotContains(t, metadata, "must-not-persist")
+
+	// A later disable must fail closed when only its security audit cannot be
+	// persisted. The ordinary update/audit/outbox written just before it must
+	// roll back together with the settings change.
+	svc.UOW = &failingNetworkPolicyAuditUOW{UnitOfWork: unit}
+	disabled := false
+	_, err = svc.Patch(scopedCtx, providers.PatchProviderCommand{
+		ID: providerID, Family: "identity", OrganizationID: orgID, ActorID: actorID,
+		EnableProxy: &disabled,
+	})
+	require.Error(t, err)
+	svc.UOW = unit
+	loadedProxyAfterFailure := false
+	require.NoError(t, unit.WithinTransaction(scopedCtx, func(ctx context.Context, tx appuow.UnitOfWork) error {
+		row, getErr := tx.Providers().GetByIDForOrganization(ctx, providerID, orgID)
+		if getErr == nil {
+			settings, settingsErr := tx.Providers().GetConfig(ctx, providerID)
+			if settingsErr == nil && settings != nil {
+				var decoded struct {
+					EnableProxy bool `json:"enableProxy"`
+				}
+				encoded, marshalErr := json.Marshal(settings.Config)
+				if marshalErr != nil {
+					return marshalErr
+				}
+				if unmarshalErr := json.Unmarshal(encoded, &decoded); unmarshalErr != nil {
+					return unmarshalErr
+				}
+				row.EnableProxy = decoded.EnableProxy
+			}
+		}
+		loadedProxyAfterFailure = row != nil && row.EnableProxy
+		return getErr
+	}))
+	require.True(t, loadedProxyAfterFailure, "failed disable must roll back to the committed enabled state")
+	for _, query := range []struct {
+		sql  string
+		want int
+	}{
+		{`SELECT COUNT(*) FROM records WHERE organization_id = ? AND action = 'provider.network_policy.changed' AND resource_id = ?`, 1},
+		{`SELECT COUNT(*) FROM outbox WHERE organization_id = ? AND event_type = 'provider.network_policy.changed' AND aggregate_id = ?`, 1},
+		// The successful enable wrote one ordinary update. The failed disable
+		// must not add a second ordinary record/outbox before the failing policy
+		// event; both therefore remain at one, not zero.
+		{`SELECT COUNT(*) FROM records WHERE organization_id = ? AND action = 'provider.identity.updated' AND resource_id = ?`, 1},
+		{`SELECT COUNT(*) FROM outbox WHERE organization_id = ? AND event_type = 'provider.identity.updated' AND aggregate_id = ?`, 1},
+	} {
+		count, countErr := db.scanInt(ctx, db.normalize(query.sql), orgID, providerID)
+		require.NoError(t, countErr)
+		require.Equal(t, query.want, count, query.sql)
+	}
+}
+
+type failingNetworkPolicyAuditUOW struct {
+	appuow.UnitOfWork
+}
+
+func (u *failingNetworkPolicyAuditUOW) WithinTransaction(ctx context.Context, fn func(context.Context, appuow.UnitOfWork) error) error {
+	return u.UnitOfWork.WithinTransaction(ctx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+		return fn(txCtx, &failingNetworkPolicyAuditTx{UnitOfWork: tx})
+	})
+}
+
+type failingNetworkPolicyAuditTx struct {
+	appuow.UnitOfWork
+}
+
+func (tx *failingNetworkPolicyAuditTx) Records() recordsdomain.Repository {
+	return &failingNetworkPolicyRecords{Repository: tx.UnitOfWork.Records()}
+}
+
+type failingNetworkPolicyRecords struct {
+	recordsdomain.Repository
+}
+
+func (r *failingNetworkPolicyRecords) Create(ctx context.Context, record *recordsdomain.Record) error {
+	if record.Action == "provider.network_policy.changed" {
+		return errors.New("injected network policy audit failure")
+	}
+	return r.Repository.Create(ctx, record)
 }
 
 func runProviderPrivateProbeAuditRealDB(t *testing.T, db roleVerifyDB) {
