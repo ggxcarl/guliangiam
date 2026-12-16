@@ -13,6 +13,7 @@ import (
 	"net/textproto"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ import (
 func TestDialProviderSMTPBlocksUnsafeTargets(t *testing.T) {
 	for _, host := range []string{"169.254.169.254", "0.0.0.0", "::ffff:169.254.169.254"} {
 		t.Run(host, func(t *testing.T) {
-			client, err := dialProviderSMTP(context.Background(), host, 25, &tls.Config{MinVersion: tls.VersionTLS12})
+			client, err := dialProviderSMTPWithPolicy(context.Background(), host, 25, &tls.Config{MinVersion: tls.VersionTLS12}, ProviderNetworkPolicy{AllowPrivateTargets: true})
 			if client != nil {
 				_ = client.Close()
 			}
@@ -35,16 +36,82 @@ func TestDialProviderSMTPBlocksUnsafeTargets(t *testing.T) {
 	}
 }
 
-func TestDialProviderSMTPAllowsPrivateRelay(t *testing.T) {
-	// 127.0.0.0/8 is explicitly allowed for provider probes. There is no
-	// listener on this port, so reaching connection refusal proves the address
-	// passed SSRF validation without performing an SMTP handshake.
-	client, err := dialProviderSMTP(context.Background(), "127.0.0.1", 1, nil)
+func TestDialProviderSMTPStrictDefaultBlocksLoopback(t *testing.T) {
+	client, err := dialProviderSMTPWithPolicy(context.Background(), "127.0.0.1", 1, nil, ProviderNetworkPolicy{})
+	if client != nil {
+		_ = client.Close()
+	}
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "blocked target")
+}
+
+func TestDialProviderSMTPAllowsPrivateRelayWithExplicitPolicy(t *testing.T) {
+	// The deployment-level exception allows 127.0.0.0/8. There is no listener
+	// on this port, so connection refusal proves SSRF validation passed.
+	client, err := dialProviderSMTPWithPolicy(context.Background(), "127.0.0.1", 1, nil, ProviderNetworkPolicy{AllowPrivateTargets: true})
 	if client != nil {
 		_ = client.Close()
 	}
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), "blocked target")
+}
+
+func TestSMTPNetworkPolicyControlledLoopbackRange(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+	var accepted atomic.Int32
+	serverDone := make(chan struct{})
+	go func() {
+		defer close(serverDone)
+		for {
+			conn, acceptErr := listener.Accept()
+			if acceptErr != nil {
+				return
+			}
+			accepted.Add(1)
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			go func(net.Conn) {
+				defer conn.Close()
+				reader := textproto.NewConn(conn)
+				_ = reader.PrintfLine("220 localhost ESMTP")
+				for {
+					line, readErr := reader.ReadLine()
+					if readErr != nil {
+						return
+					}
+					switch {
+					case strings.HasPrefix(line, "EHLO"), strings.HasPrefix(line, "HELO"):
+						_ = reader.PrintfLine("250-localhost")
+					case line == "QUIT":
+						_ = reader.PrintfLine("221 bye")
+						return
+					}
+				}
+			}(conn)
+		}
+	}()
+
+	host, rawPort, err := net.SplitHostPort(listener.Addr().String())
+	require.NoError(t, err)
+	port, err := strconv.Atoi(rawPort)
+	require.NoError(t, err)
+
+	result, err := testEmailConnectionWithPolicy(context.Background(), &domain.Provider{Host: host, Port: port}, ProviderNetworkPolicy{})
+	require.NoError(t, err)
+	assert.False(t, result.Connected)
+	assert.Zero(t, accepted.Load(), "strict SMTP policy must reject before TCP accept")
+
+	result, err = testEmailConnectionWithPolicy(context.Background(), &domain.Provider{Host: host, Port: port}, ProviderNetworkPolicy{AllowPrivateTargets: true})
+	require.NoError(t, err)
+	assert.True(t, result.Connected, result.Error)
+	assert.Equal(t, int32(1), accepted.Load())
+	_ = listener.Close()
+	select {
+	case <-serverDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("SMTP test listener did not stop")
+	}
 }
 
 func TestEmailConnectionViaSafeDialer(t *testing.T) {
@@ -78,7 +145,7 @@ func TestEmailConnectionViaSafeDialer(t *testing.T) {
 	port, err := strconv.Atoi(rawPort)
 	require.NoError(t, err)
 
-	result, err := testEmailConnection(context.Background(), &domain.Provider{Host: host, Port: port})
+	result, err := testEmailConnectionWithPolicy(context.Background(), &domain.Provider{Host: host, Port: port}, ProviderNetworkPolicy{AllowPrivateTargets: true})
 	require.NoError(t, err)
 	assert.True(t, result.Connected, result.Error)
 	_ = listener.Close()
@@ -103,7 +170,7 @@ func TestEmailConnectionImplicitTLS(t *testing.T) {
 	defer listener.Close()
 
 	originalDial := dialSMTPContext
-	dialSMTPContext = func(ctx context.Context, host string, port int, _ *tls.Config) (*smtp.Client, error) {
+	dialSMTPContext = func(ctx context.Context, host string, port int, _ *tls.Config, _ ProviderNetworkPolicy) (*smtp.Client, error) {
 		return smtpclient.DialImplicitTLSContext(ctx, host, port, &tls.Config{InsecureSkipVerify: true}) // #nosec G402 -- local test certificate
 	}
 	t.Cleanup(func() { dialSMTPContext = originalDial })
@@ -167,9 +234,9 @@ func TestEmailConnectionImplicitTLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := testEmailConnection(context.Background(), &domain.Provider{
+	result, err := testEmailConnectionWithPolicy(context.Background(), &domain.Provider{
 		Host: host, Port: port, Admin: "user", Password: "pass",
-	})
+	}, ProviderNetworkPolicy{AllowPrivateTargets: true})
 	if err != nil {
 		t.Fatal(err)
 	}
