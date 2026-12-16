@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	platformssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
 // safeHTTPClient wraps net/http.Client with a DialContext interceptor that
@@ -40,8 +42,9 @@ func NewSSRFClient(timeout time.Duration) *http.Client {
 		DialContext:           ssrfDialContext,
 	}
 	return &http.Client{
-		Timeout:   timeout,
-		Transport: transport,
+		Timeout:       timeout,
+		Transport:     transport,
+		CheckRedirect: platformssrf.CheckRedirect,
 	}
 }
 
