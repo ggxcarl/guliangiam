@@ -121,6 +121,15 @@ func (s *UnifiedService) Create(ctx context.Context, command CreateProviderComma
 		}); err != nil {
 			return err
 		}
+		// Proxy mode changes the network trust boundary: the proxy, not this
+		// process, resolves and connects to the destination. Record opt-in at
+		// creation as a dedicated security event without persisting endpoint or
+		// proxy URLs, which may embed credentials or internal topology.
+		if providerProxyEnabled(provider) {
+			if err := s.embedNetworkPolicyAudit(ctx, tx, provider, command.ActorID, false, true, "create"); err != nil {
+				return err
+			}
+		}
 		created = provider
 		return nil
 	})

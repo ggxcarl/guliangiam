@@ -63,6 +63,7 @@ func (s *UnifiedService) Patch(ctx context.Context, command PatchProviderCommand
 			}
 			command.CustomHeader = mergeProviderCustomHeaderSecrets(command.CustomHeader, provider.row.CustomHeader)
 		}
+		proxyWasEnabled := providerProxyEnabled(provider)
 		if isIDVProvider(provider) && command.ProviderURL != nil {
 			oldEndpoint := strings.TrimSpace(provider.row.ProviderURL)
 			newEndpoint := strings.TrimSpace(*command.ProviderURL)
@@ -121,6 +122,15 @@ func (s *UnifiedService) Patch(ctx context.Context, command PatchProviderCommand
 		}
 		if err := s.embedAudit(ctx, tx, provider, command.ActorID, "updated", nil); err != nil {
 			return err
+		}
+		// Compare against the loaded pre-patch state so omitted, identical and
+		// masked/no-op updates do not create network-policy noise. The event is
+		// part of the same transaction as the settings write and is rolled back
+		// together with it if audit/outbox persistence fails.
+		if proxyIsEnabled := providerProxyEnabled(provider); proxyIsEnabled != proxyWasEnabled {
+			if err := s.embedNetworkPolicyAudit(ctx, tx, provider, command.ActorID, proxyWasEnabled, proxyIsEnabled, "patch"); err != nil {
+				return err
+			}
 		}
 		if command.Secret != nil {
 			if err := s.embedAudit(ctx, tx, provider, command.ActorID, "secret.rotated", map[string]any{
@@ -422,15 +432,48 @@ func defaultSecretType(family domain.Family) string {
 	}
 }
 
+// providerProxyEnabled reads the effective persisted compatibility setting.
+// Identity settings are hydrated from provider_configs before a patch and are
+// written back to the same row, so provider.row is authoritative for both the
+// pre-change snapshot and the post-change value.
+func providerProxyEnabled(provider *Provider) bool {
+	return provider != nil && provider.row != nil && provider.row.EnableProxy
+}
+
+// embedNetworkPolicyAudit records a proxy trust-boundary change. Only a
+// host:port summary of the configured provider endpoint is included; full URLs
+// and proxy environment values may contain credentials or internal topology.
+func (s *UnifiedService) embedNetworkPolicyAudit(
+	ctx context.Context, tx appuow.UnitOfWork, provider *Provider, actorID string,
+	previousEnabled, enabled bool, operation string,
+) error {
+	payload := map[string]any{
+		"family":           string(provider.Registration.Family),
+		"policy":           "enable_proxy",
+		"previous_enabled": previousEnabled,
+		"enabled":          enabled,
+		"operation":        operation,
+	}
+	if provider.row != nil {
+		if host := safeEndpointHost(provider.row.ProviderURL); host != "" {
+			payload["endpoint_host"] = host
+		}
+	}
+	return s.embedAudit(ctx, tx, provider, actorID, "network_policy", payload)
+}
+
 func (s *UnifiedService) embedAudit(ctx context.Context, tx appuow.UnitOfWork, provider *Provider, actorID, action string, payload map[string]any) error {
 	if payload == nil {
 		payload = map[string]any{}
 	}
 	eventType := fmt.Sprintf("provider.%s.%s", provider.Registration.Family, action)
-	if action == "private_probe" {
+	switch action {
+	case "private_probe":
 		// One security event covers all provider families; family remains in
 		// metadata so registry and alert rules do not need four near-duplicates.
 		eventType = "provider.private_probe"
+	case "network_policy":
+		eventType = "provider.network_policy.changed"
 	}
 	return audit.EmbedAuditEvent(
 		s.Clock, tx, ctx,

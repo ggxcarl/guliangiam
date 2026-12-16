@@ -287,6 +287,124 @@ func TestUnifiedServiceCreateWithSecretPersistsRegistryAndAudit(t *testing.T) {
 	assert.NotEqual(t, "initial-secret", detail.ClientSecretMasked)
 }
 
+func TestUnifiedServiceProxyNetworkPolicyAuditOnlyOnEffectiveChange(t *testing.T) {
+	now := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+	const actorID = "019operator-0000-7000-8000-000000000005"
+
+	t.Run("create with proxy disabled emits no network policy event", func(t *testing.T) {
+		svc, _, records, outbox := newUnifiedTestService(now)
+		command := createIdentityCommand("initial-secret")
+		command.ActorID = actorID
+		_, err := svc.CreateProvider(context.Background(), command)
+		require.NoError(t, err)
+		require.Len(t, records.items, 1)
+		assert.Equal(t, "provider.identity.created", records.items[0].Action)
+		require.Len(t, outbox.items, 1)
+		assert.Equal(t, "provider.identity.created", outbox.items[0].EventType)
+	})
+
+	t.Run("create with proxy enabled records host only and same outbox event", func(t *testing.T) {
+		svc, repo, records, outbox := newUnifiedTestService(now)
+		command := createIdentityCommand("initial-secret")
+		command.ActorID = actorID
+		command.EnableProxy = true
+		command.ProviderURL = "https://idp.internal.example/private?token=must-not-persist"
+		_, err := svc.CreateProvider(context.Background(), command)
+		require.NoError(t, err)
+		require.NotEmpty(t, repo.providers)
+		assert.True(t, repo.providers[0].EnableProxy)
+
+		var policyRecord *recordsdomain.Record
+		for _, record := range records.items {
+			if record.Action == "provider.network_policy.changed" {
+				policyRecord = record
+			}
+		}
+		require.NotNil(t, policyRecord)
+		assert.Equal(t, "org-1", policyRecord.OrganizationID)
+		assert.Equal(t, actorID, policyRecord.ActorID)
+		assert.Equal(t, "provider-1", policyRecord.ResourceID)
+		assert.Equal(t, false, policyRecord.Metadata["previous_enabled"])
+		assert.Equal(t, true, policyRecord.Metadata["enabled"])
+		assert.Equal(t, "create", policyRecord.Metadata["operation"])
+		assert.Equal(t, "idp.internal.example", policyRecord.Metadata["endpoint_host"])
+		assert.NotContains(t, policyRecord.Metadata, "url")
+		encoded, err := json.Marshal(policyRecord.Metadata)
+		require.NoError(t, err)
+		assert.NotContains(t, string(encoded), "must-not-persist")
+		require.Len(t, outbox.items, 2)
+		assert.Equal(t, "provider.network_policy.changed", outbox.items[1].EventType)
+	})
+
+	t.Run("patch emits only on change and is idempotent for same value", func(t *testing.T) {
+		svc, repo, records, outbox := newUnifiedTestService(now)
+		enabled := true
+		name := "renamed"
+		repo.providers = []*domain.Provider{{
+			ID: "provider-1", OrganizationID: "org-1", Name: "github", DisplayName: "GitHub",
+			ProviderType: domain.ProviderType("github"), Kind: domain.Kind("github"),
+			ProviderURL: "https://idp.example.invalid/authorize?client_secret=must-not-persist",
+			EnableProxy: false, Revision: 1,
+		}}
+		repo.configs = []*domain.ProviderConfig{
+			{ProviderID: "provider-1", ConfigType: registryConfigType, Config: map[string]any{
+				"family": "identity", "kind": "github", "status": "draft", "detailId": "provider-1",
+			}},
+			{ProviderID: "provider-1", ConfigType: settingsConfigType, Config: map[string]any{
+				"enableProxy": false,
+			}},
+		}
+
+		_, err := svc.Unified.Patch(context.Background(), PatchProviderCommand{
+			ID: "provider-1", OrganizationID: "org-1", ActorID: actorID, Name: &name,
+		})
+		require.NoError(t, err)
+		for _, record := range records.items {
+			assert.NotEqual(t, "provider.network_policy.changed", record.Action)
+		}
+		baselineRecords := len(records.items)
+		baselineOutbox := len(outbox.items)
+
+		_, err = svc.Unified.Patch(context.Background(), PatchProviderCommand{
+			ID: "provider-1", OrganizationID: "org-1", ActorID: actorID, EnableProxy: &enabled,
+		})
+		require.NoError(t, err)
+		require.Len(t, records.items, baselineRecords+2)
+		policyRecord := records.items[baselineRecords+1]
+		assert.Equal(t, "provider.network_policy.changed", policyRecord.Action)
+		assert.Equal(t, false, policyRecord.Metadata["previous_enabled"])
+		assert.Equal(t, true, policyRecord.Metadata["enabled"])
+		assert.Equal(t, "patch", policyRecord.Metadata["operation"])
+		assert.Equal(t, "idp.example.invalid", policyRecord.Metadata["endpoint_host"])
+		encoded, err := json.Marshal(policyRecord.Metadata)
+		require.NoError(t, err)
+		assert.NotContains(t, string(encoded), "must-not-persist")
+		require.Len(t, outbox.items, baselineOutbox+2)
+
+		beforeNoop := len(records.items)
+		_, err = svc.Unified.Patch(context.Background(), PatchProviderCommand{
+			ID: "provider-1", OrganizationID: "org-1", ActorID: actorID, EnableProxy: &enabled,
+		})
+		require.NoError(t, err)
+		require.Len(t, records.items, beforeNoop+1, "only the ordinary updated event is expected on a no-op patch")
+		assert.Equal(t, "provider.identity.updated", records.items[beforeNoop].Action)
+		require.Len(t, outbox.items, baselineOutbox+3)
+		assert.Equal(t, "provider.identity.updated", outbox.items[len(outbox.items)-1].EventType)
+
+		beforeDisable := len(records.items)
+		disabled := false
+		_, err = svc.Unified.Patch(context.Background(), PatchProviderCommand{
+			ID: "provider-1", OrganizationID: "org-1", ActorID: actorID, EnableProxy: &disabled,
+		})
+		require.NoError(t, err)
+		require.Len(t, records.items, beforeDisable+2)
+		disabledRecord := records.items[beforeDisable+1]
+		assert.Equal(t, "provider.network_policy.changed", disabledRecord.Action)
+		assert.Equal(t, true, disabledRecord.Metadata["previous_enabled"])
+		assert.Equal(t, false, disabledRecord.Metadata["enabled"])
+	})
+}
+
 func TestUnifiedServiceTestConnectionPassesIDVConfig(t *testing.T) {
 	svc, repo, _, _ := newUnifiedTestService(time.Now())
 	repo.providers = []*domain.Provider{{
