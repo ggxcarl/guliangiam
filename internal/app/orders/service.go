@@ -813,10 +813,37 @@ func authorizeCrossUserRead(ctx context.Context, organizationID, targetUserID, a
 // deliveries of the same event are no-ops — the state machine only moves an
 // order that is still awaiting payment.
 func (s Service) NotifyOrderPayment(ctx context.Context, tradeNo, providerType, tradeStatus string, amount float64, currency string) error {
-	o, err := s.UOW.Orders().GetByTradeNo(ctx, tradeNo)
-	if err != nil {
+	callerScope := tenantctx.TenantScopeFromContext(ctx)
+	lookupCtx := ctx
+	if callerScope.Mode == "" || (callerScope.Mode == tenantctx.TenantFilterOptional &&
+		strings.TrimSpace(callerScope.OrganizationID) == "" && strings.TrimSpace(callerScope.OrganizationName) == "") {
+		lookupCtx = tenantctx.System(ctx)
+	}
+	var o *domain.Order
+	// The tenant GUC is applied by WithinTransaction, so a pool read with only
+	// a context value is not enough under forced RLS. Resolve the trade in a
+	// short transaction, then authorize any explicit caller scope and bind
+	// subsequent writes to the organization stored on the order itself.
+	if err := s.UOW.WithinTransaction(lookupCtx, func(txCtx context.Context, tx commerceuow.CommerceAccessors) error {
+		found, err := tx.Orders().GetByTradeNo(txCtx, tradeNo)
+		if err != nil {
+			return err
+		}
+		o = found
+		return nil
+	}); err != nil {
 		return err
 	}
+	if callerScope.Mode == tenantctx.TenantFilterStrict || callerScope.Mode == tenantctx.TenantFilterCross ||
+		(callerScope.Mode == tenantctx.TenantFilterOptional && strings.TrimSpace(callerScope.OrganizationID) != "") {
+		if err := ensureOrderTenantScope(o, callerScope.OrganizationID); err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(o.OrganizationID) == "" {
+		return apperrors.NewInternal("payment callback order has no trusted organization")
+	}
+	ctx = tenantctx.WithTenantScope(ctx, o.OrganizationID, "", tenantctx.TenantFilterStrict)
 	port := s.paymentPort()
 	if port == nil {
 		return apperrors.NewUnavailable("payment port is not configured")

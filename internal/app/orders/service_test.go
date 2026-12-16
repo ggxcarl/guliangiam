@@ -11,6 +11,7 @@ import (
 
 	audituow "github.com/guliangiam/guliangiam/internal/app/uow/mock"
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 
 	crosstenantops "github.com/guliangiam/guliangiam/internal/domain/cross_tenant_operations"
 	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
@@ -110,8 +111,10 @@ func (g *fakeUUIDGenerator) NewString() (string, error) {
 // ---------------------------------------------------------------------------
 
 type mockOrderRepo struct {
-	orders    []*domain.Order
-	updateErr error
+	orders            []*domain.Order
+	updateErr         error
+	tradeNoScopes     []tenantctx.TenantScope
+	transactionScopes []tenantctx.TenantScope
 }
 
 func (r *mockOrderRepo) GetByID(ctx context.Context, id string) (*domain.Order, error) {
@@ -135,6 +138,7 @@ func (r *mockOrderRepo) find(id, organizationID string) (*domain.Order, error) {
 }
 
 func (r *mockOrderRepo) GetByTradeNo(ctx context.Context, tradeNo string) (*domain.Order, error) {
+	r.tradeNoScopes = append(r.tradeNoScopes, tenantctx.TenantScopeFromContext(ctx))
 	for _, o := range r.orders {
 		if o.TradeNo == tradeNo {
 			return o, nil
@@ -374,6 +378,9 @@ func (u *testUnitOfWork) restoreOrders(snapshots []orderTxSnapshot) {
 }
 
 func (u *testUnitOfWork) WithinTransaction(ctx context.Context, fn func(ctx context.Context, tx appuow.UnitOfWork) error) error {
+	if u.orderRepo != nil {
+		u.orderRepo.transactionScopes = append(u.orderRepo.transactionScopes, tenantctx.TenantScopeFromContext(ctx))
+	}
 	if !u.rollbackOnError {
 		return fn(ctx, u)
 	}
@@ -1238,7 +1245,7 @@ func TestService_NotifyOrderPayment_UpdateFailureSkipsAuditAndOutbox(t *testing.
 func TestService_NotifyOrderPayment_ConfirmsPayment(t *testing.T) {
 	now := time.Now()
 	repo := &mockOrderRepo{orders: []*domain.Order{
-		{ID: "order-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "order-1", OrganizationID: "org-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
 	}}
 	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(&testUnitOfWork{orderRepo: repo})}
 
@@ -1260,7 +1267,7 @@ func TestService_NotifyOrderPayment_ConfirmsPayment(t *testing.T) {
 func TestService_NotifyOrderPayment_RejectsAmountMismatch(t *testing.T) {
 	now := time.Now()
 	repo := &mockOrderRepo{orders: []*domain.Order{
-		{ID: "order-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "order-1", OrganizationID: "org-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
 	}}
 	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(&testUnitOfWork{orderRepo: repo})}
 
@@ -1275,7 +1282,7 @@ func TestService_NotifyOrderPayment_RejectsAmountMismatch(t *testing.T) {
 func TestService_NotifyOrderPayment_RejectsSubcentAmountMismatch(t *testing.T) {
 	now := time.Now()
 	repo := &mockOrderRepo{orders: []*domain.Order{
-		{ID: "order-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "order-1", OrganizationID: "org-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
 	}}
 	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(&testUnitOfWork{orderRepo: repo})}
 
@@ -1291,7 +1298,7 @@ func TestService_NotifyOrderPayment_RejectsSubcentAmountMismatch(t *testing.T) {
 func TestService_NotifyOrderPayment_RejectsCurrencyMismatch(t *testing.T) {
 	now := time.Now()
 	repo := &mockOrderRepo{orders: []*domain.Order{
-		{ID: "order-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "order-1", OrganizationID: "org-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
 	}}
 	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(&testUnitOfWork{orderRepo: repo})}
 
@@ -1309,7 +1316,7 @@ func TestService_NotifyOrderPayment_RejectsCurrencyMismatch(t *testing.T) {
 func TestService_NotifyOrderPayment_RejectsSuccessWithoutAmount(t *testing.T) {
 	now := time.Now()
 	repo := &mockOrderRepo{orders: []*domain.Order{
-		{ID: "order-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "order-1", OrganizationID: "org-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
 	}}
 	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(&testUnitOfWork{orderRepo: repo})}
 
@@ -1327,7 +1334,7 @@ func TestService_NotifyOrderPayment_RejectsSuccessWithoutAmount(t *testing.T) {
 func TestService_NotifyOrderPayment_DuplicateEventIdempotent(t *testing.T) {
 	now := time.Now()
 	repo := &mockOrderRepo{orders: []*domain.Order{
-		{ID: "order-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "order-1", OrganizationID: "org-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
 	}}
 	uow := &testUnitOfWork{orderRepo: repo}
 	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
@@ -1382,7 +1389,7 @@ func TestService_NotifyOrderPayment_CompletedRefundTransitionsAndAudits(t *testi
 func TestService_NotifyOrderPayment_IgnoresUnknownStatus(t *testing.T) {
 	now := time.Now()
 	repo := &mockOrderRepo{orders: []*domain.Order{
-		{ID: "order-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Revision: 1, CreatedAt: now, UpdatedAt: now},
+		{ID: "order-1", OrganizationID: "org-1", State: domain.StatePaymentPending, TradeNo: "trade-1", Revision: 1, CreatedAt: now, UpdatedAt: now},
 	}}
 	uow := &testUnitOfWork{orderRepo: repo}
 	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
@@ -1408,7 +1415,7 @@ func TestService_NotifyOrderPayment_IgnoresDuplicateCallback(t *testing.T) {
 	paidAt := now.Add(-time.Minute)
 	repo := &mockOrderRepo{orders: []*domain.Order{
 		{
-			ID: "order-1", State: domain.StatePaid, TradeNo: "trade-1",
+			ID: "order-1", OrganizationID: "org-1", State: domain.StatePaid, TradeNo: "trade-1",
 			PaidAt: &paidAt, Revision: 4, CreatedAt: now, UpdatedAt: now,
 		},
 	}}
@@ -1432,7 +1439,7 @@ func TestService_NotifyOrderPayment_IgnoresDuplicateCallback(t *testing.T) {
 func TestService_NotifyOrderPayment_IgnoresOutOfOrderVerdict(t *testing.T) {
 	now := time.Now()
 	repo := &mockOrderRepo{orders: []*domain.Order{
-		{ID: "order-1", State: domain.StateCompleted, TradeNo: "trade-1", Revision: 3, CreatedAt: now, UpdatedAt: now},
+		{ID: "order-1", OrganizationID: "org-1", State: domain.StateCompleted, TradeNo: "trade-1", Revision: 3, CreatedAt: now, UpdatedAt: now},
 	}}
 	uow := &testUnitOfWork{orderRepo: repo}
 	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
@@ -1445,6 +1452,66 @@ func TestService_NotifyOrderPayment_IgnoresOutOfOrderVerdict(t *testing.T) {
 	}
 	if records, events := uow.AuditRecords(), uow.AuditEvents(); len(records) != 0 || len(events) != 0 {
 		t.Errorf("out-of-order callback audit records=%d events=%d, want none", len(records), len(events))
+	}
+}
+
+func TestService_NotifyOrderPayment_AnonymousContextBindsOrderOrganization(t *testing.T) {
+	now := time.Now()
+	repo := &mockOrderRepo{orders: []*domain.Order{
+		{ID: "order-anon", OrganizationID: "org-callback", State: domain.StatePaymentPending, TradeNo: "trade-anon", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
+	}}
+	uow := &testUnitOfWork{orderRepo: repo}
+	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
+
+	if err := svc.NotifyOrderPayment(context.Background(), "trade-anon", "alipay", "TRADE_SUCCESS", 10, "USD"); err != nil {
+		t.Fatalf("NotifyOrderPayment() error = %v", err)
+	}
+	if len(repo.tradeNoScopes) != 1 || repo.tradeNoScopes[0].Mode != tenantctx.TenantFilterSystem {
+		t.Fatalf("trade lookup scopes = %+v, want one system lookup", repo.tradeNoScopes)
+	}
+	if len(repo.transactionScopes) != 2 {
+		t.Fatalf("transaction scopes = %+v, want system lookup and strict transition", repo.transactionScopes)
+	}
+	if got := repo.transactionScopes[0].Mode; got != tenantctx.TenantFilterSystem {
+		t.Fatalf("lookup transaction mode = %q, want system", got)
+	}
+	if got := repo.transactionScopes[1]; got.OrganizationID != "org-callback" || got.Mode != tenantctx.TenantFilterStrict {
+		t.Fatalf("transition transaction scope = %+v, want strict org-callback", got)
+	}
+}
+
+func TestService_NotifyOrderPayment_ScopedCrossTenantOrderIsRejected(t *testing.T) {
+	now := time.Now()
+	repo := &mockOrderRepo{orders: []*domain.Order{
+		{ID: "order-other", OrganizationID: "org-other", State: domain.StatePaymentPending, TradeNo: "trade-other", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
+	}}
+	uow := &testUnitOfWork{orderRepo: repo}
+	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
+	ctx := tenantctx.WithTenantScope(context.Background(), "org-caller", "", tenantctx.TenantFilterStrict)
+
+	if err := svc.NotifyOrderPayment(ctx, "trade-other", "alipay", "TRADE_SUCCESS", 10, "USD"); err == nil {
+		t.Fatal("NotifyOrderPayment() error = nil, want cross-tenant rejection")
+	}
+	if repo.orders[0].State != domain.StatePaymentPending || len(repo.transactionScopes) != 1 ||
+		len(uow.AuditRecords()) != 0 || len(uow.AuditEvents()) != 0 {
+		t.Fatalf("cross-tenant callback changed order or audited: state=%s tx=%d records=%d events=%d",
+			repo.orders[0].State, len(repo.transactionScopes), len(uow.AuditRecords()), len(uow.AuditEvents()))
+	}
+}
+
+func TestService_NotifyOrderPayment_MissingOrganizationFailsClosed(t *testing.T) {
+	now := time.Now()
+	repo := &mockOrderRepo{orders: []*domain.Order{
+		{ID: "order-no-org", State: domain.StatePaymentPending, TradeNo: "trade-no-org", Price: 10, Currency: "USD", Revision: 1, CreatedAt: now, UpdatedAt: now},
+	}}
+	uow := &testUnitOfWork{orderRepo: repo}
+	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: commerceuow.NewUnitOfWork(uow)}
+
+	if err := svc.NotifyOrderPayment(context.Background(), "trade-no-org", "alipay", "TRADE_SUCCESS", 10, "USD"); err == nil {
+		t.Fatal("NotifyOrderPayment() error = nil, want missing organization to fail closed")
+	}
+	if repo.orders[0].State != domain.StatePaymentPending || len(repo.tradeNoScopes) != 1 {
+		t.Fatalf("missing-org callback must stop after system lookup, state=%s lookups=%d", repo.orders[0].State, len(repo.tradeNoScopes))
 	}
 }
 
