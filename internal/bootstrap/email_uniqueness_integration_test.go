@@ -13,8 +13,8 @@ import (
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	mysqluow "github.com/guliangiam/guliangiam/internal/infra/mysql/uow"
 	mysqlusers "github.com/guliangiam/guliangiam/internal/infra/mysql/users"
-	pgusers "github.com/guliangiam/guliangiam/internal/infra/postgres/users"
 	pguow "github.com/guliangiam/guliangiam/internal/infra/postgres/uow"
+	pgusers "github.com/guliangiam/guliangiam/internal/infra/postgres/users"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
 
@@ -111,6 +111,17 @@ func runEmailOrganizationUniquenessRealDB(t *testing.T, db roleVerifyDB) {
 	require.Equal(t, userA1, resolvedA)
 	require.Equal(t, userB1, resolvedB)
 
+	// Social account linking uses the same exact, tenant-scoped contact
+	// search after its ambiguity count.
+	matches, total, err := userRepoForVerifyDB(db).List(ctx, userdomain.ListQuery{
+		OrganizationID: orgA, Page: 1, PageSize: 100,
+		SearchField: "email", SearchValue: strings.ToUpper(email),
+	})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, total)
+	require.Len(t, matches, 1)
+	require.Equal(t, userA1, matches[0].ID)
+
 	t.Run("aggregate update before duplicate profile write rolls back", func(t *testing.T) {
 		rollbackEmail := "rollback-" + suffix + "@example.test"
 		require.NoError(t, db.Exec(ctx,
@@ -160,6 +171,7 @@ func runEmailOrganizationUniquenessRealDB(t *testing.T, db roleVerifyDB) {
 type verifyUserRepo interface {
 	GetByID(context.Context, string) (*userdomain.User, error)
 	UpdateProfile(context.Context, *userdomain.UserProfile) error
+	List(context.Context, userdomain.ListQuery) ([]*userdomain.User, int64, error)
 }
 
 func userRepoForVerifyDB(db roleVerifyDB) verifyUserRepo {

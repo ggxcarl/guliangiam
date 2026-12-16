@@ -508,6 +508,8 @@ var userSortSpec = platformsorting.NewSpec(map[string]string{
 
 var allowedSearchFields = map[string]string{
 	columnUsername: "u.username",
+	// Exact contact lookup for trusted server-side social account linking.
+	"email": "p.email",
 }
 
 func buildColumnSearch(searchField, searchValue string) (clause string, value any) {
@@ -520,6 +522,9 @@ func buildColumnSearch(searchField, searchValue string) (clause string, value an
 	}
 	if err := sqlguard.ValidColumnIdentifier(column); err != nil {
 		return "", nil // 降级为空，行为同 whitelist miss
+	}
+	if searchField == "email" {
+		return fmt.Sprintf("AND LOWER(%s) = LOWER(?)", column), searchValue
 	}
 	return fmt.Sprintf("AND %s LIKE CONCAT('%%', ?, '%%')", column), searchValue
 }

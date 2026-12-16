@@ -1,12 +1,17 @@
 package auth
 
 import (
+	"context"
 	"testing"
 
+	appuowmock "github.com/guliangiam/guliangiam/internal/app/uow/mock"
 	applicationdomain "github.com/guliangiam/guliangiam/internal/domain/applications"
 	providerdomain "github.com/guliangiam/guliangiam/internal/domain/providers"
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
+	usersmock "github.com/guliangiam/guliangiam/internal/domain/users/mock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/mock/gomock"
 )
 
 func TestValidateProviderEmail(t *testing.T) {
@@ -52,6 +57,40 @@ func TestSocialBindingRules(t *testing.T) {
 		[]string{"email", "phone", "name"},
 		socialBindingRules(&applicationdomain.ProviderItem{BindingRule: []string{" Email ", "PHONE", "name", ""}}),
 	)
+}
+
+func TestMatchUserByEmailFailsClosedOnLegacyDuplicates(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	uow := appuowmock.NewAuditUnitOfWork(ctrl)
+	users := usersmock.NewMockRepository(ctrl)
+	uow.EXPECT().Users().Return(users).AnyTimes()
+	svc := &Service{}
+
+	users.EXPECT().CountLoginEmailUsers(gomock.Any(), "org-1", "alice@example.test").Return(int64(2), nil)
+	user, err := svc.matchUserByEmail(context.Background(), uow, "org-1", " ALICE@Example.TEST ")
+	require.Error(t, err)
+	assert.Nil(t, user)
+	assert.Equal(t, 401, appErrorStatus(t, err))
+}
+
+func TestMatchUserByEmailNormalizesAndReturnsUniqueAccount(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	uow := appuowmock.NewAuditUnitOfWork(ctrl)
+	users := usersmock.NewMockRepository(ctrl)
+	uow.EXPECT().Users().Return(users).AnyTimes()
+	svc := &Service{}
+	expected := &userdomain.User{ID: "u-1", OrganizationID: "org-1", Profile: userdomain.UserProfile{Email: "alice@example.test"}}
+
+	users.EXPECT().CountLoginEmailUsers(gomock.Any(), "org-1", "alice@example.test").Return(int64(1), nil)
+	users.EXPECT().List(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error) {
+			assert.Equal(t, "org-1", query.OrganizationID)
+			assert.Equal(t, "alice@example.test", query.SearchValue)
+			return []*userdomain.User{expected}, 1, nil
+		})
+	user, err := svc.matchUserByEmail(context.Background(), uow, "org-1", " ALICE@Example.TEST ")
+	require.NoError(t, err)
+	assert.Same(t, expected, user)
 }
 
 func TestSocialProviderConfigCarriesRuntimeOptions(t *testing.T) {

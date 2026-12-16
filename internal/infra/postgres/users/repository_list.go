@@ -164,6 +164,10 @@ var userSortSpec = platformsorting.NewSpec(map[string]string{
 // Only whitelisted fields are allowed to prevent SQL injection.
 var allowedSearchFields = map[string]string{
 	"username": "u.username",
+	// Exact contact lookup for trusted server-side flows such as social
+	// account linking. Unlike the general keyword filter this is an equality
+	// predicate; callers that need a substring search keep SearchField empty.
+	"email": "p.email",
 }
 
 // buildColumnSearch constructs an AND clause for column-specific ILIKE search.
@@ -184,6 +188,9 @@ func buildColumnSearchAt(searchField, searchValue string, ordinal int) (clause s
 
 	if err := sqlguard.ValidColumnIdentifier(column); err != nil {
 		return "", nil // 降级为空，行为同 whitelist miss
+	}
+	if searchField == "email" {
+		return fmt.Sprintf("AND lower(%s) = lower($%d)", column, ordinal), searchValue
 	}
 	return fmt.Sprintf("AND %s ILIKE '%%' || $%d || '%%'", column, ordinal), searchValue
 }

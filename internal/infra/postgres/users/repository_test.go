@@ -158,9 +158,13 @@ func TestAllowedSearchFields(t *testing.T) {
 		assert.Equal(t, "u.username", col)
 	})
 
-	t.Run("email_is_not_allowed", func(t *testing.T) {
-		_, ok := allowedSearchFields["email"]
-		assert.False(t, ok)
+	t.Run("email_exact_match_is_allowed", func(t *testing.T) {
+		col, ok := allowedSearchFields["email"]
+		assert.True(t, ok)
+		assert.Equal(t, "p.email", col)
+		clause, value := buildColumnSearchAt("email", "alice@example.test", 8)
+		assert.Contains(t, clause, "lower(p.email) = lower($8)")
+		assert.Equal(t, "alice@example.test", value)
 	})
 }
 

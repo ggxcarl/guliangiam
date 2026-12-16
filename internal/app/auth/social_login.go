@@ -613,13 +613,36 @@ func (s *Service) resolveSocialOrganization(ctx context.Context, tx appuow.UnitO
 	return nil, apperrors.NewInvalidArgument("cannot determine organization for social login")
 }
 
-// matchUserByEmail tries to find a user by email in the organization.
+// matchUserByEmail tries to find exactly one account by email in the
+// organization. Legacy case-variant duplicates must fail closed instead of
+// binding the external identity to whichever row a paginated search returns.
 func (s *Service) matchUserByEmail(ctx context.Context, tx appuow.UnitOfWork, organizationID, email string) (*userdomain.User, error) {
+	email = userdomain.NormalizeEmail(email)
 	if email == "" {
 		return nil, apperrors.NewInvalidArgument("empty email")
 	}
 
-	users, _, err := tx.Users().List(ctx, userdomain.ListQuery{
+	usersRepo := tx.Users()
+	// Serialize with profile contact writes where the repository supports the
+	// capability, so a concurrent rebind cannot change the result between the
+	// ambiguity count and identity linking.
+	if locker, ok := usersRepo.(userdomain.ContactMutationLocker); ok {
+		if err := locker.LockContactMutations(ctx, organizationID); err != nil {
+			return nil, err
+		}
+	}
+	count, err := usersRepo.CountLoginEmailUsers(ctx, organizationID, email)
+	if err != nil {
+		return nil, err
+	}
+	if count != 1 {
+		if count > 1 {
+			return nil, apperrors.NewUnauthorized("social email identity is ambiguous")
+		}
+		return nil, apperrors.NewNotFound("user not found by email")
+	}
+
+	users, _, err := usersRepo.List(ctx, userdomain.ListQuery{
 		OrganizationID: organizationID,
 		PageSize:       100,
 		SearchField:    contactEmail,
@@ -630,7 +653,7 @@ func (s *Service) matchUserByEmail(ctx context.Context, tx appuow.UnitOfWork, or
 	}
 
 	for _, u := range users {
-		if u.Profile.Email == email {
+		if userdomain.NormalizeEmail(u.Profile.Email) == email {
 			return u, nil
 		}
 	}

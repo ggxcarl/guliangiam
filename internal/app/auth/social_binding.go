@@ -14,6 +14,7 @@ import (
 	providerdomain "github.com/guliangiam/guliangiam/internal/domain/providers"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/phonefmt"
 )
 
 // ensureProviderUsable applies the row-level kill switches: the enabled flag
@@ -123,14 +124,38 @@ func (s *Service) matchExistingSocialUser(ctx context.Context, tx appuow.UnitOfW
 }
 
 func (s *Service) matchUserByPhone(ctx context.Context, tx appuow.UnitOfWork, organizationID, phone string) (*userdomain.User, error) {
-	users, _, err := tx.Users().List(ctx, userdomain.ListQuery{
+	phone = strings.TrimSpace(phone)
+	if phone == "" {
+		return nil, apperrors.NewInvalidArgument("empty phone")
+	}
+	usersRepo := tx.Users()
+	if locker, ok := usersRepo.(userdomain.ContactMutationLocker); ok {
+		if err := locker.LockContactMutations(ctx, organizationID); err != nil {
+			return nil, err
+		}
+	}
+	candidates := []string{phone}
+	if normalized, err := phonefmt.ToE164(phone, ""); err == nil && normalized != phone {
+		candidates = append(candidates, normalized)
+	}
+	count, err := usersRepo.CountLoginPhoneUsers(ctx, organizationID, candidates)
+	if err != nil {
+		return nil, err
+	}
+	if count > 1 {
+		return nil, apperrors.NewUnauthorized("social phone identity is ambiguous")
+	}
+	if count != 1 {
+		return nil, apperrors.NewNotFound("user not found by phone")
+	}
+
+	users, _, err := usersRepo.List(ctx, userdomain.ListQuery{
 		OrganizationID: organizationID,
 		PageSize:       100,
 	})
 	if err != nil {
 		return nil, err
 	}
-	phone = strings.TrimSpace(phone)
 	for _, user := range users {
 		if strings.TrimSpace(user.Profile.Phone) == phone {
 			return user, nil
