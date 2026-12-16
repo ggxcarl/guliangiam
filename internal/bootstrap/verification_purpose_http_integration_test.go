@@ -109,6 +109,13 @@ func TestVerificationBoundaryHTTP_MySQL(t *testing.T) {
 
 func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 	t.Helper()
+	// The fixture deliberately exercises several successful and failing signup
+	// attempts from one loopback address; keep the IP limiter from masking the
+	// verification-state assertions. The limiter itself has dedicated tests.
+	t.Setenv("RATE_LIMIT_SIGNUP_RATE", "10000")
+	t.Setenv("RATE_LIMIT_SIGNUP_BURST", "10000")
+	t.Setenv("RATE_LIMIT_PER_IP_REQUESTS", "10000")
+	t.Setenv("RATE_LIMIT_PER_IP_WINDOW", "60")
 	ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
 	defer cancel()
 
@@ -331,6 +338,17 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 	} {
 		t.Setenv(key, value)
 	}
+	previousAuthLimit := httpmiddleware.AuthRateLimit
+	previousSignupLimit := httpmiddleware.SignupRateLimit
+	previousPasswordResetLimit := httpmiddleware.PasswordResetRateLimit
+	previousGlobalLimit := httpmiddleware.DefaultAPIRateLimit
+	httpmiddleware.InitRateLimitsFromEnv()
+	t.Cleanup(func() {
+		httpmiddleware.AuthRateLimit = previousAuthLimit
+		httpmiddleware.SignupRateLimit = previousSignupLimit
+		httpmiddleware.PasswordResetRateLimit = previousPasswordResetLimit
+		httpmiddleware.DefaultAPIRateLimit = previousGlobalLimit
+	})
 	smtpSink := startV30CaptureSMTP(t)
 	smtpHost, smtpPortText, splitErr := net.SplitHostPort(smtpSink.addr())
 	require.NoError(t, splitErr)
@@ -695,6 +713,55 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		require.Equal(t, "consumed", f.codeStatus(id))
 	})
 
+	t.Run("same OTP code concurrent logins create one session", func(t *testing.T) {
+		u := f.users["otp"]
+		id := f.insertCode(u.id, f.orgID, u.email, "login", "414141")
+		beforeSessions := f.count(`SELECT COUNT(*) FROM sessions WHERE user_id = ?`, u.id)
+		clients := []*v30HTTPClient{f.newClient(), f.newClient()}
+		start := make(chan struct{})
+		statuses := make([]int, 2)
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i := range statuses {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				status, body, err := clients[i].do(http.MethodPost, "/api/v1/auth/login", map[string]any{
+					"organizationSlug": f.orgSlug,
+					"applicationId":    f.appID,
+					"username":         u.email,
+					"verificationType": "email",
+					"verificationCode": "414141",
+				})
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				statuses[i] = status
+				if status >= 500 {
+					errs[i] = fmt.Errorf("status %d: %s", status, body)
+				}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		for i := range errs {
+			require.NoError(t, errs[i])
+		}
+		successes := 0
+		for _, status := range statuses {
+			if status == http.StatusOK {
+				successes++
+			}
+		}
+		require.Equal(t, 1, successes, "exactly one concurrent OTP login must win; statuses=%v", statuses)
+		require.Equal(t, "consumed", f.codeStatus(id))
+		require.Equal(t, beforeSessions+1,
+			f.count(`SELECT COUNT(*) FROM sessions WHERE user_id = ?`, u.id),
+			"the losing OTP request must not establish a second session")
+	})
+
 	t.Run("shared phone OTP login is refused before consumption", func(t *testing.T) {
 		u := f.users["shared-a"]
 		id := f.insertCode(u.id, f.orgID, u.phone, "login", "242424")
@@ -734,6 +801,52 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		status, body := secondFactor(challenge.ChallengeID, "email", "252525")
 		require.Equal(t, http.StatusOK, status, string(body))
 		require.Equal(t, "consumed", f.codeStatus(id))
+	})
+
+	t.Run("same MFA code concurrent second factors create one session", func(t *testing.T) {
+		u := f.users["mfa"]
+		beforeSessions := f.count(`SELECT COUNT(*) FROM sessions WHERE user_id = ?`, u.id)
+		challenge := firstFactor(u)
+		id := f.insertCode(u.id, f.orgID, u.email, "mfa", "424242")
+		clients := []*v30HTTPClient{f.newClient(), f.newClient()}
+		start := make(chan struct{})
+		statuses := make([]int, 2)
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i := range statuses {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				status, body, err := clients[i].do(http.MethodPost, "/api/v1/auth/login", map[string]any{
+					"challengeId": challenge.ChallengeID, "mfaType": "email", "passcode": "424242",
+				})
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				statuses[i] = status
+				if status >= 500 {
+					errs[i] = fmt.Errorf("status %d: %s", status, body)
+				}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		for i := range errs {
+			require.NoError(t, errs[i])
+		}
+		successes := 0
+		for _, status := range statuses {
+			if status == http.StatusOK {
+				successes++
+			}
+		}
+		require.Equal(t, 1, successes, "exactly one concurrent MFA second factor must win; statuses=%v", statuses)
+		require.Equal(t, "consumed", f.codeStatus(id))
+		require.Equal(t, beforeSessions+1,
+			f.count(`SELECT COUNT(*) FROM sessions WHERE user_id = ?`, u.id),
+			"the losing MFA request must not establish a second session")
 	})
 
 	t.Run("MFA and password reset codes cannot be exchanged across purposes", func(t *testing.T) {
@@ -795,6 +908,73 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		})
 		require.Equal(t, http.StatusCreated, status, string(body))
 		require.Equal(t, "consumed", f.codeStatus(codeID))
+
+		// A subject-less signup code is still single-use. Two distinct desired
+		// accounts must not both consume it; the unique email is defense in
+		// depth, not the one-time-code enforcement under test.
+		concurrentEmail := "v30-signup-concurrent-" + uuid.NewString()[:10] + "@example.test"
+		concurrentCodeID := f.insertCode("", f.orgID, concurrentEmail, "signup", "292928")
+		f.exec(`UPDATE verifications SET application_id = ? WHERE id = ?`, f.appID, concurrentCodeID)
+		concurrentUsernames := []string{
+			"v30-signup-ca-" + uuid.NewString()[:10],
+			"v30-signup-cb-" + uuid.NewString()[:10],
+		}
+		clients := []*v30HTTPClient{anon, f.newClient()}
+		start := make(chan struct{})
+		statuses := make([]int, 2)
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i := range statuses {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				status, body, err := clients[i].do(http.MethodPost, "/api/v1/auth/signup", map[string]any{
+					"organizationSlug": f.orgSlug,
+					"signupAppId":      "v30-verify-app",
+					"username":         concurrentUsernames[i],
+					"password":         v30InitialPassword,
+					"email":            concurrentEmail,
+					"verificationCode": "292928",
+				})
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				statuses[i] = status
+				if status >= 500 {
+					errs[i] = fmt.Errorf("status %d: %s", status, body)
+				}
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		for i := range errs {
+			require.NoError(t, errs[i])
+		}
+		created := 0
+		for _, status := range statuses {
+			if status == http.StatusCreated {
+				created++
+			}
+		}
+		require.Equal(t, 1, created, "exactly one signup may use the code; statuses=%v", statuses)
+		require.Equal(t, "consumed", f.codeStatus(concurrentCodeID))
+		require.Equal(t, 1, f.count(`SELECT COUNT(*) FROM user_profiles WHERE email = ?`, concurrentEmail),
+			"losing signup must roll back its user/profile and code update")
+		for _, username := range concurrentUsernames {
+			var userID string
+			var scanErr error
+			if f.db.driver == "pg" {
+				userID, scanErr = db.scanText(ctx, db.normalize(`SELECT id::text FROM users WHERE organization_id = ? AND username = ?`), f.orgID, username)
+			} else {
+				userID, scanErr = db.scanText(ctx, db.normalize(`SELECT id FROM users WHERE organization_id = ? AND username = ?`), f.orgID, username)
+			}
+			if scanErr == nil && userID != "" {
+				f.users["signup-concurrent-"+username] = v30HTTPUser{id: userID, username: username, email: concurrentEmail}
+			}
+		}
+
 		idExpression := "id"
 		if f.db.driver == "pg" {
 			idExpression = "id::text"
