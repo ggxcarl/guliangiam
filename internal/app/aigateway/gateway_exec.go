@@ -257,7 +257,18 @@ func (s *GatewayService) streamTee(
 			RecordGatewayTokens(key, resolution, "stream", resp)
 			RecordGatewayCost(acctCtx, key, resolution, "stream", resp, s.Prices)
 		}
-		s.recordUsage(acctCtx, key, resolution, resp, domain.UsageStatusFailed, failureErr)
+		ledgerErr := s.recordUsage(acctCtx, key, resolution, resp, domain.UsageStatusFailed, failureErr)
+		if gotUsage && ledgerErr == nil {
+			// Observed tokens/cost are real consumption even when the client
+			// disconnected or the upstream stream later failed. Account them
+			// exactly once through the same post-call path as successful streams;
+			// otherwise a caller could truncate after usage metadata and evade
+			// API-key TPM/monthly-budget enforcement.
+			if err := s.incrementCounters(acctCtx, key, resolution, resp); err != nil {
+				slog.ErrorContext(acctCtx, "aigateway interrupted stream post-call quota accounting failed",
+					metaOrganizationID, key.OrganizationID, "error_class", string(apperrors.FromError(err).Code), "error", err)
+			}
+		}
 		if err := s.updateHealthOnFailure(acctCtx, resolution); err != nil {
 			s.logHealthPersistError(acctCtx, resolution.Provider, err)
 		}
