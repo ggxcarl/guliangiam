@@ -75,7 +75,9 @@ func TestImpersonateUser_Success(t *testing.T) {
 		},
 	}
 
-	uow := &testUnitOfWork{users: userRepo, tokens: tokenRepo}
+	records := &fakeRecordsRepo{}
+	outbox := &captureOutbox{}
+	uow := &testUnitOfWork{users: userRepo, tokens: tokenRepo, records: records, outbox: outbox}
 	svc := Service{
 		Clock: fakeClock{fixedTime: fixedNow},
 		UUID:  fakeUUIDGenerator{fixedID: "token-uuid"},
@@ -116,6 +118,17 @@ func TestImpersonateUser_Success(t *testing.T) {
 	}
 	if createdToken.ApplicationID != "app-signup" {
 		t.Errorf("token ApplicationID = %q, want %q", createdToken.ApplicationID, "app-signup")
+	}
+	requireSingleAudit(t, records, "user.impersonation.started", impersonationCallerID, "User", impersonationTargetID)
+	audit := records.created[0]
+	if audit.Metadata["tokenId"] != "token-uuid" ||
+		audit.Metadata["targetUserId"] != impersonationTargetID ||
+		audit.Metadata["impersonatedBy"] != impersonationCallerID ||
+		audit.Metadata["sourceTenantId"] != impersonationCallerOrgID {
+		t.Fatalf("impersonation audit metadata = %#v", audit.Metadata)
+	}
+	if len(outbox.events) != 1 || outbox.events[0].EventType != "token.created" {
+		t.Fatalf("outbox events = %#v, want one token.created", outbox.events)
 	}
 }
 
