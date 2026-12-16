@@ -398,10 +398,27 @@ rls_predicate: guliangiam.is_super_admin() OR EXISTS (SELECT 1 FROM guliangiam.u
 ---
 table_name: guliangiam.user_profiles
 pk: user_id
+# V31 only: generator adds organization_id nullable, runs this backfill, then
+# enforces NOT NULL. The statement must fail on orphan profiles rather than
+# silently assign them to a fabricated tenant.
+migration_backfill:
+  approved: "2026-12-15 用户明确批准：仅回填新增冗余 organization_id，不改邮箱、不合并账号；冲突时整体失败"
+  postgresql:
+    organization_id: |
+      UPDATE guliangiam.user_profiles p
+      SET organization_id = u.organization_id
+      FROM guliangiam.users u
+      WHERE u.id = p.user_id AND p.organization_id IS NULL
+mysql_organization_trigger: true
+postgresql_organization_trigger: true
 columns:
 - name: user_id
   type: UUID
   nullable: false
+- name: organization_id
+  type: UUID
+  nullable: false
+  comment: Immutable tenant key copied from users.id during profile writes; scopes per-organization email uniqueness
 - name: display_name
   type: TEXT
   nullable: true
@@ -514,6 +531,13 @@ constraints:
 - name: uq_user_profiles_email_active
   type: unique_partial
   columns:
+  - organization_id
+  - email
+  pg_columns:
+  - organization_id
+  - lower(email)
+  mysql_columns:
+  - organization_id
   - email
   predicate: deleted_at IS NULL AND email IS NOT NULL
 indexes:
@@ -533,6 +557,9 @@ rls_predicate: guliangiam.is_super_admin() OR EXISTS (SELECT 1 FROM guliangiam.u
 fk_constraints:
 - column: user_id
   ref_table: guliangiam.users
+  on_delete: CASCADE
+- column: organization_id
+  ref_table: guliangiam.organizations
   on_delete: CASCADE
 ---
 table_name: guliangiam.user_credentials

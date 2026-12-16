@@ -109,6 +109,12 @@ var schemaDDLV29 string
 //go:embed schema_sql/V30__verifications_verifications.sql
 var schemaDDLV30 string
 
+//go:embed schema_sql/V31__user_profiles_user_profiles.sql
+var schemaDDLV31 string
+
+//go:embed schema_sql/V32__casbin_users_admin_backfill.sql
+var schemaDDLV32 string
+
 //go:embed rollback_sql/V27__add_session_credentials.down.sql
 var schemaDownV27 string
 
@@ -200,6 +206,8 @@ var migrations = []db.Migration{
 	{Kind: db.KindStructure, Version: 28, Name: "app_form_config", SQL: schemaDDLV28},
 	{Kind: db.KindStructure, Version: 29, Name: "resources_resources", SQL: schemaDDLV29},
 	{Kind: db.KindStructure, Version: 30, Name: "verifications_verifications", SQL: schemaDDLV30},
+	{Kind: db.KindStructure, Version: 31, Name: "user_profiles_user_profiles", SQL: schemaDDLV31},
+	{Kind: db.KindStructure, Version: 32, Name: "casbin_users_admin_backfill", SQL: schemaDDLV32},
 	{Kind: db.KindData, Version: 1, Name: "guliangiam_seed_init", SQL: seedDML},
 	{Kind: db.KindData, Version: 2, Name: "admin_profile_enrich", SQL: dataEnrichV2},
 }
@@ -251,6 +259,11 @@ func migrateAndSeed(ctx context.Context, pool *pgxpool.Pool) error {
 	ledgerBefore := appliedCount(ctx, pool)
 	if err := db.Migrate(ctx, pool, migrations); err != nil {
 		return err
+	}
+	if autoSeed {
+		if err := ReplayPostSeedCompatibilityGrants(ctx, pool); err != nil {
+			return err
+		}
 	}
 	if err := EnsureBootstrapAdminCredential(ctx, pool); err != nil {
 		return err
@@ -318,6 +331,35 @@ func enforceBootstrapIntegrity(ctx context.Context, pool *pgxpool.Pool) error {
 			"bootstrap integrity check failed; refusing to serve an unverified baseline: %s",
 			strings.Join(report.Failures, "; "))
 	}
+	return nil
+}
+
+// replayPostSeedCompatibilityGrants applies the already-approved V32 statement
+// after data V1 has created the built-in role/enforcer. On a fresh database V32
+// runs before the seed and intentionally inserts zero rows; this replay closes
+// that ordering gap without editing the immutable data V1 checksum, adding a
+// seed version or recording a second structure migration. The statement is
+// idempotent and runs only for an explicit seed operation, never bare startup.
+// ReplayPostSeedCompatibilityGrants is the operator-visible entry point used
+// by cmd/migrate after a successful --seed chain.
+func ReplayPostSeedCompatibilityGrants(ctx context.Context, pool *pgxpool.Pool) error {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return apperrors.WrapInternal(err, "begin post-seed compatibility grants")
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback(ctx)
+		}
+	}()
+	if _, err := tx.Exec(ctx, schemaDDLV32); err != nil {
+		return apperrors.WrapInternal(err, "replay post-seed users/admin compatibility grant")
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return apperrors.WrapInternal(err, "commit post-seed compatibility grants")
+	}
+	committed = true
 	return nil
 }
 

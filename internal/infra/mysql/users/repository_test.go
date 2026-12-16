@@ -195,13 +195,15 @@ func TestRepositoryCreateBackfillsProfileUserID(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_custom_attributes`")).
 		WithArgs(anyArgs(11)...).WillReturnResult(sqlmock.NewResult(1, 1))
 	expectMySQLContactLock(mock, "org-1")
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_profiles`")).
+	mock.ExpectQuery(regexp.QuoteMeta(queryUserProfileExists)).
+		WithArgs("user-ldap").
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectExec(regexp.QuoteMeta(queryInsertUserProfile)).
 		WithArgs("user-ldap", "LDAP User", nil, nil, nil, nil, false, nil, false,
 			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
-			nil, nil, nil, []byte("{}")).
+			nil, nil, nil, []byte("{}"), "user-ldap").
 		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_credentials`")).
-		WithArgs(anyArgs(10)...).WillReturnResult(sqlmock.NewResult(1, 1))
+	// No password/access key: MySQL must skip the zero-value credentials row.
 	mock.ExpectCommit()
 
 	repo := NewRepository(db)
@@ -419,14 +421,17 @@ func TestRepository_Create(t *testing.T) {
 		WithArgs(anyArgs(11)...).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	expectMySQLContactLock(mock, "org-1")
+	mock.ExpectQuery(regexp.QuoteMeta(queryUserProfileExists)).
+		WithArgs("user-1").
+		WillReturnError(sql.ErrNoRows)
 
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_profiles`")).
+	mock.ExpectExec(regexp.QuoteMeta(queryInsertUserProfile)).
 		WithArgs(
 			"user-1", "Alice", "Alice", "Chen", nil,
 			"alice@example.com", true, nil, false,
 			nil, nil, nil, nil, nil, nil, nil, nil, nil,
 			nil, nil, nil, nil, nil, nil, nil, nil,
-			[]byte("{}"),
+			[]byte("{}"), "user-1",
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
@@ -483,7 +488,10 @@ func TestRepository_Create_ProfileFailureRollsBack(t *testing.T) {
 			WillReturnResult(sqlmock.NewResult(1, 1))
 	}
 	expectMySQLContactLock(mock, "org-1")
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_profiles`")).
+	mock.ExpectQuery(regexp.QuoteMeta(queryUserProfileExists)).
+		WithArgs("user-1").
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectExec(regexp.QuoteMeta(queryInsertUserProfile)).
 		WillReturnError(errors.New("user_profiles insert failed"))
 	mock.ExpectRollback()
 
@@ -676,13 +684,16 @@ func TestRepository_UpdateProfile(t *testing.T) {
 	mock.ExpectBegin()
 	expectMySQLProfileOrganizationLookup(mock, "user-1", "org-1")
 	expectMySQLContactLock(mock, "org-1")
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_profiles`")).
+	mock.ExpectQuery(regexp.QuoteMeta(queryUserProfileExists)).
+		WithArgs("user-1").
+		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("user-1"))
+	mock.ExpectExec(regexp.QuoteMeta(queryUpdateUserProfile)).
 		WithArgs(
-			"user-1", "Alice Renamed", nil, nil, nil,
+			"Alice Renamed", nil, nil, nil,
 			nil, true, nil, false,
 			nil, nil, nil, nil, nil, nil, nil, nil, nil,
 			nil, nil, nil, nil, nil, nil, nil, nil,
-			[]byte("{}"),
+			[]byte("{}"), "user-1",
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()

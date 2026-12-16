@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/users"
+	"github.com/guliangiam/guliangiam/internal/infra/postgres/pgerror"
 	"github.com/guliangiam/guliangiam/internal/infra/postgres/shared"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/jackc/pgx/v5"
@@ -307,6 +308,7 @@ func (r Repository) createProfileTx(ctx context.Context, tx shared.DBTX, profile
 }
 
 func (r Repository) updateProfileTx(ctx context.Context, tx shared.DBTX, profile *domain.UserProfile) error {
+	profile.Email = domain.NormalizeEmail(profile.Email)
 	properties, err := shared.MarshalJSON(profile.Properties)
 	if err != nil {
 		return err
@@ -317,6 +319,14 @@ func (r Repository) updateProfileTx(ctx context.Context, tx shared.DBTX, profile
 	}
 
 	_, err = tx.Exec(ctx, queryUpsertUserProfile, profile.UserID, profile.DisplayName, profile.FirstName, profile.LastName, profile.AvatarURL, nullableString(profile.Email), profile.EmailVerified, nullableString(profile.Phone), profile.PhoneVerified, profile.CountryCode, profile.Region, profile.Location, nullableString(profile.Birthday), profile.Gender, profile.Bio, profile.RealName, profile.IDCardType, profile.IDCard, nullableString(profile.PassportNo), nullableString(profile.DriverLicenseNo), nullableString(profile.IDCardExpiry), nullableString(profile.IssueCountry), nullableString(profile.IssuingAuthority), nullableString(profile.PassportPhotoURL), nullableString(profile.DriverLicenseFrontURL), nullableString(profile.DriverLicenseBackURL), properties, idCardSealed, passportNoSealed, driverLicenseNoSealed)
+	if mapped := pgerror.Map(err, "uq_user_profiles_email_active"); mapped != err {
+		var appErr *apperrors.Error
+		if errors.As(mapped, &appErr) && appErr.Code == apperrors.CodeConflict {
+			appErr.Message = "email already exists in this organization"
+			appErr.Meta = map[string]any{"reason": "email_conflict", "field": "email"}
+		}
+		return mapped
+	}
 	return err
 }
 

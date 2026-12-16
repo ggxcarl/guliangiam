@@ -6075,9 +6075,33 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION guliangiam.sync_user_profile_organization() RETURNS trigger
+    LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    resolved_org uuid;
+BEGIN
+    SELECT u.organization_id INTO resolved_org
+    FROM guliangiam.users u WHERE u.id = NEW.user_id;
+    IF resolved_org IS NULL THEN
+        RAISE EXCEPTION 'user_profiles requires an existing user'
+            USING ERRCODE = '23503';
+    END IF;
+    IF TG_OP = 'UPDATE' AND NEW.organization_id IS DISTINCT FROM resolved_org THEN
+        RAISE EXCEPTION 'user_profiles.organization_id cannot change independently of users'
+            USING ERRCODE = '23514';
+    END IF;
+    NEW.organization_id := resolved_org;
+    RETURN NEW;
+END;
+$$;
+
 CREATE OR REPLACE TRIGGER trg_users_sync_is_deleted
     BEFORE INSERT OR UPDATE ON guliangiam.users
     FOR EACH ROW EXECUTE FUNCTION guliangiam.sync_users_is_deleted();
+
+CREATE OR REPLACE TRIGGER trg_user_profiles_sync_organization
+    BEFORE INSERT OR UPDATE ON guliangiam.user_profiles
+    FOR EACH ROW EXECUTE FUNCTION guliangiam.sync_user_profile_organization();
 
 -- ============================================================
 -- 5. 延迟外键（目标表在声明序中更晚出现，避免 FK 前向引用）

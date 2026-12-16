@@ -1469,6 +1469,7 @@
 | 列 | 逻辑类型 | PG 类型 | MySQL 类型 | 可空 | 默认值 | 说明 | 是否隐式 | 登记标注 |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | user_id | UUID | UUID | CHAR(36) | 否 | — | — | 否 | — |
+| organization_id | UUID | UUID | CHAR(36) | 否 | — | Immutable tenant key copied from users.id during profile writes; scopes per-organization email uniqueness | 否 | — |
 | display_name | TEXT | TEXT | TEXT | 是 | — | — | 否 | — |
 | first_name | TEXT | TEXT | TEXT | 是 | — | — | 否 | — |
 | last_name | TEXT | TEXT | TEXT | 是 | — | — | 否 | — |
@@ -1514,13 +1515,14 @@
 
 | 名 | 类型 | 列/表达式 | predicate |
 | --- | --- | --- | --- |
-| uq_user_profiles_email_active | unique_partial | email | deleted_at IS NULL AND email IS NOT NULL |
+| uq_user_profiles_email_active | unique_partial | organization_id, email | deleted_at IS NULL AND email IS NOT NULL |
 
 ### 外键
 
 | 名 | 列 | 引用 | 引用列 | on_delete | on_update |
 | --- | --- | --- | --- | --- | --- |
 | fk_user_profiles_user_id_users | user_id | guliangiam.users | id | CASCADE | — |
+| fk_user_profiles_organization_id_organizations | organization_id | guliangiam.organizations | id | CASCADE | — |
 
 ## guliangiam.user_signin_tracking
 

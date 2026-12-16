@@ -98,8 +98,10 @@ const (
 
 	QueryCreateUserProfile = `
 		INSERT INTO guliangiam.user_profiles (
-			user_id, display_name, first_name, last_name, email, phone, created_at, updated_at
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			user_id, organization_id, display_name, first_name, last_name, email, phone, created_at, updated_at
+		)
+		SELECT $1, u.organization_id, $2, $3, $4, lower(trim($5)), $6, $7, $8
+		FROM guliangiam.users u WHERE u.id = $1
 		ON CONFLICT (user_id) DO UPDATE SET
 			display_name = EXCLUDED.display_name,
 			first_name = EXCLUDED.first_name,
@@ -111,7 +113,7 @@ const (
 
 	QueryUpdateUserProfile = `
 		UPDATE guliangiam.user_profiles
-		SET display_name = $2, email = $3, phone = $4,
+		SET display_name = $2, email = lower(trim($3)), phone = $4,
 		    first_name = $5, last_name = $6, updated_at = $7
 		WHERE user_id = $1
 	`

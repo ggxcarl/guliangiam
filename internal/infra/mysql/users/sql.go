@@ -386,10 +386,23 @@ WHERE user_id IN (PLACEHOLDER_IDS)
 ORDER BY method_type ASC`
 )
 
-// 方言敏感 UPSERT — 经 mysqlshared.Dialect.Upsert 生成
-var queryUpsertUserProfile = `INSERT INTO ` + "`user_profiles`" + ` (user_id, display_name, first_name, last_name, avatar_url, email, email_verified, phone, phone_verified, country_code, region, location, birthday, gender, bio, real_name, id_card_type, id_card, passport_no, driver_license_no, id_card_expiry, issue_country, issuing_authority, passport_photo_url, driver_license_front_url, driver_license_back_url, properties) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-` + mysqlshared.Dialect.Upsert(dialect.DialectUpsert{UpdateColumns: []string{"display_name", "first_name", "last_name", "avatar_url", "email", "email_verified", "phone", "phone_verified", "country_code", "region", "location", "birthday", "gender", "bio", "real_name", "id_card_type", "id_card", "passport_no", "driver_license_no", "id_card_expiry", "issue_country", "issuing_authority", "passport_photo_url", "driver_license_front_url", "driver_license_back_url", "properties", columnUpdatedAt}}, nil) + `
-`
+// Profile writes cannot use INSERT ... ON DUPLICATE KEY UPDATE: MySQL treats a
+// duplicate email unique key as a duplicate of ANY unique key and performs the
+// update instead of raising 1062, which would silently overwrite another
+// user's profile and report success. The repository locks/checks the primary
+// row first and then issues either a pure UPDATE or a pure INSERT.
+const queryUserProfileExists = `SELECT user_id FROM ` + "`user_profiles`" + ` WHERE user_id = ? FOR UPDATE`
+
+var queryInsertUserProfile = `INSERT INTO ` + "`user_profiles`" + ` (user_id, organization_id, display_name, first_name, last_name, avatar_url, email, email_verified, phone, phone_verified, country_code, region, location, birthday, gender, bio, real_name, id_card_type, id_card, passport_no, driver_license_no, id_card_expiry, issue_country, issuing_authority, passport_photo_url, driver_license_front_url, driver_license_back_url, properties)
+SELECT ?, u.organization_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM ` + "`users`" + ` u WHERE u.id = ?`
+
+var queryUpdateUserProfile = `UPDATE ` + "`user_profiles`" + `
+SET display_name = ?, first_name = ?, last_name = ?, avatar_url = ?, email = ?, email_verified = ?,
+    phone = ?, phone_verified = ?, country_code = ?, region = ?, location = ?, birthday = ?, gender = ?,
+    bio = ?, real_name = ?, id_card_type = ?, id_card = ?, passport_no = ?, driver_license_no = ?,
+    id_card_expiry = ?, issue_country = ?, issuing_authority = ?, passport_photo_url = ?,
+    driver_license_front_url = ?, driver_license_back_url = ?, properties = ?, updated_at = NOW(6)
+WHERE user_id = ?`
 
 var queryUpsertUserCredentials = `INSERT INTO ` + "`user_credentials`" + ` (user_id, password_hash, password_algo, password_updated_at, access_key, access_secret_hash, access_secret_rotated_at, need_update_password, access_secret_hash_prev, access_secret_prev_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ` + mysqlshared.Dialect.Upsert(dialect.DialectUpsert{UpdateColumns: []string{"password_hash", "password_algo", "password_updated_at", "access_key", "access_secret_hash", "access_secret_rotated_at", "need_update_password", "access_secret_hash_prev", "access_secret_prev_expires_at", columnUpdatedAt}}, nil) + `

@@ -980,6 +980,7 @@ END $$;
 
 CREATE TABLE IF NOT EXISTS guliangiam.user_profiles (
     user_id UUID NOT NULL PRIMARY KEY,
+    organization_id UUID NOT NULL,
     display_name TEXT,
     first_name TEXT,
     last_name TEXT,
@@ -1013,11 +1014,13 @@ CREATE TABLE IF NOT EXISTS guliangiam.user_profiles (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at TIMESTAMPTZ,
     revision BIGINT NOT NULL DEFAULT 1,
-    CONSTRAINT fk_user_profiles_user_id_users FOREIGN KEY (user_id) REFERENCES guliangiam.users(id) ON DELETE CASCADE
+    CONSTRAINT fk_user_profiles_user_id_users FOREIGN KEY (user_id) REFERENCES guliangiam.users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_user_profiles_organization_id_organizations FOREIGN KEY (organization_id) REFERENCES guliangiam.organizations(id) ON DELETE CASCADE
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_user_profiles_email_active ON guliangiam.user_profiles (email) WHERE deleted_at IS NULL AND email IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_user_profiles_email_active ON guliangiam.user_profiles (organization_id, lower(email)) WHERE deleted_at IS NULL AND email IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_users_email_deleted ON guliangiam.user_profiles (email) WHERE deleted_at IS NULL AND email IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_users_phone_deleted ON guliangiam.user_profiles (phone) WHERE deleted_at IS NULL AND phone IS NOT NULL;
+COMMENT ON COLUMN guliangiam.user_profiles.organization_id IS 'Immutable tenant key copied from users.id during profile writes; scopes per-organization email uniqueness';
 COMMENT ON COLUMN guliangiam.user_profiles.id_card_sealed IS 'v2 envelope of id_card (PII); NULL = legacy plaintext row remains';
 COMMENT ON COLUMN guliangiam.user_profiles.passport_no_sealed IS 'v2 envelope of passport_no (PII); NULL = legacy plaintext row remains';
 COMMENT ON COLUMN guliangiam.user_profiles.driver_license_no_sealed IS 'v2 envelope of driver_license_no (PII); NULL = legacy plaintext row remains';
@@ -6334,9 +6337,33 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION guliangiam.sync_user_profile_organization() RETURNS trigger
+    LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    resolved_org uuid;
+BEGIN
+    SELECT u.organization_id INTO resolved_org
+    FROM guliangiam.users u WHERE u.id = NEW.user_id;
+    IF resolved_org IS NULL THEN
+        RAISE EXCEPTION 'user_profiles requires an existing user'
+            USING ERRCODE = '23503';
+    END IF;
+    IF TG_OP = 'UPDATE' AND NEW.organization_id IS DISTINCT FROM resolved_org THEN
+        RAISE EXCEPTION 'user_profiles.organization_id cannot change independently of users'
+            USING ERRCODE = '23514';
+    END IF;
+    NEW.organization_id := resolved_org;
+    RETURN NEW;
+END;
+$$;
+
 CREATE OR REPLACE TRIGGER trg_users_sync_is_deleted
     BEFORE INSERT OR UPDATE ON guliangiam.users
     FOR EACH ROW EXECUTE FUNCTION guliangiam.sync_users_is_deleted();
+
+CREATE OR REPLACE TRIGGER trg_user_profiles_sync_organization
+    BEFORE INSERT OR UPDATE ON guliangiam.user_profiles
+    FOR EACH ROW EXECUTE FUNCTION guliangiam.sync_user_profile_organization();
 
 -- ============================================================
 -- 5. 延迟外键（目标表在声明序中更晚出现，避免 FK 前向引用）

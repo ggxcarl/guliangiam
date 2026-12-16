@@ -2727,6 +2727,7 @@ type UserPasswordHistory struct {
 // UserProfiles maps to guliangiam.user_profiles.
 type UserProfiles struct {
 	UserID                string     `db:"user_id"`                  // NOT NULL
+	OrganizationID        string     `db:"organization_id"`          // NOT NULL
 	DisplayName           *string    `db:"display_name"`             // nullable
 	FirstName             *string    `db:"first_name"`               // nullable
 	LastName              *string    `db:"last_name"`                // nullable

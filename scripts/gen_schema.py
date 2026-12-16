@@ -428,9 +428,10 @@ def render_table(table: dict, tables_by_short: dict[str, dict], rls_force: bool)
     for c in table.get("constraints") or []:
         if c.get("type") == "unique_partial":
             where = f" WHERE {normalize_space(c['predicate'])}" if c.get("predicate") else ""
+            columns = c.get("pg_columns") or c["columns"]
             lines.append(
                 f"CREATE UNIQUE INDEX IF NOT EXISTS {c['name']} ON {full} "
-                f"({', '.join(c['columns'])}){where};"
+                f"({', '.join(columns)}){where};"
             )
     for idx in table.get("indexes") or []:
         using = f" USING {idx['using']}" if idx.get("using") else ""
@@ -1154,10 +1155,11 @@ def render_table_mysql(table: dict, tables_by_short: dict[str, dict],
                 )
             else:
                 safe = c["name"].replace("uq_", "gen_")  # 保留原后缀（如 _active），不硬加
+                mysql_cols = c.get("mysql_columns") or idx_cols
                 lines.append(
                     f"    {safe} TINYINT(1) AS "
                     f"(CASE WHEN ({pred}) THEN 1 ELSE NULL END) STORED, "
-                    f"CONSTRAINT {c['name']} UNIQUE ({_mysql_col_list(idx_cols, cols_by_name)}, {safe})"
+                    f"CONSTRAINT {c['name']} UNIQUE ({_mysql_col_list(mysql_cols, cols_by_name)}, {safe})"
                 )
 
     ordered_shorts = [short_name(t["table_name"]) for t in tables_by_short["_order"]]
@@ -1259,6 +1261,22 @@ def render_table_mysql(table: dict, tables_by_short: dict[str, dict],
             )
 
     lines += post_table
+
+    if table.get("mysql_organization_trigger"):
+        # MySQL cannot derive a column with a cross-table generated expression.
+        # A single-statement BEFORE trigger keeps legacy INSERTs working and
+        # forces the tenant anchor to the authoritative users row. information_schema
+        # makes repeated current-state renders idempotent without DELIMITER.
+        for event in ("insert", "update"):
+            trigger_name = f"trg_user_profiles_org_{event}"
+            body = (
+                f"SET NEW.organization_id = (SELECT u.organization_id FROM `users` u WHERE u.id = NEW.user_id)"
+            )
+            lines += [
+                f"DROP TRIGGER IF EXISTS {trigger_name};",
+                f"CREATE TRIGGER {trigger_name} BEFORE {event.upper()} ON `user_profiles` "
+                f"FOR EACH ROW {body};",
+            ]
 
     # MySQL 8 有 CREATE TABLE IF NOT EXISTS 但 ALTER TABLE ADD CONSTRAINT 没有 IF NOT EXISTS
     # 在延迟 FK 外包裹动态 SQL：从 information_schema 反查约束名是否存在
@@ -1526,6 +1544,7 @@ def diff_schemas(prev_tables: list[dict], cur_tables: list[dict]) -> dict:
     added_checks: dict[str, dict] = {}
     added_uniques: dict[str, dict] = {}
     added_unique_partials: dict[str, dict] = {}
+    replaced_unique_partials: dict[str, dict] = {}
     added_indexes: dict[str, dict] = {}
     dropped_indexes: dict[str, dict] = {}
     added_fks: dict[str, dict] = {}
@@ -1542,6 +1561,16 @@ def diff_schemas(prev_tables: list[dict], cur_tables: list[dict]) -> dict:
             added = [c for c in constraints or [] if c.get("type") == kind]
             if added:
                 changes[short] = {"table": cur[short], "added": added}
+
+        old_partials = {c["name"]: c for c in prev[short].get("constraints") or [] if c.get("type") == "unique_partial"}
+        new_partials = {c["name"]: c for c in cur[short].get("constraints") or [] if c.get("type") == "unique_partial"}
+        replaced_partials = [
+            {"name": name, "old": old_partials[name], "new": new_partials[name]}
+            for name in sorted(set(old_partials) & set(new_partials))
+            if old_partials[name] != new_partials[name]
+        ]
+        if replaced_partials:
+            replaced_unique_partials[short] = {"table": cur[short], "replaced": replaced_partials}
 
         replaced = replaced_checks(prev[short], cur[short])
         if replaced:
@@ -1573,6 +1602,7 @@ def diff_schemas(prev_tables: list[dict], cur_tables: list[dict]) -> dict:
         "changed_checks": changed_checks,
         "added_uniques": added_uniques,
         "added_unique_partials": added_unique_partials,
+        "replaced_unique_partials": replaced_unique_partials,
         "added_indexes": added_indexes,
         "dropped_indexes": dropped_indexes,
         "added_fks": added_fks,
@@ -1613,6 +1643,7 @@ def migration_diff_has_changes(diff: dict) -> bool:
         "changed_checks",
         "added_uniques",
         "added_unique_partials",
+        "replaced_unique_partials",
         "added_indexes",
         "dropped_indexes",
         "added_fks",
@@ -1624,9 +1655,10 @@ def constraint_edits_supported(old_table: dict, new_table: dict) -> bool:
     """Whether the constraint-list edit stays inside the incremental subset.
 
     Supported: appending ``check``/``unique``/``unique_partial``; replacing a
-    same-named ``check`` definition (rendered as DROP + ADD).
+    same-named ``check`` definition (rendered as DROP + ADD); replacing a
+    same-named partial-unique index definition (DROP INDEX + CREATE INDEX).
     Unsupported: removing a constraint (needs cascade semantics) and changing
-    the definition of a same-named UNIQUE/partial-unique (index-backed).
+    the definition of a same-named UNIQUE.
     """
     old = {c["name"]: c for c in old_table.get("constraints") or []}
     new = {c["name"]: c for c in new_table.get("constraints") or []}
@@ -1638,7 +1670,7 @@ def constraint_edits_supported(old_table: dict, new_table: dict) -> bool:
     for name in set(old) & set(new):
         if old[name].get("type") != new[name].get("type"):
             return False
-        if old[name] != new[name] and new[name].get("type") != "check":
+        if old[name] != new[name] and new[name].get("type") not in ("check", "unique_partial"):
             return False
     return True
 
@@ -1653,7 +1685,7 @@ def unsupported_migration_changes(
 
     for short in sorted(set(prev) & set(cur)):
         old_table, new_table = prev[short], cur[short]
-        metadata_exclusions = {"columns", "constraints", "indexes", "fk_constraints", "_source"}
+        metadata_exclusions = {"columns", "constraints", "indexes", "fk_constraints", "migration_backfill", "migration_dml", "mysql_organization_trigger", "postgresql_organization_trigger", "_source"}
         rls_keys = {"rls", "rls_force", "rls_predicate"}
         old_metadata = {k: v for k, v in old_table.items() if k not in metadata_exclusions}
         new_metadata = {k: v for k, v in new_table.items() if k not in metadata_exclusions}
@@ -1753,13 +1785,21 @@ def render_migration_constraint(full: str, name: str, clause: str) -> str:
     )
 
 
+def pg_index_name(full_table: str, index_name: str) -> str:
+    """Qualify an index with its schema, never schema.table.index."""
+    if "." in full_table:
+        return full_table.rsplit(".", 1)[0] + "." + index_name
+    return index_name
+
+
 def render_migration_index(full: str, index: dict, force_unique: bool = False) -> str:
     unique = "UNIQUE " if force_unique or index.get("unique") else ""
     using = f" USING {index['using']}" if index.get("using") else ""
     where = f" WHERE {normalize_space(index['predicate'])}" if index.get("predicate") else ""
+    columns = index.get("pg_columns") or index["columns"]
     return (
         f"CREATE {unique}INDEX IF NOT EXISTS {index['name']} ON {full}"
-        f"{using} ({', '.join(index['columns'])}){where};"
+        f"{using} ({', '.join(columns)}){where};"
     )
 
 
@@ -1827,9 +1867,13 @@ def render_migration_up(diff: dict, version: int, prev_version: int,
     for short in sorted(diff["changed_columns"]):
         change = diff["changed_columns"][short]
         full = change["table"]["table_name"]
+        backfill = (change["table"].get("migration_backfill") or {}).get("postgresql") or {}
         for col in change["added"]:
             parts = [full, f"ADD COLUMN IF NOT EXISTS {col['name']}", pg_column_type(col)]
-            if not col.get("nullable", True):
+            # A NOT NULL column with a declared backfill is first added as
+            # nullable, populated below, then tightened after every row has a
+            # value. Without this order ALTER TABLE fails on existing rows.
+            if not col.get("nullable", True) and col["name"] not in backfill:
                 parts.append("NOT NULL")
             if col.get("default") is not None:
                 parts.append(f"DEFAULT {col['default']}")
@@ -1838,6 +1882,10 @@ def render_migration_up(diff: dict, version: int, prev_version: int,
             if col.get("comment") and col.get("name") not in IMPLICIT_COLUMNS:
                 cmt = col["comment"].replace("'", "''")
                 lines.append(f"COMMENT ON COLUMN {full}.{col['name']} IS '{cmt}';")
+            if col["name"] in backfill:
+                lines.append(normalize_space(backfill[col["name"]]).rstrip(";") + ";")
+                if not col.get("nullable", True):
+                    lines.append(f"ALTER TABLE {full} ALTER COLUMN {col['name']} SET NOT NULL;")
         for old, new in change["modified"]:
             if old.get("default") is not None and new.get("default") is None:
                 lines.append(f"ALTER TABLE {full} ALTER COLUMN {new['name']} DROP DEFAULT;")
@@ -1856,6 +1904,20 @@ def render_migration_up(diff: dict, version: int, prev_version: int,
                     f"ALTER TABLE {full} ALTER COLUMN {new['name']} "
                     f"TYPE {target_type} USING ({new['name']}::{target_type.split('(')[0]});"
                 )
+
+    for short in sorted(diff["changed_columns"]):
+        table = diff["changed_columns"][short]["table"]
+        if not table.get("postgresql_organization_trigger"):
+            continue
+        infra = load_infra("postgresql")
+        fn = next((f for f in infra.get("functions") or [] if f.get("name") == "guliangiam.sync_user_profile_organization"), None)
+        trg = next((t for t in infra.get("triggers") or [] if t.get("name") == "trg_user_profiles_sync_organization"), None)
+        if fn is None or trg is None:
+            raise SchemaError("user_profiles organization trigger declared but function/trigger missing from 00_infra.yaml")
+        lines.append("-- === user_profiles 租户锚点触发器（与当前态声明一致）===")
+        lines.append(render_function(fn))
+        lines.append(render_trigger(trg))
+        lines.append("")
 
     lines.append("")
     if diff["added_checks"]:
@@ -1902,6 +1964,17 @@ def render_migration_up(diff: dict, version: int, prev_version: int,
             full = change["table"]["table_name"]
             for constraint in change["added"]:
                 lines.append(render_migration_index(full, constraint, force_unique=True))
+        lines.append("")
+
+    if diff["replaced_unique_partials"]:
+        lines.append("-- === 替换部分 UNIQUE 索引定义（先 DROP 旧索引，再 CREATE 新索引）===")
+        lines.append("")
+        for short in sorted(diff["replaced_unique_partials"]):
+            change = diff["replaced_unique_partials"][short]
+            full = change["table"]["table_name"]
+            for item in change["replaced"]:
+                lines.append(f"DROP INDEX IF EXISTS {pg_index_name(full, item['name'])};")
+                lines.append(render_migration_index(full, item["new"], force_unique=True))
         lines.append("")
 
     if diff["added_indexes"]:
@@ -1975,6 +2048,21 @@ def render_migration_up(diff: dict, version: int, prev_version: int,
                     )
         lines.append("")
 
+    migration_dml = []
+    for table in tables:
+        declared = table.get("migration_dml") or {}
+        if version in (declared.get("versions") or []):
+            statement = ((declared.get("postgresql") or {}).get("up") or "").strip()
+            if statement:
+                migration_dml.append((short_name(table["table_name"]), statement))
+    if migration_dml:
+        lines.append("-- === 已批准的版本限定数据兼容 DML（不是业务数据清洗）===")
+        lines.append("")
+        for table_short, statement in sorted(migration_dml):
+            lines.append(f"-- source: {table_short}.migration_dml")
+            lines.append(statement)
+            lines.append("")
+
     lines.append("COMMIT;")
     return "\n".join(lines).rstrip("\n") + "\n"
 
@@ -1998,7 +2086,8 @@ def render_jsonb_rollback_preflight(full: str, column: str) -> list[str]:
 
 
 def render_migration_down(diff: dict, version: int, prev_version: int,
-                          renames: list[tuple[str, str, str]] | None = None) -> str:
+                          renames: list[tuple[str, str, str]] | None = None,
+                          tables: list[dict] | None = None) -> str:
     """渲染增量回滚脚本 —— 正脚本的逆运算。
 
     正脚本顺序：DROP TABLE → DROP COLUMN → CREATE TABLE → ADD COLUMN → ALTER COLUMN
@@ -2010,6 +2099,24 @@ def render_migration_down(diff: dict, version: int, prev_version: int,
         f"-- 正脚本逆运算：ALTER→DROP(ADD)→DROP(CREATE)→ADD(DROP)",
         "", "BEGIN;", "",
     ]
+
+    # Organization-anchor triggers reference the newly added column. They must
+    # be removed before DROP COLUMN, otherwise PostgreSQL keeps the trigger and
+    # every subsequent profile write fails with "column organization_id does
+    # not exist" after an otherwise successful rollback.
+    org_trigger_changes = [
+        change for change in diff["changed_columns"].values()
+        if change["table"].get("postgresql_organization_trigger")
+        and any(col["name"] == "organization_id" for col in change["added"])
+    ]
+    if org_trigger_changes:
+        lines.append("-- === 删除本版本新增的 user_profiles 租户锚点触发器 ===")
+        lines.append("")
+        for change in sorted(org_trigger_changes, key=lambda item: item["table"]["table_name"], reverse=True):
+            full = change["table"]["table_name"]
+            lines.append(f"DROP TRIGGER IF EXISTS trg_user_profiles_sync_organization ON {full};")
+            lines.append("DROP FUNCTION IF EXISTS guliangiam.sync_user_profile_organization();")
+        lines.append("")
 
     if diff.get("added_rls"):
         lines.append("-- === 关闭本版本启用的 RLS（撤销 ENABLE/FORCE/POLICY）===")
@@ -2063,6 +2170,17 @@ def render_migration_down(diff: dict, version: int, prev_version: int,
             change = diff["added_unique_partials"][short]
             for constraint in reversed(change["added"]):
                 lines.append(f"DROP INDEX IF EXISTS {constraint['name']};")
+        lines.append("")
+
+    if diff["replaced_unique_partials"]:
+        lines.append("-- === 恢复替换前的部分 UNIQUE 索引 ===")
+        lines.append("")
+        for short in sorted(diff["replaced_unique_partials"], reverse=True):
+            change = diff["replaced_unique_partials"][short]
+            full = change["table"]["table_name"]
+            for item in reversed(change["replaced"]):
+                lines.append(f"DROP INDEX IF EXISTS {pg_index_name(full, item['name'])};")
+                lines.append(render_migration_index(full, item["old"], force_unique=True))
         lines.append("")
 
     if diff["added_uniques"]:
@@ -2170,6 +2288,22 @@ def render_migration_down(diff: dict, version: int, prev_version: int,
         for table_full, old_name, new_name in reversed(renames):
             lines.append(f"ALTER TABLE {table_full} RENAME COLUMN {new_name} TO {old_name};")
 
+    migration_dml = []
+    for table in tables or []:
+        declared = table.get("migration_dml") or {}
+        if version in (declared.get("versions") or []):
+            statement = ((declared.get("postgresql") or {}).get("down") or "").strip()
+            if statement:
+                migration_dml.append((short_name(table["table_name"]), statement))
+    if migration_dml:
+        lines.append("")
+        lines.append("-- === 撤销本版本批准的数据兼容 DML ===")
+        lines.append("")
+        for table_short, statement in sorted(migration_dml, reverse=True):
+            lines.append(f"-- source: {table_short}.migration_dml")
+            lines.append(statement)
+            lines.append("")
+
     lines.append("COMMIT;")
     return "\n".join(lines).rstrip("\n") + "\n"
 
@@ -2261,8 +2395,13 @@ def render_increment(version: int) -> tuple[str, str, str]:
                 + "\n  - ".join(unsupported)
         )
     diff = diff_schemas(prev_norm, cur_tables)
-    if not migration_diff_has_changes(diff) and not renames:
-        raise SchemaError(f"V{version} 快照与 V{version - 1} 无差异（不应存在的空迁移）")
+    has_version_dml = any(
+        version in ((table.get("migration_dml") or {}).get("versions") or [])
+        and (((table.get("migration_dml") or {}).get("postgresql") or {}).get("up") or "").strip()
+        for table in cur_tables
+    )
+    if not migration_diff_has_changes(diff) and not renames and not has_version_dml:
+        raise SchemaError(f"V{version} 快照与 V{version - 1} 无结构或批准 DML 差异（不应存在的空迁移）")
     dropped_columns = sum(len(change["dropped"]) for change in diff["changed_columns"].values())
     if diff["dropped_tables"] or dropped_columns:
         raise SchemaError(
@@ -2277,6 +2416,7 @@ def render_increment(version: int) -> tuple[str, str, str]:
         "added_checks",
         "added_uniques",
         "added_unique_partials",
+        "replaced_unique_partials",
         "added_indexes",
         "dropped_indexes",
         "added_fks",
@@ -2293,12 +2433,18 @@ def render_increment(version: int) -> tuple[str, str, str]:
         )
     if diff["added_tables"]:
         tags.extend(sorted("add_" + short_name(t["table_name"]) for t in diff["added_tables"]))
+    if not tags:
+        for table in cur_tables:
+            declared = table.get("migration_dml") or {}
+            if version in (declared.get("versions") or []) and declared.get("name"):
+                tags.append(str(declared["name"]))
+                break
     tag = "_".join(tags[:2])[:50]
     name = f"V{version}__{tag}.sql"
     up_sql = render_migration_up(
         diff, version, version - 1, cur_tables, load_infra("postgresql"), renames
     )
-    down_sql = render_migration_down(diff, version, version - 1, renames)
+    down_sql = render_migration_down(diff, version, version - 1, renames, cur_tables)
     return name, up_sql, down_sql
 
 
@@ -2526,8 +2672,13 @@ def main() -> int:
                 raise SchemaError(
                     "检测到删表或删列变更；生成器不会生成可能丢失数据且无法由结构回滚恢复的迁移。"
                 )
-            if not migration_diff_has_changes(diff) and not renames:
-                print(f"没有任何 schema 变更，V{args.version} 增量迁移不需要生成。")
+            has_version_dml = any(
+                args.version in ((table.get("migration_dml") or {}).get("versions") or [])
+                and (((table.get("migration_dml") or {}).get("postgresql") or {}).get("up") or "").strip()
+                for table in tables
+            )
+            if not migration_diff_has_changes(diff) and not renames and not has_version_dml:
+                print(f"没有任何 schema 或批准的数据兼容 DML 变更，V{args.version} 增量迁移不需要生成。")
                 return 0
         except SchemaError as exc:
             print(f"FAIL: {exc}", file=sys.stderr)

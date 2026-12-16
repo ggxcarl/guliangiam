@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	mysqldriver "github.com/go-sql-driver/mysql"
 	domain "github.com/guliangiam/guliangiam/internal/domain/users"
 	mysqlshared "github.com/guliangiam/guliangiam/internal/infra/mysql/shared"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
@@ -16,6 +17,9 @@ func (r Repository) Create(ctx context.Context, user *domain.User) error {
 	// 漏填 Profile.UserID 时把空字符串写入 user_profiles.user_id。
 	if user.Profile.UserID == "" {
 		user.Profile.UserID = user.ID
+	}
+	if user.Credentials.UserID == "" && (user.Credentials.PasswordHash != "" || user.Credentials.AccessKey != "") {
+		user.Credentials.UserID = user.ID
 	}
 
 	return r.withinTransaction(ctx, func(ctx context.Context, tx mysqlshared.DBTX) error {
@@ -249,12 +253,13 @@ func (r Repository) createProfileTx(ctx context.Context, tx mysqlshared.DBTX, pr
 }
 
 func (r Repository) updateProfileCtx(ctx context.Context, tx mysqlshared.DBTX, profile *domain.UserProfile) error {
+	profile.Email = domain.NormalizeEmail(profile.Email)
 	properties, err := mysqlshared.MarshalJSON(profile.Properties)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, queryUpsertUserProfile,
-		profile.UserID, nullableString(profile.DisplayName), nullableString(profile.FirstName),
+	args := []any{
+		nullableString(profile.DisplayName), nullableString(profile.FirstName),
 		nullableString(profile.LastName), nullableString(profile.AvatarURL),
 		nullableString(profile.Email), profile.EmailVerified,
 		nullableString(profile.Phone), profile.PhoneVerified,
@@ -265,7 +270,24 @@ func (r Repository) updateProfileCtx(ctx context.Context, tx mysqlshared.DBTX, p
 		nullableString(profile.IssueCountry), nullableString(profile.IssuingAuthority), nullableString(profile.PassportPhotoURL),
 		nullableString(profile.DriverLicenseFrontURL), nullableString(profile.DriverLicenseBackURL),
 		properties,
-	)
+	}
+	var existingID string
+	err = tx.QueryRowContext(ctx, queryUserProfileExists, profile.UserID).Scan(&existingID)
+	switch {
+	case err == nil:
+		_, err = tx.ExecContext(ctx, queryUpdateUserProfile, append(args, profile.UserID)...)
+	case errors.Is(err, sql.ErrNoRows):
+		_, err = tx.ExecContext(ctx, queryInsertUserProfile, append([]any{profile.UserID}, append(args, profile.UserID)...)...)
+	default:
+		return err
+	}
+	if err != nil {
+		var mysqlErr *mysqldriver.MySQLError
+		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 && strings.Contains(mysqlErr.Message, "uq_user_profiles_email_active") {
+			return apperrors.NewWithMeta(apperrors.CodeConflict, "email already exists in this organization",
+				map[string]any{"reason": "email_conflict", "field": "email"})
+		}
+	}
 	return err
 }
 
@@ -274,6 +296,13 @@ func (r Repository) UpdateCredentials(ctx context.Context, credentials *domain.U
 }
 
 func (r Repository) createCredentialsTx(ctx context.Context, tx mysqlshared.DBTX, credentials *domain.UserCredentials) error {
+	// Mirror PostgreSQL: NewUser has a zero-value Credentials and account
+	// creation without a password must not insert user_id=''. The empty upsert
+	// violates the users FK on strict MySQL schemas and rolls back the whole
+	// create before the application can optionally set a password later.
+	if credentials == nil || credentials.UserID == "" {
+		return nil
+	}
 	return r.updateCredentialsCtx(ctx, tx, credentials)
 }
 

@@ -580,6 +580,7 @@ CREATE TABLE IF NOT EXISTS `user_collections` (
 
 CREATE TABLE IF NOT EXISTS `user_profiles` (
     `user_id` CHAR(36) NOT NULL PRIMARY KEY,
+    `organization_id` CHAR(36) NOT NULL COMMENT 'Immutable tenant key copied from users.id during profile writes; scopes per-organization email uniqueness',
     `display_name` TEXT,
     `first_name` TEXT,
     `last_name` TEXT,
@@ -613,8 +614,9 @@ CREATE TABLE IF NOT EXISTS `user_profiles` (
     `updated_at` TIMESTAMP(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     `deleted_at` TIMESTAMP(6),
     `revision` BIGINT NOT NULL DEFAULT 1,
-    gen_user_profiles_email_active TINYINT(1) AS (CASE WHEN (deleted_at IS NULL AND email IS NOT NULL) THEN 1 ELSE NULL END) STORED, CONSTRAINT uq_user_profiles_email_active UNIQUE (`email`(255), gen_user_profiles_email_active),
-    CONSTRAINT fk_user_profiles_user_id_users FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE
+    gen_user_profiles_email_active TINYINT(1) AS (CASE WHEN (deleted_at IS NULL AND email IS NOT NULL) THEN 1 ELSE NULL END) STORED, CONSTRAINT uq_user_profiles_email_active UNIQUE (`organization_id`, `email`(255), gen_user_profiles_email_active),
+    CONSTRAINT fk_user_profiles_user_id_users FOREIGN KEY (`user_id`) REFERENCES `users`(`id`) ON DELETE CASCADE,
+    CONSTRAINT fk_user_profiles_organization_id_organizations FOREIGN KEY (`organization_id`) REFERENCES `organizations`(`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 SET @_col_exists := (SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_profiles' AND COLUMN_NAME = 'gen_users_email_deleted');
 SET @_sql := IF(@_col_exists IS NULL,   'ALTER TABLE `user_profiles` ADD COLUMN gen_users_email_deleted TINYINT(1) GENERATED ALWAYS AS (IF(deleted_at IS NULL, 1, NULL)) STORED',   'SELECT 1');
@@ -628,6 +630,10 @@ PREPARE stmt FROM @_sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 SET @_idx_exists := (SELECT INDEX_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user_profiles' AND INDEX_NAME = 'idx_users_phone_deleted' LIMIT 1);
 SET @_sql := IF(@_idx_exists IS NULL, 'CREATE INDEX `idx_users_phone_deleted` ON `user_profiles` (`phone`(255), `gen_users_phone_deleted`)', 'SELECT 1');
 PREPARE stmt FROM @_sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+DROP TRIGGER IF EXISTS trg_user_profiles_org_insert;
+CREATE TRIGGER trg_user_profiles_org_insert BEFORE INSERT ON `user_profiles` FOR EACH ROW SET NEW.organization_id = (SELECT u.organization_id FROM `users` u WHERE u.id = NEW.user_id);
+DROP TRIGGER IF EXISTS trg_user_profiles_org_update;
+CREATE TRIGGER trg_user_profiles_org_update BEFORE UPDATE ON `user_profiles` FOR EACH ROW SET NEW.organization_id = (SELECT u.organization_id FROM `users` u WHERE u.id = NEW.user_id);
 
 CREATE TABLE IF NOT EXISTS `user_credentials` (
     `user_id` CHAR(36) NOT NULL PRIMARY KEY,

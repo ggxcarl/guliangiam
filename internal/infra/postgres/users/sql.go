@@ -275,7 +275,9 @@ DO UPDATE SET
     custom10 = EXCLUDED.custom10`
 
 	queryUpsertUserProfile = `
-INSERT INTO guliangiam.user_profiles (user_id, display_name, first_name, last_name, avatar_url, email, email_verified, phone, phone_verified, country_code, region, location, birthday, gender, bio, real_name, id_card_type, id_card, passport_no, driver_license_no, id_card_expiry, issue_country, issuing_authority, passport_photo_url, driver_license_front_url, driver_license_back_url, properties, id_card_sealed, passport_no_sealed, driver_license_no_sealed) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27::jsonb, $28, $29, $30)
+INSERT INTO guliangiam.user_profiles (user_id, organization_id, display_name, first_name, last_name, avatar_url, email, email_verified, phone, phone_verified, country_code, region, location, birthday, gender, bio, real_name, id_card_type, id_card, passport_no, driver_license_no, id_card_expiry, issue_country, issuing_authority, passport_photo_url, driver_license_front_url, driver_license_back_url, properties, id_card_sealed, passport_no_sealed, driver_license_no_sealed)
+SELECT $1::uuid, u.organization_id, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27::jsonb, $28, $29, $30
+FROM guliangiam.users u WHERE u.id = $1::uuid
 ON CONFLICT (user_id)
 DO UPDATE SET
     display_name = EXCLUDED.display_name,

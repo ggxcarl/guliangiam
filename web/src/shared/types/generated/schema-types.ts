@@ -2723,6 +2723,7 @@ export type UserPasswordHistory = {
 // UserProfiles — rows of guliangiam.user_profiles.
 export type UserProfiles = {
   user_id: string; // NOT NULL
+  organization_id: string; // NOT NULL
   display_name: string | null;
   first_name: string | null;
   last_name: string | null;
