@@ -64,6 +64,17 @@ func serveRequestID(t *testing.T, requestID string, write func(http.ResponseWrit
 }
 
 func TestWriteError_InternalWrapperPreservesClassifiedClientCause(t *testing.T) {
+	for _, reason := range []string{"email_conflict", "username_conflict", "identity_conflict"} {
+		t.Run(reason, func(t *testing.T) {
+			conflict := apperrors.NewWithMeta(apperrors.CodeConflict, "provisioning conflict",
+				map[string]any{"reason": reason})
+			wrapped := apperrors.WrapInternal(conflict, "provision user")
+			if got := StatusCodeFromError(wrapped); got != http.StatusConflict {
+				t.Fatalf("status = %d, want 409", got)
+			}
+		})
+	}
+
 	conflict := apperrors.NewWithMeta(apperrors.CodeConflict, "email already exists",
 		map[string]any{"reason": "email_conflict", "field": "email"})
 	wrapped := apperrors.WrapInternal(apperrors.WrapInternal(conflict, "create ldap user"), "provision user")

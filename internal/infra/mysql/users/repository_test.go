@@ -191,6 +191,7 @@ func TestRepositoryCreateBackfillsProfileUserID(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectBegin()
+	expectMySQLContactLock(mock, "org-1")
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `users`")).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_signin_tracking`")).
@@ -203,7 +204,6 @@ func TestRepositoryCreateBackfillsProfileUserID(t *testing.T) {
 		WithArgs(anyArgs(8)...).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_custom_attributes`")).
 		WithArgs(anyArgs(11)...).WillReturnResult(sqlmock.NewResult(1, 1))
-	expectMySQLContactLock(mock, "org-1")
 	mock.ExpectQuery(regexp.QuoteMeta(queryUserProfileExists)).
 		WithArgs("user-ldap").
 		WillReturnError(sql.ErrNoRows)
@@ -405,6 +405,7 @@ func TestRepository_Create(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectBegin()
+	expectMySQLContactLock(mock, "org-1")
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `users`")).
 		WithArgs(
 			"user-1", "org-1", "alice", nil, "user", "active",
@@ -429,7 +430,6 @@ func TestRepository_Create(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_custom_attributes`")).
 		WithArgs(anyArgs(11)...).
 		WillReturnResult(sqlmock.NewResult(1, 1))
-	expectMySQLContactLock(mock, "org-1")
 	mock.ExpectQuery(regexp.QuoteMeta(queryUserProfileExists)).
 		WithArgs("user-1").
 		WillReturnError(sql.ErrNoRows)
@@ -489,6 +489,7 @@ func TestRepository_Create_ProfileFailureRollsBack(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectBegin()
+	expectMySQLContactLock(mock, "org-1")
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `users`")).
 		WithArgs(anyArgs(22)...).
 		WillReturnResult(sqlmock.NewResult(1, 1))
@@ -496,7 +497,6 @@ func TestRepository_Create_ProfileFailureRollsBack(t *testing.T) {
 		mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `" + table + "`")).
 			WillReturnResult(sqlmock.NewResult(1, 1))
 	}
-	expectMySQLContactLock(mock, "org-1")
 	mock.ExpectQuery(regexp.QuoteMeta(queryUserProfileExists)).
 		WithArgs("user-1").
 		WillReturnError(sql.ErrNoRows)

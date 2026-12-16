@@ -181,11 +181,28 @@ func TestCreateUserPersistsIdentitiesAtomically_RealPG(t *testing.T) {
 			ProfileSnapshot: map[string]any{},
 		}},
 	}
-	require.Error(t, repo.Create(ctx, second), "duplicate provider subject must reject the whole aggregate")
+	err = repo.Create(ctx, second)
+	require.Error(t, err, "duplicate provider subject must reject the whole aggregate")
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, apperrors.CodeConflict, appErr.Code)
+	require.Equal(t, "identity_conflict", appErr.Meta["reason"])
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.users WHERE id = $1`, secondUserID).Scan(&identityCount))
 	require.Zero(t, identityCount, "user row must roll back when its identity insert fails")
 	require.NoError(t, pool.QueryRow(ctx, `SELECT count(*) FROM guliangiam.user_profiles WHERE user_id = $1`, secondUserID).Scan(&identityCount))
 	require.Zero(t, identityCount, "profile row must roll back with the failed identity")
+
+	duplicateUsernameID := uuid.NewString()
+	err = repo.Create(ctx, &domain.User{
+		ID: duplicateUsernameID, OrganizationID: orgID, Username: first.Username,
+		UserType: "normal", Status: "active", CreatedAt: now, UpdatedAt: now, Revision: 1,
+		Profile: domain.UserProfile{UserID: duplicateUsernameID, Email: "third-" + duplicateUsernameID[:8] + "@example.test"},
+	})
+	require.Error(t, err)
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, apperrors.CodeConflict, appErr.Code)
+	require.Equal(t, "username_conflict", appErr.Meta["reason"])
+	require.NotContains(t, appErr.Message, "uq_users_org_username_active")
 }
 
 func TestUserRepository_Integration(t *testing.T) {

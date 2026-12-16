@@ -58,6 +58,15 @@ func (r Repository) Create(ctx context.Context, user *domain.User) error {
 			return err
 		}
 
+		// Take the organization contact-mutation lock before any user write so
+		// concurrent creates cannot deadlock on the same unique key before they
+		// reach the common serialization point.
+		if strings.TrimSpace(user.OrganizationID) != "" {
+			if err := r.lockContactMutationsTx(ctx, tx, user.OrganizationID); err != nil {
+				return err
+			}
+		}
+
 		if _, err := tx.ExecContext(ctx, queryInsertUserCore,
 			user.ID, user.OrganizationID, user.Username, nullableString(user.ExternalID),
 			user.UserType, user.Status, user.IsAdmin, user.IsForbidden, user.IsVerified, user.IsOnline,
@@ -67,7 +76,7 @@ func (r Repository) Create(ctx context.Context, user *domain.User) error {
 			user.IsDeleted, user.IpWhitelist,
 			user.CreatedAt, user.UpdatedAt, nullTimeArg(user.DeletedAt), user.Revision,
 		); err != nil {
-			return err
+			return mapUserWriteConflict(err)
 		}
 
 		if err := r.upsertUserSubtables(ctx, tx, user, recoveryCodes, addresses, managedAccounts,
@@ -75,11 +84,6 @@ func (r Repository) Create(ctx context.Context, user *domain.User) error {
 			return err
 		}
 
-		if strings.TrimSpace(user.OrganizationID) != "" {
-			if err := r.lockContactMutationsTx(ctx, tx, user.OrganizationID); err != nil {
-				return err
-			}
-		}
 		if err := r.createProfileTx(ctx, tx, &user.Profile); err != nil {
 			return err
 		}
@@ -133,7 +137,7 @@ func (r Repository) updateCore(ctx context.Context, user *domain.User, updateQue
 
 		affected, err := rowsAffected(tx.ExecContext(ctx, updateQuery, updateArgs...))
 		if err != nil {
-			return err
+			return mapUserWriteConflict(err)
 		}
 		if affected == 0 {
 			// A stale revision is 412 with the current revision. In the scoped
@@ -291,14 +295,40 @@ func (r Repository) updateProfileCtx(ctx context.Context, tx mysqlshared.DBTX, p
 	default:
 		return err
 	}
-	if err != nil {
-		var mysqlErr *mysqldriver.MySQLError
-		if errors.As(err, &mysqlErr) && mysqlErr.Number == 1062 && strings.Contains(mysqlErr.Message, "uq_user_profiles_email_active") {
-			return apperrors.NewWithMeta(apperrors.CodeConflict, "email already exists in this organization",
-				map[string]any{"reason": "email_conflict", "field": "email"})
-		}
+	return mapUserWriteConflict(err)
+}
+
+// mapUserWriteConflict mirrors the PostgreSQL unique guards. MySQL duplicate
+// entry text may contain schema/index details, so classify by the known index
+// name but expose only the stable reason/field pair.
+func mapUserWriteConflict(err error) error {
+	if err == nil {
+		return nil
 	}
-	return err
+	var appErr *apperrors.Error
+	if errors.As(err, &appErr) {
+		return err
+	}
+	var mysqlErr *mysqldriver.MySQLError
+	if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1062 {
+		return err
+	}
+	message := "resource conflicts with an existing record"
+	var meta map[string]any
+	switch {
+	case strings.Contains(mysqlErr.Message, "uq_users_org_username_active"):
+		message = "username already exists in this organization"
+		meta = map[string]any{"reason": "username_conflict", "field": "username"}
+	case strings.Contains(mysqlErr.Message, "uq_user_profiles_email_active"):
+		message = "email already exists in this organization"
+		meta = map[string]any{"reason": "email_conflict", "field": "email"}
+	case strings.Contains(mysqlErr.Message, "uq_identity_provider_subject"):
+		message = "external identity is already linked to another user"
+		meta = map[string]any{"reason": "identity_conflict", "field": "identity"}
+	}
+	mapped := apperrors.Wrap(apperrors.CodeConflict, err, message)
+	mapped.Meta = meta
+	return mapped
 }
 
 func (r Repository) UpdateCredentials(ctx context.Context, credentials *domain.UserCredentials) error {
@@ -443,7 +473,7 @@ func (r Repository) ReplaceIdentities(ctx context.Context, userID string, identi
 				identity.ID, userID, identity.ProviderID, identity.IdentityType,
 				identity.Subject, identity.ProviderAccount, profileSnapshot, identity.LinkedAt,
 			); err != nil {
-				return err
+				return mapUserWriteConflict(err)
 			}
 		}
 		return nil
@@ -479,7 +509,7 @@ func (r Repository) createIdentityTx(ctx context.Context, tx mysqlshared.DBTX, i
 		identity.ID, identity.UserID, identity.ProviderID, identity.IdentityType,
 		identity.Subject, identity.ProviderAccount, profileSnapshot, identity.LinkedAt,
 	)
-	return err
+	return mapUserWriteConflict(err)
 }
 
 func (r Repository) DeleteIdentity(ctx context.Context, userID, identityID string) error {

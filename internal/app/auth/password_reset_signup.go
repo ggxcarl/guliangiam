@@ -629,7 +629,8 @@ func (s *Service) Signup(ctx context.Context, command SignupCommand) (*SignupRes
 		// to prevent race conditions between the check and the insert.
 		existingUser, err := tx.Users().GetByUsername(ctx, organization.ID, command.Username)
 		if err == nil && existingUser != nil {
-			return apperrors.NewConflict("username already exists in this organization")
+			return apperrors.NewWithMeta(apperrors.CodeConflict, "username already exists in this organization",
+				map[string]any{"reason": "username_conflict", "field": "username"})
 		}
 
 		// Verify the verification code WITHIN the transaction if provided.

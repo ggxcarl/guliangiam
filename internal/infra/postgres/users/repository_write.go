@@ -61,21 +61,26 @@ func (r Repository) Create(ctx context.Context, user *domain.User) error {
 			return err
 		}
 
+		// Serialize same-organization creates before inserting the core row.
+		// The pre-read in CreateUser cannot close a concurrent duplicate; taking
+		// the shared organization lock first also avoids competing unique-key
+		// inserts before the contact mutation critical section.
+		if strings.TrimSpace(user.OrganizationID) != "" {
+			if err := r.lockContactMutationsDBTX(ctx, tx, user.OrganizationID); err != nil {
+				return err
+			}
+		}
+
 		if _, err = tx.Exec(ctx, queryInsertUserCore,
 			user.ID, user.OrganizationID, user.Username, nullableString(user.ExternalID), user.UserType, user.Status, user.IsAdmin, user.IsForbidden, user.IsVerified, user.IsOnline, user.CreatedIp, nullableString(user.SignupApplicationID), user.RegisterType, nullableString(user.RegisterSource), user.Tag, user.Score, user.IsDeleted, user.IpWhitelist,
 			user.CreatedAt, user.UpdatedAt, user.DeletedAt, user.Revision); err != nil {
-			return err
+			return mapUserWriteConflict(err)
 		}
 
 		if err := r.upsertUserSubtables(ctx, tx, user, recoveryCodeHashes, addresses, managedAccounts, faceIds, cart, mfaItems, mfaAccounts, applicationScopes); err != nil {
 			return err
 		}
 
-		if strings.TrimSpace(user.OrganizationID) != "" {
-			if err := r.lockContactMutationsDBTX(ctx, tx, user.OrganizationID); err != nil {
-				return err
-			}
-		}
 		// Create profile within the same transaction
 		if err := r.createProfileTx(ctx, tx, &user.Profile); err != nil {
 			return err
@@ -132,7 +137,7 @@ func (r Repository) updateCore(ctx context.Context, user *domain.User, updateQue
 			revisionArgs = append(revisionArgs, organizationID)
 			tag, err := tx.Exec(ctx, updateQuery, args...)
 			if err != nil {
-				return err
+				return mapUserWriteConflict(err)
 			}
 			if tag.RowsAffected() == 0 {
 				// The scoped probe repeats the organization and soft-delete
@@ -162,7 +167,7 @@ func (r Repository) updateCore(ctx context.Context, user *domain.User, updateQue
 					return readErr
 				}
 			} else if err != nil {
-				return err
+				return mapUserWriteConflict(err)
 			}
 			user.Revision = newRevision
 		}
@@ -332,15 +337,37 @@ func (r Repository) updateProfileTx(ctx context.Context, tx shared.DBTX, profile
 	}
 
 	_, err = tx.Exec(ctx, queryUpsertUserProfile, profile.UserID, profile.DisplayName, profile.FirstName, profile.LastName, profile.AvatarURL, nullableString(profile.Email), profile.EmailVerified, nullableString(profile.Phone), profile.PhoneVerified, profile.CountryCode, profile.Region, profile.Location, nullableString(profile.Birthday), profile.Gender, profile.Bio, profile.RealName, profile.IDCardType, profile.IDCard, nullableString(profile.PassportNo), nullableString(profile.DriverLicenseNo), nullableString(profile.IDCardExpiry), nullableString(profile.IssueCountry), nullableString(profile.IssuingAuthority), nullableString(profile.PassportPhotoURL), nullableString(profile.DriverLicenseFrontURL), nullableString(profile.DriverLicenseBackURL), properties, idCardSealed, passportNoSealed, driverLicenseNoSealed)
-	if mapped := pgerror.Map(err, "uq_user_profiles_email_active"); mapped != err {
-		var appErr *apperrors.Error
-		if errors.As(mapped, &appErr) && appErr.Code == apperrors.CodeConflict {
+	return mapUserWriteConflict(err)
+}
+
+// mapUserWriteConflict translates the unique guards that concurrent
+// provisioning cannot prevent with a pre-read. Only stable reason/field pairs
+// reach clients; driver detail remains in the error cause.
+func mapUserWriteConflict(err error) error {
+	mapped := pgerror.Map(err,
+		"uq_users_org_username_active",
+		"uq_user_profiles_email_active",
+		"uq_identity_provider_subject",
+	)
+	if mapped == err {
+		return err
+	}
+	var appErr *apperrors.Error
+	if errors.As(mapped, &appErr) && appErr.Code == apperrors.CodeConflict {
+		constraint, _ := appErr.Meta["constraint"].(string)
+		switch constraint {
+		case "uq_users_org_username_active":
+			appErr.Message = "username already exists in this organization"
+			appErr.Meta = map[string]any{"reason": "username_conflict", "field": "username"}
+		case "uq_user_profiles_email_active":
 			appErr.Message = "email already exists in this organization"
 			appErr.Meta = map[string]any{"reason": "email_conflict", "field": "email"}
+		case "uq_identity_provider_subject":
+			appErr.Message = "external identity is already linked to another user"
+			appErr.Meta = map[string]any{"reason": "identity_conflict", "field": "identity"}
 		}
-		return mapped
 	}
-	return err
+	return mapped
 }
 
 func (r Repository) UpdateCredentials(ctx context.Context, credentials *domain.UserCredentials) error {
@@ -382,7 +409,7 @@ func (r Repository) ReplaceIdentities(ctx context.Context, userID string, identi
 			}
 
 			if _, err := tx.Exec(ctx, queryInsertUserIdentity, identity.ID, userID, identity.ProviderID, identity.IdentityType, identity.Subject, identity.ProviderAccount, profileSnapshot, identity.LinkedAt); err != nil {
-				return err
+				return mapUserWriteConflict(err)
 			}
 		}
 
@@ -416,7 +443,7 @@ func (r Repository) createIdentityTx(ctx context.Context, tx shared.DBTX, identi
 		return err
 	}
 	_, err = tx.Exec(ctx, queryInsertUserIdentity, identity.ID, identity.UserID, identity.ProviderID, identity.IdentityType, identity.Subject, identity.ProviderAccount, profileSnapshot, identity.LinkedAt)
-	return err
+	return mapUserWriteConflict(err)
 }
 
 func (r Repository) DeleteIdentity(ctx context.Context, userID, identityID string) error {

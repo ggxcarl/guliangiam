@@ -3,6 +3,7 @@ package scim
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/guliangiam/guliangiam/internal/app/jml"
@@ -116,7 +117,9 @@ func (s Service) CreateUser(ctx context.Context, orgID string, scimUser ScimUser
 
 		existing, err := repo.GetByUsername(ctx, orgID, scimUser.UserName)
 		if err == nil && existing != nil {
-			return apperrors.NewConflictf("user with userName %q already exists", scimUser.UserName)
+			return apperrors.NewWithMeta(apperrors.CodeConflict,
+				fmt.Sprintf("user with userName %q already exists", scimUser.UserName),
+				map[string]any{"reason": "username_conflict", "field": "userName"})
 		}
 		if err != nil && !isNotFoundError(err) {
 			return err

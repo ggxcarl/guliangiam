@@ -130,6 +130,10 @@ func runEmailUniquenessHTTP(t *testing.T, db roleVerifyDB) {
 	status, body = create(f.orgID, "third-"+suffix, strings.ToUpper(email))
 	require.Equal(t, http.StatusConflict, status, string(body))
 
+	status, body = create(f.orgID, "first-"+suffix, "another-email-"+suffix+"@example.test")
+	require.Equal(t, http.StatusConflict, status, string(body))
+	require.Contains(t, string(body), "username_conflict", "pre-read duplicate must use the same reason")
+
 	// Two existing accounts bind the same new address concurrently. Both app
 	// transactions take the organization contact lock before reading/writing;
 	// the database unique index remains the final guard on every other writer.
@@ -188,4 +192,46 @@ func runEmailUniquenessHTTP(t *testing.T, db roleVerifyDB) {
 	require.Equal(t, 1, successes, "exactly one concurrent bind may commit")
 	require.Equal(t, 1, conflicts, "the losing concurrent bind must receive 409")
 	require.Equal(t, 1, f.count(`SELECT COUNT(*) FROM user_profiles WHERE organization_id = ? AND email = ?`, f.orgID, strings.ToLower(sharedNewEmail)))
+
+	// The username pre-read in CreateUser cannot serialize two concurrent
+	// requests. The database unique index is the final guard and must retain a
+	// client-actionable conflict instead of becoming an opaque 500.
+	duplicateUsername := "concurrent-name-" + suffix
+	usernameEmails := []string{
+		"username-race-a-" + suffix + "@example.test",
+		"username-race-b-" + suffix + "@example.test",
+	}
+	start = make(chan struct{})
+	type createResult struct {
+		index  int
+		status int
+		body   []byte
+	}
+	createResults := make(chan createResult, 2)
+	for i := 0; i < 2; i++ {
+		go func(index int) {
+			<-start
+			status, body := create(f.orgID, duplicateUsername, usernameEmails[index])
+			createResults <- createResult{index: index, status: status, body: body}
+		}(i)
+	}
+	close(start)
+	createSuccesses, createConflicts := 0, 0
+	for i := 0; i < 2; i++ {
+		result := <-createResults
+		switch result.status {
+		case http.StatusCreated:
+			createSuccesses++
+		case http.StatusConflict:
+			createConflicts++
+			require.Contains(t, string(result.body), "username_conflict", "body=%s", result.body)
+		default:
+			t.Fatalf("concurrent username create user=%d status=%d body=%s", result.index, result.status, result.body)
+		}
+	}
+	require.Equal(t, 1, createSuccesses)
+	require.Equal(t, 1, createConflicts)
+	require.Equal(t, 1, f.count(`SELECT COUNT(*) FROM users WHERE organization_id = ? AND username = ?`, f.orgID, duplicateUsername))
+	require.Equal(t, 1, f.count(`SELECT COUNT(*) FROM user_profiles WHERE organization_id = ? AND email IN (?, ?)`, f.orgID, usernameEmails[0], usernameEmails[1]),
+		"only the winning aggregate may leave a profile row")
 }

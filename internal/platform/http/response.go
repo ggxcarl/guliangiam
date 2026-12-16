@@ -48,9 +48,9 @@ const InternalErrorMessage = "an internal error occurred"
 
 // ClassifyError selects the application error that determines the client
 // contract. User-provisioning paths sometimes wrap the repository's stable
-// email_conflict with WrapInternal("create/update user"). Preserve that one
-// explicit conflict reason so LDAP/syncer/social duplicates do not collapse
-// to 500 or trigger retries. Other 4xx causes stay hidden behind an Internal
+// provisioning conflict reasons with WrapInternal("create/update user").
+// Preserve those explicit conflicts so LDAP/syncer/social duplicates do not
+// collapse to 500 or trigger retries. Other 4xx causes stay hidden behind an Internal
 // wrapper: transparently exposing NotFound/Forbidden would change disclosure
 // semantics for unrelated flows. Explicit outer 4xx/5xx decisions and unknown
 // causes remain authoritative.
@@ -70,8 +70,11 @@ func ClassifyError(err error) *apperrors.Error {
 		if candidate == nil || candidate.Code == apperrors.CodeInternal {
 			continue
 		}
-		if candidate.Code == apperrors.CodeConflict && candidate.Meta["reason"] == "email_conflict" {
-			return candidate
+		if candidate.Code == apperrors.CodeConflict || candidate.Code == apperrors.CodeAlreadyExists {
+			switch candidate.Meta["reason"] {
+			case "email_conflict", "username_conflict", "identity_conflict":
+				return candidate
+			}
 		}
 		// Every other explicit decision keeps its pre-existing outer Internal
 		// mapping. Stop at the first such boundary so a deeper email conflict
