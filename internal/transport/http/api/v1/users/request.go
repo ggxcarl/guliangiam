@@ -192,6 +192,9 @@ type UpdateUserProfileRequest struct {
 	IDCardWithPerson      string         `json:"idCardWithPerson,omitempty"`
 	Language              string         `json:"language,omitempty"`
 	Properties            map[string]any `json:"properties,omitempty"`
+	// Revision is optional for backwards compatibility with older clients.
+	// When supplied, the full profile replacement is compare-and-swap guarded.
+	Revision int64 `json:"revision,omitempty"`
 }
 
 // UpdateSelfProfileRequest is the session-bound partial-merge DTO for
@@ -557,6 +560,7 @@ func (r UpdateUserProfileRequest) toCommand(userID string) appusers.UpdateUserPr
 		DriverLicenseFrontURL: r.DriverLicenseFrontURL,
 		DriverLicenseBackURL:  r.DriverLicenseBackURL,
 		Properties:            properties,
+		Revision:              r.Revision,
 	}
 }
 

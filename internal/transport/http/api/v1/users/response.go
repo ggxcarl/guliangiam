@@ -16,6 +16,7 @@ type UpdateUserCredentialsResponse struct {
 	Status       string `json:"status"`
 	AccessKey    string `json:"accessKey,omitempty"`
 	AccessSecret string `json:"accessSecret,omitempty"`
+	Revision     int64  `json:"revision,omitempty"`
 }
 
 type CreateUserResponse struct {

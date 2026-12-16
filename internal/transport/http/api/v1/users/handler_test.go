@@ -166,9 +166,11 @@ func TestHandler_UpdateUserProfile_RequestMapping(t *testing.T) {
 		Email:       "updated@example.com",
 		Phone:       "+8613800138001",
 		Properties:  map[string]any{"theme": "dark"},
+		Revision:    17,
 	}
 
 	cmd := req.toCommand("user-001")
+	assert.Equal(t, int64(17), cmd.Revision)
 	assert.Equal(t, "user-001", cmd.UserID)
 	assert.Equal(t, "Updated Name", cmd.DisplayName)
 	assert.Equal(t, "updated@example.com", cmd.Email)

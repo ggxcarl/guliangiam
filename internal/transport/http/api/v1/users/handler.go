@@ -132,13 +132,23 @@ func (h Handler) Create(ctx context.Context, request CreateUserRequest) (*Create
 }
 
 func (h Handler) Patch(ctx context.Context, organizationID, id string, request PatchUserRequest) error {
+	_, err := h.PatchWithRevision(ctx, organizationID, id, request)
+	return err
+}
+
+func (h Handler) PatchWithRevision(ctx context.Context, organizationID, id string, request PatchUserRequest) (int64, error) {
 	if err := h.authorizePatchAdminFlag(ctx, organizationID, id, request.IsAdmin); err != nil {
-		return err
+		return 0, err
 	}
 	command := request.toCommand(id)
 	command.OrganizationID = organizationID
 	command.ActorID = operatorID(ctx)
-	return h.Service.PatchUser(ctx, command)
+	var revision int64
+	command.ResultRevision = &revision
+	if err := h.Service.PatchUser(ctx, command); err != nil {
+		return 0, err
+	}
+	return revision, nil
 }
 
 func (h Handler) Delete(ctx context.Context, request GetUserRequest) error {
@@ -156,9 +166,19 @@ func (h Handler) Delete(ctx context.Context, request GetUserRequest) error {
 }
 
 func (h Handler) UpdateProfile(ctx context.Context, organizationID, id string, request UpdateUserProfileRequest) error {
+	_, err := h.UpdateProfileWithRevision(ctx, organizationID, id, request)
+	return err
+}
+
+func (h Handler) UpdateProfileWithRevision(ctx context.Context, organizationID, id string, request UpdateUserProfileRequest) (int64, error) {
 	command := request.toCommand(id)
 	command.OrganizationID = organizationID
-	return h.Service.UpdateUserProfile(ctx, command)
+	var revision int64
+	command.ResultRevision = &revision
+	if err := h.Service.UpdateUserProfile(ctx, command); err != nil {
+		return 0, err
+	}
+	return revision, nil
 }
 
 // UpdateSelfProfile is the session-bound partial-merge profile edit. The
@@ -174,7 +194,18 @@ func (h Handler) UpdateSelfProfile(ctx context.Context, organizationID, id strin
 // managed accounts, cart, application scopes). The server-owned MFA entries are
 // derived from the real factor state and cannot be set from the payload.
 func (h Handler) UpdateCollections(ctx context.Context, organizationID, id string, request UpdateUserCollectionsRequest) error {
-	return h.Service.UpdateUserCollections(ctx, request.toCommand(organizationID, id))
+	_, err := h.UpdateCollectionsWithRevision(ctx, organizationID, id, request)
+	return err
+}
+
+func (h Handler) UpdateCollectionsWithRevision(ctx context.Context, organizationID, id string, request UpdateUserCollectionsRequest) (int64, error) {
+	command := request.toCommand(organizationID, id)
+	var revision int64
+	command.ResultRevision = &revision
+	if err := h.Service.UpdateUserCollections(ctx, command); err != nil {
+		return 0, err
+	}
+	return revision, nil
 }
 
 // SendContactVerification sends a verification code to the profile's current
@@ -249,6 +280,7 @@ func (h Handler) UpdateCredentials(ctx context.Context, organizationID, id strin
 		Status:       "updated",
 		AccessKey:    result.RotatedAccessKey,
 		AccessSecret: result.RotatedAccessSecret,
+		Revision:     result.Revision,
 	}, nil
 }
 
