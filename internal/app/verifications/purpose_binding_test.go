@@ -28,6 +28,42 @@ func issueBoundCode(t *testing.T, purpose, userID string) (*Service, *fakeVerifi
 	return &service, repo, strings.TrimPrefix(sender.body, "Your verification code is: ")
 }
 
+func TestPublicVerifyStatusDependsOnPurposeOwnership(t *testing.T) {
+	for _, purpose := range []string{
+		verificationsdomain.PurposeLogin,
+		verificationsdomain.PurposeMFA,
+		verificationsdomain.PurposePasswordReset,
+		verificationsdomain.PurposeSignup,
+		verificationsdomain.PurposeContactBinding,
+	} {
+		t.Run(purpose, func(t *testing.T) {
+			service, repo, code := issueBoundCode(t, purpose, "user-a")
+			err := service.VerifyCode(context.Background(), VerifyCodeCommand{
+				OrganizationID: testOrganizationID,
+				Type:           VerificationTypeEmail,
+				Recipient:      "shared@example.com",
+				Code:           code,
+				Purpose:        purpose,
+			})
+			require.NoError(t, err)
+			require.Equal(t, "pending", repo.active.Status,
+				"the owning business flow must still be able to consume the proof")
+		})
+	}
+
+	t.Run(verificationsdomain.PurposeGeneral, func(t *testing.T) {
+		service, repo, code := issueBoundCode(t, verificationsdomain.PurposeGeneral, "user-a")
+		require.NoError(t, service.VerifyCode(context.Background(), VerifyCodeCommand{
+			OrganizationID: testOrganizationID,
+			Type:           VerificationTypeEmail,
+			Recipient:      "shared@example.com",
+			Code:           code,
+			Purpose:        verificationsdomain.PurposeGeneral,
+		}))
+		require.Equal(t, "verified", repo.active.Status)
+	})
+}
+
 func TestConsumeCodeForPurposeRejectsCrossPurpose(t *testing.T) {
 	service, repo, code := issueBoundCode(t, verificationsdomain.PurposeLogin, "user-a")
 
@@ -75,7 +111,14 @@ func TestVerifyCodeForUserRejectsOtherUserWithoutVerifiedStatus(t *testing.T) {
 	require.Equal(t, "pending", repo.active.Status)
 
 	require.NoError(t, service.VerifyCodeForUser(context.Background(), command, "user-a"))
-	require.Equal(t, "verified", repo.active.Status)
+	require.Equal(t, "pending", repo.active.Status,
+		"contact-binding preflight must leave the proof for the profile transaction")
+
+	require.NoError(t, service.ConsumeVerificationCodeForPurposeAndUser(
+		context.Background(), testOrganizationID, "user-a", VerificationTypeEmail,
+		"shared@example.com", code, "", verificationsdomain.PurposeContactBinding,
+	))
+	require.Equal(t, "consumed", repo.active.Status)
 }
 
 func TestConsumeCodeRejectsOtherUserAndReplay(t *testing.T) {

@@ -170,6 +170,7 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		return u
 	}
 	newUser("reset", true, false)
+	newUser("preflight-reset", true, false)
 	newUser("smtp", true, false)
 	newUser("purpose", true, false)
 	newUser("tenant-isolation", true, false)
@@ -492,7 +493,8 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 			"code": "888888", "purpose": "login",
 		})
 		require.Equal(t, http.StatusOK, status, string(body))
-		require.Equal(t, "verified", f.codeStatus(localID))
+		require.Equal(t, "pending", f.codeStatus(localID),
+			"login preflight must preserve the proof for the login transaction")
 		require.Equal(t, "pending", f.codeStatus(otherID))
 	})
 
@@ -510,7 +512,7 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		payload["applicationId"] = f.appID
 		status, body = anon.post("/api/v1/auth/verification-code/verify", payload)
 		require.Equal(t, http.StatusOK, status, string(body))
-		require.Equal(t, "verified", f.codeStatus(id))
+		require.Equal(t, "pending", f.codeStatus(id))
 	})
 
 	t.Run("empty legacy purpose remains general-only", func(t *testing.T) {
@@ -858,6 +860,25 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		invitationStatus, scanErr := f.db.scanText(f.ctx, f.db.normalize(`SELECT status FROM invitations WHERE id = ?`), invitationID)
 		require.NoError(t, scanErr)
 		require.Equal(t, "pending", invitationStatus)
+	})
+
+	t.Run("public preflight does not consume password reset proof", func(t *testing.T) {
+		u := f.users["preflight-reset"]
+		code := "515151"
+		id := f.insertCode(u.id, f.orgID, u.email, "password_reset", code)
+		payload := map[string]any{
+			"organizationId": f.orgID, "type": "email", "recipient": u.email,
+			"code": code, "purpose": "password_reset",
+		}
+		status, body := anon.post("/api/v1/auth/verification-code/verify", payload)
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(id),
+			"preflight must not move a business proof to a state its consumer cannot read")
+
+		status, body = anon.post("/api/v1/auth/password/reset", f.resetBody(u.username, u.email, code, v30ResetPassword))
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "consumed", f.codeStatus(id))
+		f.requirePasswordLogin(u, v30ResetPassword, true)
 	})
 
 	t.Run("shared phone reset is refused without consuming code or changing password", func(t *testing.T) {

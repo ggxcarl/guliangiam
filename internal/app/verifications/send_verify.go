@@ -293,8 +293,16 @@ func (s Service) verifyCodeInScope(ctx context.Context, command VerifyCodeComman
 		return apperrors.NewInvalidArgument("verification code is invalid or expired")
 	}
 
-	if err := s.UOW.Verifications().UpdateStatus(ctx, verification.ID, "verified"); err != nil {
-		return err
+	// "verified" is a terminal observation state for the standalone general
+	// check, not an intermediate state accepted by business consumers. Moving
+	// login/MFA/reset/signup/binding proofs here would make a harmless preflight
+	// fail the subsequent consume query, which only accepts pending rows and
+	// claims them with a conditional UPDATE. Keep those proofs pending until
+	// their owning flow consumes them atomically.
+	if purpose == verificationsdomain.PurposeGeneral {
+		if err := s.UOW.Verifications().UpdateStatus(ctx, verification.ID, "verified"); err != nil {
+			return err
+		}
 	}
 
 	// Clear failed attempts on success
