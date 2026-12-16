@@ -469,7 +469,7 @@
 
 ## [Unreleased] — 2026-11-03
 
-- 2026-12-17 **fix(auth/ldap)：自动注册冲突不再被包装成 500**：真实 PG/MySQL 并发 LDAP 首次登录置备发现，`Users().Create` 返回的 `email_conflict` 409 被 `autoRegisterLdapUser` 与登录编排连续包装为 Internal。现保留已分类的非 Internal 应用错误，未知数据库/内部故障仍按原语义包装；新增登录边界回归，双方言两个不同 LDAP UID 同邮箱并发各连续 3 轮均为一个成功、一个 409，失败方无用户/资料/身份残留，auth 全量单测与分层检查通过。
+- 2026-12-17 **fix(auth/ldap)：保留自动注册冲突的应用层分类**：真实 PG/MySQL 并发 LDAP 首次登录置备发现，`Users().Create` 返回的 `email_conflict` 409 被 `autoRegisterLdapUser` 与登录编排连续包装为 Internal，导致 `apperrors.FromError` 在应用边界读不到 reason。现保留已分类的非 Internal 应用错误，未知数据库/内部故障仍按原语义包装；平台 HTTP `ClassifyError` 原本即可从这类包装恢复 409，因此本项不宣称已复现 HTTP 500。新增登录边界回归，双方言两个不同 LDAP UID 同邮箱并发各连续 3 轮均为一个成功、一个 email_conflict，失败方无用户/资料/身份残留，auth 全量单测与分层检查通过。
 
 - 2026-12-17 **test(scim)：补齐双方言并发邮箱冲突与回滚证据**：PG 完整 SCIM write-path 与新增 MySQL 真实 UoW 用例验证大小写变体重复邮箱返回 409 `email_conflict`，失败用户/资料整笔回滚；不同用户名的并发 SCIM 创建在 PG/MySQL 各连续 3 轮均为一个成功、一个可区分冲突，无 500 或重复资料。`OPEN-API-109` 的 SCIM 双方言子项完成；社交自动注册的两个不同 subject 同邮箱并发创建也在 PG/MySQL 各连续 3 轮证明一成一败、失败聚合零残留（真实 UoW，非完整协议 HTTP E2E）。历史存量和其余置备渠道仍保持 open。
 
