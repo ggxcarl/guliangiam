@@ -64,6 +64,23 @@ func TestHandler_DeliversSignedToken(t *testing.T) {
 	assert.Equal(t, "signed-token", gotBody)
 }
 
+func TestHandler_DefaultClientBlocksLoopbackReceiver(t *testing.T) {
+	called := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	repo := &fakeReceiverRepo{receiver: &ssfdomain.Receiver{
+		ID: "r-1", OrganizationID: "org-1", ReceiverURL: server.URL, Status: "active",
+	}}
+	handler := NewHandler(repo, &fakeSigner{token: "signed-token"}, nil)
+	err := handler.Handle(context.Background(), item(t, "r-1", "event"))
+	require.Error(t, err)
+	assert.False(t, called, "the safe default must reject loopback before dialing")
+}
+
 func TestHandler_SkipsDisabledReceiver(t *testing.T) {
 	called := false
 	server := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { called = true }))

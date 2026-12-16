@@ -16,6 +16,7 @@ import (
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	platformoutbox "github.com/guliangiam/guliangiam/internal/platform/outbox"
 	platformssf "github.com/guliangiam/guliangiam/internal/platform/ssf"
+	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
 // AggregateType is the Outbox routing key for SSF security events.
@@ -49,7 +50,10 @@ type Handler struct {
 // NewHandler constructs the DeliveryHandler.
 func NewHandler(receivers ssfdomain.Repository, signer Signer, client *http.Client) platformoutbox.DeliveryHandler {
 	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+		// ReceiverURL is tenant-controlled in deployments that expose receiver
+		// registration. Embedded construction must not silently fall back to a
+		// dialer that can reach loopback, link-local metadata or RFC1918 hosts.
+		client = ssrf.SafeHTTPClient(10 * time.Second)
 	}
 	return &Handler{receivers: receivers, signer: signer, client: client}
 }
@@ -95,6 +99,9 @@ func (h *Handler) deliver(ctx context.Context, receiver *ssfdomain.Receiver, eve
 	}
 	if !receiverAllows(receiver.EventTypes, event.Type) {
 		return apperrors.NewInvalidArgumentf("ssf: receiver %s does not subscribe to %s", receiver.ID, event.Type)
+	}
+	if err := ssrf.ValidateURL(receiver.ReceiverURL); err != nil {
+		return err
 	}
 	token, err := platformssf.SignEvent(h.signer, platformssf.Event{
 		Type:      event.Type,
