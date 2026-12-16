@@ -10,6 +10,8 @@ import (
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/platform/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
 
@@ -33,15 +35,19 @@ func refundOrgPayments(org string) *stubPaymentsRepo {
 // ─── mock ChannelGateway ──────────────────────────────────────────
 
 type stubChannelGateway struct {
-	name   string
-	result *domain.ChargeResult
-	cErr   *domain.ChannelError
+	name       string
+	result     *domain.ChargeResult
+	cErr       *domain.ChannelError
+	chargeFunc func(context.Context, domain.ChargeRequest) (*domain.ChargeResult, *domain.ChannelError)
 }
 
 func (s *stubChannelGateway) Metadata() domain.ChannelMetadata {
 	return domain.ChannelMetadata{Channel: s.name, SupportsCharge: true, SupportsRefund: true}
 }
 func (s *stubChannelGateway) Charge(ctx context.Context, req domain.ChargeRequest) (*domain.ChargeResult, *domain.ChannelError) {
+	if s.chargeFunc != nil {
+		return s.chargeFunc(ctx, req)
+	}
 	return s.result, s.cErr
 }
 func (s *stubChannelGateway) Query(ctx context.Context, req domain.QueryRequest) (*domain.QueryResult, *domain.ChannelError) {
@@ -178,7 +184,8 @@ func TestChargeOrchestrator_Execute_ChannelChargeFails(t *testing.T) {
 	reg.Register("alipay", gw)
 
 	repo.EXPECT().GetByID(gomock.Any(), "p-2").Return(payment, nil).Times(3)
-	// 先 CAS 认领 processing，渠道失败后再写 failed + 错误码。
+	// Timeout result is indeterminate: keep processing recoverable for query
+	// and async callback reconciliation while recording the last error.
 	updates := 0
 	repo.EXPECT().UpdateExpectedRevision(gomock.Any(), gomock.Any()).DoAndReturn(
 		func(ctx context.Context, p *domain.Payment) error {
@@ -189,8 +196,8 @@ func TestChargeOrchestrator_Execute_ChannelChargeFails(t *testing.T) {
 					t.Errorf("claim: expected state processing, got %s", p.State)
 				}
 			case 2:
-				if p.State != domain.StateFailed {
-					t.Errorf("expected state failed, got %s", p.State)
+				if p.State != domain.StateProcessing {
+					t.Errorf("indeterminate channel error must stay processing, got %s", p.State)
 				}
 				if p.LastErrorCode != "TIMEOUT" {
 					t.Errorf("expected error code TIMEOUT, got %s", p.LastErrorCode)
@@ -207,6 +214,112 @@ func TestChargeOrchestrator_Execute_ChannelChargeFails(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error on channel charge failure")
 	}
+}
+
+func TestChargeOrchestrator_ChannelErrorClassificationControlsTerminalState(t *testing.T) {
+	tests := []struct {
+		name     string
+		category domain.ErrorCategory
+		want     string
+		outcome  string
+	}{
+		{name: "permanent rejection", category: domain.ErrorCategoryPermanent, want: domain.StateFailed, outcome: "rejected"},
+		{name: "timeout unknown", category: domain.ErrorCategoryTransient, want: domain.StateProcessing, outcome: "unknown"},
+		{name: "rate limited", category: domain.ErrorCategoryRateLimited, want: domain.StateProcessing, outcome: "unknown"},
+		{name: "auth may follow accepted request", category: domain.ErrorCategoryAuth, want: domain.StateProcessing, outcome: "unknown"},
+		{name: "config error does not prove rejection", category: domain.ErrorCategoryConfig, want: domain.StateProcessing, outcome: "unknown"},
+		{name: "unclassified fails closed for recovery", category: domain.ErrorCategoryUnknown, want: domain.StateProcessing, outcome: "unknown"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := newFakePaymentsRepo()
+			payment := &domain.Payment{
+				ID: "pay-classify", OrganizationID: "org-1", Provider: "alipay",
+				OutOrderId: "out-classify", Price: 100, Currency: "USD", State: domain.StateCreated,
+			}
+			require.NoError(t, repo.Create(context.Background(), payment))
+			gw := &stubChannelGateway{
+				name: "alipay",
+				cErr: &domain.ChannelError{Code: "CHANNEL_ERROR", Message: "channel outcome unknown", Category: tc.category},
+			}
+			registry := NewGatewayRegistry()
+			registry.Register("alipay", gw)
+			runner := newStubChargeRunner(repo)
+			orch := NewChargeOrchestrator(fixedClock{}, fixedUUID{s: "uuid-charge"}, repo, registry, stubChannelConfigs{cfg: activeChannelConfig()}, runner)
+
+			_, err := orch.Execute(context.Background(), payment.ID, payment.OrganizationID)
+			require.Error(t, err)
+			stored, getErr := repo.GetByID(context.Background(), payment.ID)
+			require.NoError(t, getErr)
+			assert.Equal(t, tc.want, stored.State)
+			assert.Equal(t, "CHANNEL_ERROR", stored.LastErrorCode)
+			require.Len(t, runner.tx.audits, 2)
+			assert.Equal(t, tc.outcome, runner.tx.audits[1].Payload["outcome"])
+			assert.Equal(t, tc.want == domain.StateProcessing, runner.tx.audits[1].Payload["recoverable"])
+		})
+	}
+}
+
+func TestChargeOrchestrator_TimeoutPaymentRecoversThroughQueryWorker(t *testing.T) {
+	ctx := context.Background()
+	repo := newFakePaymentsRepo()
+	payment := &domain.Payment{
+		ID: "pay-recover", OrganizationID: "org-1", Provider: "alipay",
+		OutOrderId: "out-recover", Price: 100, Currency: "USD", State: domain.StateCreated,
+	}
+	require.NoError(t, repo.Create(ctx, payment))
+	chargeGateway := &stubChannelGateway{
+		name: "alipay",
+		cErr: &domain.ChannelError{Code: "TIMEOUT", Message: "timeout", Category: domain.ErrorCategoryTransient},
+	}
+	registry := NewGatewayRegistry()
+	registry.Register("alipay", chargeGateway)
+	runner := newStubChargeRunner(repo)
+	orch := NewChargeOrchestrator(fixedClock{}, fixedUUID{s: "uuid-charge"}, repo, registry, stubChannelConfigs{cfg: activeChannelConfig()}, runner)
+	_, err := orch.Execute(ctx, payment.ID, payment.OrganizationID)
+	require.Error(t, err)
+
+	queryGateway := &fakeChannelGateway{queryResults: map[string]*domain.QueryResult{
+		"out-recover": {State: domain.AttemptStateSucceeded, ChannelOrderNo: "ch-recovered"},
+	}}
+	registry.Register("alipay", queryGateway)
+	worker := NewQueryWorker(repo, &fakeAttemptsRepo{}, qwFixedClock, qwFixedUUID, registry, 0, 50)
+	require.NoError(t, worker.tick(ctx))
+
+	stored, getErr := repo.GetByID(ctx, payment.ID)
+	require.NoError(t, getErr)
+	assert.Equal(t, domain.StateSucceeded, stored.State)
+	assert.Equal(t, "ch-recovered", stored.ChannelOrderNo)
+}
+
+func TestChargeOrchestrator_ChannelErrorDoesNotOverwriteConcurrentSuccess(t *testing.T) {
+	repo := newFakePaymentsRepo()
+	payment := &domain.Payment{
+		ID: "pay-concurrent-callback", OrganizationID: "org-1", Provider: "alipay",
+		OutOrderId: "out-concurrent", Price: 100, Currency: "USD", State: domain.StateCreated,
+	}
+	require.NoError(t, repo.Create(context.Background(), payment))
+	gw := &stubChannelGateway{
+		name: "alipay",
+		chargeFunc: func(context.Context, domain.ChargeRequest) (*domain.ChargeResult, *domain.ChannelError) {
+			// Simulate a signed callback committing success while Charge is in
+			// flight. The late error must not downgrade that terminal fact.
+			stored, _ := repo.GetByID(context.Background(), payment.ID)
+			stored.State = domain.StateSucceeded
+			_ = repo.Update(context.Background(), stored)
+			return nil, &domain.ChannelError{Code: "TIMEOUT", Message: "late timeout", Category: domain.ErrorCategoryTransient}
+		},
+	}
+	registry := NewGatewayRegistry()
+	registry.Register("alipay", gw)
+	runner := newStubChargeRunner(repo)
+	orch := NewChargeOrchestrator(fixedClock{}, fixedUUID{s: "uuid-charge"}, repo, registry, stubChannelConfigs{cfg: activeChannelConfig()}, runner)
+
+	_, err := orch.Execute(context.Background(), payment.ID, payment.OrganizationID)
+	require.Error(t, err)
+	stored, getErr := repo.GetByID(context.Background(), payment.ID)
+	require.NoError(t, getErr)
+	assert.Equal(t, domain.StateSucceeded, stored.State)
 }
 
 func TestChargeOrchestrator_Execute_UpdateAfterChargeFails(t *testing.T) {

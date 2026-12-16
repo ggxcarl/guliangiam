@@ -134,8 +134,28 @@ func (c *ChargeOrchestrator) Execute(ctx context.Context, paymentID, organizatio
 	}
 	res, chErr := gw.Charge(ctx, chargeReq)
 	if chErr != nil {
+		// A channel error does not always prove that no payment exists. Only an
+		// explicit permanent rejection may terminate the local state. Timeouts,
+		// 5xx, rate limits, auth/config failures and unclassified errors stay
+		// recoverable in processing so QueryWorker and signed callbacks can
+		// converge the payment instead of hitting a terminal state with no
+		// outgoing transition.
+		terminal := chErr.Category == domain.ErrorCategoryPermanent
+		outcome := "unknown"
+		if terminal {
+			outcome = "rejected"
+		}
 		if err := c.persistChargeOutcome(ctx, payment.ID, organizationID, func(current *domain.Payment) error {
-			current.State = domain.StateFailed
+			if current.State != domain.StateProcessing {
+				return apperrors.NewWithMeta(
+					apperrors.CodePaymentInvalidTransition,
+					"payment "+current.ID+" is in state "+current.State+", charge error cannot overwrite it",
+					map[string]any{"field": "state", "value": current.State, "expected": domain.StateProcessing},
+				)
+			}
+			if terminal {
+				current.State = domain.StateFailed
+			}
 			current.LastErrorCode = chErr.Code
 			current.LastErrorMessage = chErr.Message
 			return nil
@@ -144,10 +164,14 @@ func (c *ChargeOrchestrator) Execute(ctx context.Context, paymentID, organizatio
 			EventType:     "payment.charge.failed",
 			ResourceType:  "payment",
 			AggregateType: "Payment",
-			Payload:       map[string]any{"channel": payment.Provider, "errorCode": chErr.Code, "errorMessage": chErr.Message},
+			Payload: map[string]any{
+				"channel": payment.Provider, "errorCode": chErr.Code,
+				"errorMessage": chErr.Message, "category": chErr.Category.String(),
+				"outcome": outcome, "recoverable": !terminal,
+			},
 		}); err != nil {
-			slog.WarnContext(ctx, "refund: persist failed payment state",
-				"payment_id", payment.ID, "error", err)
+			slog.WarnContext(ctx, "charge: persist channel error outcome",
+				"payment_id", payment.ID, "terminal", terminal, "error", err)
 		}
 		return nil, apperrors.NewUnavailablef("channel charge failed: %s", chErr.Message)
 	}
