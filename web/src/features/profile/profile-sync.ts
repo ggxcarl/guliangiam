@@ -24,10 +24,31 @@ type SnapshotForm = {
 };
 
 export function clearTouchedFields(form: SnapshotForm, names: string[]): void {
-  const touchedNames = form.getTouchedFields?.() ?? names;
+  const allowed = new Set(names);
+  const touchedNames = (form.getTouchedFields?.() ?? names).filter((name) => allowed.has(name));
   if (touchedNames.length > 0) {
     form.setFields(touchedNames.map((name) => ({ name, touched: false })));
   }
+}
+
+/**
+ * Clears touched metadata only for submitted fields whose current value still
+ * matches the submission. Edits made while the request was pending stay dirty
+ * and therefore keep the next external snapshot from replacing them.
+ */
+export function clearSubmittedTouchedFields(
+  form: SnapshotForm & { getFieldValue: (name: string) => unknown },
+  values: Record<string, unknown>,
+): void {
+  const unchangedNames = Object.keys(values).filter((name) => {
+    const current = form.getFieldValue(name);
+    try {
+      return JSON.stringify(current) === JSON.stringify(values[name]);
+    } catch {
+      return Object.is(current, values[name]);
+    }
+  });
+  clearTouchedFields(form, unchangedNames);
 }
 
 type PreserveFormRef = {

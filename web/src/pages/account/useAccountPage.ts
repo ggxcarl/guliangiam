@@ -43,6 +43,7 @@ import {
 import { buildIdvReturnUrl, CloudAuthMetaError, collectMetaInfo } from "@/shared/lib/cloudauth-sdk";
 import { idvPendingStorageKey, useIdvPendingPolling } from "@/shared/hooks/useIdvPendingPolling";
 import {
+  clearSubmittedTouchedFields,
   invalidateProfileIdentityCaches,
   publishProfileSync,
   useProfileIdentitySync,
@@ -152,8 +153,9 @@ export function useAccountPage() {
       // 验证码绑定），表单也不编辑它们，故不会被提交。
       return updateOwnProfile(values);
     },
-    onSuccess: async () => {
+    onSuccess: async (_data, values) => {
       preserveProfileThroughRefetch.current = false;
+      clearSubmittedTouchedFields(profileForm, values as Record<string, unknown>);
       message.success(t("account.profileUpdated"));
       publishProfileSync(userId);
       await refreshAccountIdentity();

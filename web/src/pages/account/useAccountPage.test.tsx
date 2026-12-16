@@ -661,6 +661,46 @@ describe("useAccountPage", () => {
       queryClient.clear();
     });
 
+    it("clears touched state only for submitted values that did not change during save", async () => {
+      mockGetAuthAccountContext.mockResolvedValue(mockAccount);
+      mockGetOwnProfile.mockResolvedValue(mockUserDetail);
+      let resolveSave: (() => void) | undefined;
+      mockUpdateOwnProfile.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveSave = resolve;
+          }),
+      );
+
+      const { result } = renderHook(() => useAccountPage(), { wrapper: createWrapper() });
+      await waitFor(() => expect(result.current.userId).toBe("user-1"));
+      await act(async () => {
+        result.current.profileForm.setFieldsValue({ displayName: "Submitted", bio: "old bio" });
+        result.current.profileForm.setFields([
+          { name: "displayName", touched: true },
+          { name: "bio", touched: true },
+        ]);
+      });
+
+      let saving: Promise<unknown> | undefined;
+      act(() => {
+        saving = result.current.updateProfileMutation.mutateAsync({
+          displayName: "Submitted",
+          bio: "old bio",
+        });
+      });
+      await waitFor(() => expect(mockUpdateOwnProfile).toHaveBeenCalledTimes(1));
+      await act(async () => {
+        result.current.profileForm.setFieldsValue({ bio: "edited during save" });
+      });
+      const setFieldsSpy = vi.spyOn(result.current.profileForm, "setFields");
+      await act(async () => resolveSave?.());
+      await act(async () => saving);
+
+      expect(setFieldsSpy).toHaveBeenCalledWith([{ name: "displayName", touched: false }]);
+      expect(setFieldsSpy).not.toHaveBeenCalledWith([{ name: "bio", touched: false }]);
+    });
+
     it("refreshAccountIdentity also invalidates contact binding projections", async () => {
       mockGetAuthAccountContext.mockResolvedValue(mockAccount);
       mockGetOwnProfile.mockResolvedValue(mockUserDetail);
