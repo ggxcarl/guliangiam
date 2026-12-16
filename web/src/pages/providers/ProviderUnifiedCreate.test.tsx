@@ -250,8 +250,30 @@ async function fillDisplayName(name = "Demo") {
   await user.type(input, name);
 }
 
+function oauthClientIdInput() {
+  return screen.getByPlaceholderText("Client ID / App ID");
+}
+
+function oauthClientSecretInput() {
+  // The dynamic secret input has no stable placeholder in create mode. Select
+  // it from its visible form-item label until label/control association is
+  // fixed; this still verifies the value the operator can see and edit.
+  const item = Array.from(document.querySelectorAll(".ant-form-item")).find((candidate) =>
+    candidate.querySelector("label")?.textContent?.includes("clientSecret"),
+  );
+  const input = item?.querySelector("input");
+  if (!input) throw new Error("OAuth clientSecret input not found");
+  return input;
+}
+
 async function save() {
   await userEvent.setup().click(screen.getByRole("button", { name: "save-provider" }));
+}
+
+function nameFieldError(message = "invalid name") {
+  const rejection = new HttpError(422, {}, message);
+  rejection.details = { field: "name" };
+  return rejection;
 }
 
 async function chooseInitialType(category: string, option?: string) {
@@ -297,6 +319,54 @@ beforeEach(() => {
 });
 
 describe("ProviderDetailPage unified create adapters", () => {
+  it("creates an identity OAuth provider through the unified API", async () => {
+    const user = userEvent.setup();
+    const { invalidateSpy } = renderPage("?category=OAuth");
+    await fillName("oauth-demo");
+    await fillDisplayName("OAuth Demo");
+    await chooseInitialType("OAuth", "Custom");
+    await user.type(await screen.findByPlaceholderText("Client ID / App ID"), "oauth-client");
+    await user.type(oauthClientSecretInput(), "oauth-secret");
+    await save();
+
+    await waitFor(() => expect(mockCreateProvider).toHaveBeenCalledTimes(1));
+    expect(mockCreateProvider.mock.calls[0][0]).toMatchObject({
+      organizationId: "org-1",
+      name: "oauth-demo",
+      displayName: "OAuth Demo",
+      category: "OAuth",
+      providerType: "Custom",
+      clientId: "oauth-client",
+      clientSecret: "oauth-secret",
+    });
+    expect(mockCreateCaptcha).not.toHaveBeenCalled();
+    expect(mockCreateNotification).not.toHaveBeenCalled();
+    expect(mockCreateFaceId).not.toHaveBeenCalled();
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["providers"] });
+    expect(mockNavigate).toHaveBeenCalledWith("/providers/provider-new?organizationId=org-1");
+  });
+
+  it("keeps OAuth inputs and maps API field errors after a failed create", async () => {
+    const user = userEvent.setup();
+    mockCreateProvider.mockRejectedValue(nameFieldError());
+    renderPage("?category=OAuth");
+    await fillName("oauth-retry");
+    await fillDisplayName("OAuth Retry");
+    await chooseInitialType("OAuth", "Custom");
+    await user.type(await screen.findByPlaceholderText("Client ID / App ID"), "oauth-client");
+    await save();
+
+    await waitFor(() => expect(mockCreateProvider).toHaveBeenCalledTimes(1));
+    expect(screen.getByLabelText("name")).toHaveValue("oauth-retry");
+    expect(oauthClientIdInput()).toHaveValue("oauth-client");
+    await waitFor(() =>
+      expect(screen.getByLabelText("name").closest(".ant-form-item")).toHaveClass(
+        "ant-form-item-has-error",
+      ),
+    );
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
   it("creates Captcha through the dedicated API and invalidates its source cache", async () => {
     const user = userEvent.setup();
     const { invalidateSpy } = renderPage("?category=Captcha");
@@ -444,18 +514,56 @@ describe("ProviderDetailPage unified create adapters", () => {
     await waitFor(() => expect(latestForm?.getFieldValue("organizationId")).toBe("org-from-list"));
   });
 
-  it("cancels creation and returns to the unified provider list", async () => {
+  it.each(["OAuth", "Captcha", "Notification", "FaceId"])(
+    "cancels %s creation and returns to the unified provider list",
+    async (category) => {
+      const user = userEvent.setup();
+      renderPage(`?category=${category}`);
+      await user.click(await screen.findByRole("button", { name: "cancel-provider" }));
+      expect(mockNavigate).toHaveBeenCalledWith("/providers");
+    },
+  );
+
+  it("preserves Captcha inputs after a failed dedicated create", async () => {
     const user = userEvent.setup();
+    mockCreateCaptcha.mockRejectedValue(nameFieldError());
     renderPage("?category=Captcha");
-    await user.click(await screen.findByRole("button", { name: "cancel-provider" }));
-    expect(mockNavigate).toHaveBeenCalledWith("/providers");
+    await fillName("captcha-retry");
+    await chooseInitialType("Captcha");
+    await selectOption("type", "reCAPTCHA");
+    await user.type(screen.getByLabelText("siteKey"), "site-key-keep");
+    await user.type(screen.getByLabelText("secretKey"), "secret-key-keep");
+    await save();
+
+    await waitFor(() => expect(mockCreateCaptcha).toHaveBeenCalledTimes(1));
+    expect(screen.getByLabelText("name")).toHaveValue("captcha-retry");
+    expect(screen.getByLabelText("siteKey")).toHaveValue("site-key-keep");
+    expect(screen.getByLabelText("secretKey")).toHaveValue("secret-key-keep");
+    expect(mockNavigate).not.toHaveBeenCalled();
+  });
+
+  it("preserves FaceId inputs after a failed dedicated create", async () => {
+    const user = userEvent.setup();
+    mockCreateFaceId.mockRejectedValue(nameFieldError());
+    renderPage("?category=FaceId");
+    await fillName("face-retry");
+    await fillDisplayName("Face Retry");
+    await user.type(screen.getByLabelText("AccessKey ID"), "access-id-keep");
+    await user.type(screen.getByLabelText("AccessKey Secret"), "access-secret-keep");
+    await user.type(screen.getByLabelText("faceId.endpoint"), "face.example.com");
+    await save();
+
+    await waitFor(() => expect(mockCreateFaceId).toHaveBeenCalledTimes(1));
+    expect(screen.getByLabelText("name")).toHaveValue("face-retry");
+    expect(screen.getByLabelText("AccessKey ID")).toHaveValue("access-id-keep");
+    expect(screen.getByLabelText("AccessKey Secret")).toHaveValue("access-secret-keep");
+    expect(screen.getByLabelText("faceId.endpoint")).toHaveValue("face.example.com");
+    expect(mockNavigate).not.toHaveBeenCalled();
   });
 
   it("preserves inputs and maps API field errors after a failed create", async () => {
     const user = userEvent.setup();
-    const rejection = new HttpError(422, {}, "invalid name");
-    rejection.details = { field: "name" };
-    mockCreateNotification.mockRejectedValue(rejection);
+    mockCreateNotification.mockRejectedValue(nameFieldError());
     renderPage("?category=Notification");
     await fillName("keep-this-name");
     await fillDisplayName("Keep This Name");
@@ -480,6 +588,14 @@ describe("ProviderDetailPage unified create permissions", () => {
     allowedActions.clear();
     allowedActions.add("captcha-provider:write");
     renderPage("?category=Notification&source=dedicated");
+    expect(screen.getByText("403")).toBeInTheDocument();
+    expect(screen.queryByLabelText("name")).not.toBeInTheDocument();
+  });
+
+  it("blocks identity OAuth direct create without the unified write permission", () => {
+    allowedActions.clear();
+    allowedActions.add("captcha-provider:write");
+    renderPage("?category=OAuth");
     expect(screen.getByText("403")).toBeInTheDocument();
     expect(screen.queryByLabelText("name")).not.toBeInTheDocument();
   });

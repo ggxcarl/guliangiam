@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { DEDICATED_CHANNEL_FIELDS } from "./provider-create-adapters";
+import {
+  buildDedicatedCreateRequest,
+  DEDICATED_CHANNEL_FIELDS,
+} from "./provider-create-adapters";
 import { buildProviderCategoryReset, CATEGORY_CONFIG_FIELDS } from "./provider-create-state";
 
 describe("buildProviderCategoryReset", () => {
@@ -55,5 +58,110 @@ describe("buildProviderCategoryReset", () => {
     });
     expect(reset.notificationSource).toBeUndefined();
     expect(reset.providerType).toBeUndefined();
+  });
+
+  it.each(["OAuth", "Captcha", "Notification", "FaceId", "IDVerification"] as const)(
+    "removes every previous credential when switching to %s",
+    (category) => {
+      const stale = Object.fromEntries(
+        [...CATEGORY_CONFIG_FIELDS, ...DEDICATED_CHANNEL_FIELDS].map((field) => [
+          field,
+          `stale-${field}`,
+        ]),
+      );
+      const reset = buildProviderCategoryReset(category, {
+        isNew: true,
+        canUseDedicatedNotification: true,
+      });
+      const next = { ...stale, ...reset };
+      for (const field of CATEGORY_CONFIG_FIELDS) expect(next[field], field).toBe("");
+      for (const field of DEDICATED_CHANNEL_FIELDS) expect(next[field], field).toBe("");
+      expect(next.scopes).toEqual([]);
+      expect(next.port).toBe(0);
+      expect(next.providerType).toBe(
+        category === "FaceId" ? "aliyun" : category === "Notification" ? "email" : undefined,
+      );
+    },
+  );
+});
+
+describe("dedicated create request source isolation", () => {
+  const identity = {
+    organizationId: "org-1",
+    name: "demo",
+    displayName: "Demo",
+    isEnabled: true,
+  };
+
+  it("does not send OAuth, SMTP or FaceId fields to Captcha", () => {
+    const request = buildDedicatedCreateRequest({
+      ...identity,
+      category: "Captcha",
+      providerType: "recaptcha",
+      clientId: "site",
+      clientSecret: "secret",
+      smtpHost: "smtp.example.com",
+      accessToken: "smtp-password",
+      accessKeyId: "face-id",
+      endpoint: "face.example.com",
+    });
+    expect(request?.source).toBe("captcha");
+    expect(request?.payload).toMatchObject({ siteKey: "site", secretKey: "secret" });
+    for (const field of ["smtpHost", "accessToken", "accessKeyId", "endpoint", "clientId"]) {
+      expect(request?.payload[field], field).toBeUndefined();
+    }
+  });
+
+  it("maps only the selected email channel config for Notification", () => {
+    const request = buildDedicatedCreateRequest({
+      ...identity,
+      category: "Notification",
+      notificationSource: "dedicated",
+      providerType: "email",
+      smtpHost: "smtp.example.com",
+      smtpPort: "587",
+      fromAddress: "noreply@example.com",
+      corpId: "stale-corp",
+      agentId: "stale-agent",
+      accessKeyId: "stale-sms-key",
+      signName: "stale-sign",
+      templateCode: "stale-template",
+      clientId: "stale-oauth-client",
+    });
+    expect(request?.source).toBe("notification");
+    expect(request?.payload).toMatchObject({
+      providerType: "email",
+      config: {
+        host: "smtp.example.com",
+        port: "587",
+        from: "noreply@example.com",
+        username: "",
+      },
+    });
+    expect(request?.payload).not.toHaveProperty("corpId");
+    expect(request?.payload).not.toHaveProperty("accessKeyId");
+    expect(request?.payload).not.toHaveProperty("clientId");
+    expect(JSON.stringify(request?.payload.config)).not.toContain("stale-");
+  });
+
+  it("does not send SMTP or OAuth fields to FaceId", () => {
+    const request = buildDedicatedCreateRequest({
+      ...identity,
+      category: "FaceId",
+      providerType: "aliyun",
+      accessKeyId: "face-key",
+      accessKeySecret: "face-secret",
+      endpoint: "face.example.com",
+      smtpHost: "smtp.example.com",
+      clientId: "oauth-client",
+    });
+    expect(request?.source).toBe("face-id");
+    expect(request?.payload).toMatchObject({
+      accessKeyId: "face-key",
+      accessKeySecret: "face-secret",
+      endpoint: "face.example.com",
+    });
+    expect(request?.payload).not.toHaveProperty("smtpHost");
+    expect(request?.payload).not.toHaveProperty("clientId");
   });
 });
