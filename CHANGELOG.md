@@ -475,7 +475,7 @@
 
 - 2026-12-17 **fix(auth/protocol)：令牌撤销与内省严格区分“未找到”和存储故障**：RFC 7009/7662 的 `token_type_hint` 现在只调整查询顺序，显式或未知提示未命中后仍检查另一受支持类型；撤销遇到客户端/令牌查询或写入异常不再返回成功，未知或跨应用令牌仍按 RFC 统一 200，重复撤销已轮换的 refresh token 按幂等成功处理。内省在存储异常时保持 `active:false`，且不在前一类型查询失败后采信另一类型记录。新增服务边界矩阵与真实 HTTP 路由故障注入，四种撤销依赖故障均返回 500；auth/tokens/protocol 包回归、真实隔离 PG 重复撤销及 MySQL 仓储 sqlmock 证据通过。
 
-- 2026-12-17 **fix(auth/audit)：RFC 7009 令牌撤销嵌入同事务协议审计与 Outbox**：此前 `protocol.token.revoked` 只有注册表与常量，撤销写路径没有实际事件。现在仅在 access/refresh token 首次实际撤销时写 `protocol.token.revoked`，记录目标组织、客户端、令牌 ID/类型和主体，不记录原始令牌或哈希；审计/Outbox 失败回滚撤销，重复、未知、跨客户端或已撤销令牌不重复产生成功事件。新增内存故障注入、HTTP 回归与真实隔离 PG 证据（records/outbox 各 1 条，重复撤销不增长）。
+- 2026-12-17 **fix(auth/audit)：RFC 7009 令牌撤销嵌入同事务协议审计与 Outbox**：此前 `protocol.token.revoked` 只有注册表与常量，撤销写路径没有实际事件。现在仅在 access/refresh token 首次实际撤销时写 `protocol.token.revoked`，记录目标组织、客户端、令牌 ID/类型和主体，不记录原始令牌或哈希；审计/Outbox 失败回滚撤销，重复、未知、跨客户端或已撤销令牌不重复产生成功事件。新增内存故障注入、HTTP 回归与真实隔离 PG/MySQL 证据（records/outbox 各 1 条，重复撤销不增长）。
 
 - 2026-12-17 **fix(verifications)：同收件人的多用途/多主体验证码不再互相遮蔽**：管理端跨用途回归暴露“最新 pending 码属于其他 purpose 即拒绝”的缺陷；PG/MySQL 新增 purpose 与主体/应用绑定的可选查询，在 `LIMIT 1` 前过滤，auth 与 MFA setup 的摘要轮换、legacy 和直接查询均传递绑定，轻量存储保留应用层校验。补齐 `contact_binding`/`contact_verification` 双向误用、同码并发消费及同码跨用户真实双方言证据；完整验证码 HTTP 矩阵通过，`OPEN-API-115` 保持 open 跟踪外部 provider 与双进程故障切换。
 
