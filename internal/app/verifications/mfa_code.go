@@ -39,7 +39,7 @@ func (s Service) matchIssuedCode(ctx context.Context, organizationID, expectedUs
 		return nil, apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
 	}
 
-	verification, err := s.findActiveVerification(ctx, organizationID, verificationType, recipient, code, purpose)
+	verification, err := s.findActiveVerification(ctx, organizationID, verificationType, recipient, code, purpose, expectedUserID, expectedApplicationID)
 	if err != nil || verification == nil ||
 		(organizationID != "" && !strings.EqualFold(verification.OrganizationID, organizationID)) ||
 		(expectedUserID != "" && verification.UserID != expectedUserID) ||

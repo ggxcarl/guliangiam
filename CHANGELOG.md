@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-17 **fix(verifications)：同收件人的多用途/多主体验证码不再互相遮蔽**：管理端跨用途回归暴露“最新 pending 码属于其他 purpose 即拒绝”的缺陷；PG/MySQL 新增 purpose 与主体/应用绑定的可选查询，在 `LIMIT 1` 前过滤，auth 与 MFA setup 的摘要轮换、legacy 和直接查询均传递绑定，轻量存储保留应用层校验。补齐 `contact_binding`/`contact_verification` 双向误用、同码并发消费及同码跨用户真实双方言证据；完整验证码 HTTP 矩阵通过，`OPEN-API-115` 保持 open 跟踪外部 provider 与双进程故障切换。
+
 - 2026-12-17 **fix(auth/security)：社交身份明确未验证联系方式不再自动关联**：OIDC ID Token、通用 OAuth userinfo、Apple 与 SAML 的 `email_verified`/`phone_*_verified` 以三态传入应用层；明确 `false` 时跳过对应 email/phone 账号规则，也不把该地址写入新建账号，避免共享联系人歧义拒绝服务。冲突别名或畸形声明 fail-closed；缺失声明的历史兼容策略与 Apple/ADFS 本地验签缺口登记 `OPEN-API-120`，不宣称社交登录已全部只接受已验证联系方式。
 
 - 2026-12-17 **fix(users/provisioning)：身份链接失败不再签发会话，资料改绑不继承旧验证状态**：社交/LDAP 身份查询的非 NotFound 错误停止置备，链接/定向更新失败回滚会话；社交身份刷新只更新当前 provider 行，不再以旧聚合 `ReplaceIdentities` 删除其他绑定。同步器（身份与用户名回退）、目录 LDAP 和 ldapsync 在 email/phone 变化时清除对应 verified 标记。真实 PG/MySQL 验证未验证邮箱不关联、并发 subject 唯一、不同身份更新互不删除及 MySQL 幂等更新；`OPEN-API-109/120` 保持 open。

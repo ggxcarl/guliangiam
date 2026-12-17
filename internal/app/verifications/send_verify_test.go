@@ -94,7 +94,7 @@ func (f *fakeOrganizationRepo) GetBySlug(context.Context, string) (*organization
 
 type fakeAuthUoW struct {
 	appuow.AuthUoW
-	repo *fakeVerificationRepo
+	repo verificationsdomain.Repository
 	orgs organizationdomain.Repository
 }
 
@@ -183,6 +183,51 @@ func newTestServiceWithAlgorithm(resolver verificationsdomain.SenderResolver, al
 		SenderResolver: resolver,
 		pepper:         func() ([]byte, error) { return []byte("test-verification-pepper"), nil },
 	}, repo
+}
+
+func TestFindActiveVerificationOlderCodeNotMaskedByNewerDifferentPurpose(t *testing.T) {
+	service, repo := newTestService(nil)
+	older := &verificationsdomain.Verification{
+		ID: "older", OrganizationID: testOrganizationID, Type: VerificationTypeEmail,
+		Recipient: "user@example.com", Code: "484848", Status: "pending", Purpose: verificationsdomain.PurposeContactVerification,
+	}
+	newer := &verificationsdomain.Verification{
+		ID: "newer", OrganizationID: testOrganizationID, Type: VerificationTypeEmail,
+		Recipient: "user@example.com", Code: "474747", Status: "pending", Purpose: verificationsdomain.PurposeContactBinding,
+	}
+	// Simulate the SQL distinction: GetActiveByRecipient returns the newest
+	// row, while direct code lookup can still find an older pending row.
+	latest := &multiCodeVerificationRepo{fakeVerificationRepo: repo, latest: newer, byCode: map[string]*verificationsdomain.Verification{
+		"484848": older, "474747": newer,
+	}}
+	service.UOW = fakeAuthUoW{repo: latest, orgs: service.UOW.(fakeAuthUoW).orgs}
+
+	got, err := service.findActiveVerification(context.Background(), testOrganizationID,
+		VerificationTypeEmail, older.Recipient, "484848", verificationsdomain.PurposeContactVerification)
+	require.NoError(t, err)
+	assert.Equal(t, "older", got.ID)
+
+	_, err = service.findActiveVerification(context.Background(), testOrganizationID,
+		VerificationTypeEmail, older.Recipient, "474747", verificationsdomain.PurposeContactVerification)
+	require.Error(t, err, "a newer contact_binding code must not be accepted as contact_verification")
+}
+
+type multiCodeVerificationRepo struct {
+	*fakeVerificationRepo
+	latest *verificationsdomain.Verification
+	byCode map[string]*verificationsdomain.Verification
+}
+
+func (r *multiCodeVerificationRepo) GetActiveByRecipient(context.Context, string, string, string) (*verificationsdomain.Verification, error) {
+	return r.latest, nil
+}
+
+func (r *multiCodeVerificationRepo) GetActiveByRecipientAndCode(_ context.Context, organizationID, recipient, code, verificationType string) (*verificationsdomain.Verification, error) {
+	item, ok := r.byCode[code]
+	if !ok || item.Recipient != recipient || item.Type != verificationType || !organizationMatches(item.OrganizationID, organizationID) {
+		return nil, apperrors.NewNotFound("verification not found")
+	}
+	return item, nil
 }
 
 func TestSendVerification_EmailUsesResolvedOrganizationSender(t *testing.T) {

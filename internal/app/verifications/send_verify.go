@@ -658,8 +658,19 @@ func MatchActiveVerificationCode(ctx context.Context, repository verificationsdo
 // by authentication flows. Empty organizationID preserves the legacy wrapper
 // for embedders that do not carry tenant context.
 func MatchActiveVerificationCodeForOrganization(ctx context.Context, repository verificationsdomain.Repository,
-	organizationID, recipient, verificationType, code string) (*verificationsdomain.Verification, error) {
-	pending, err := repository.GetActiveByRecipient(ctx, organizationID, recipient, verificationType)
+	organizationID, recipient, verificationType, code string, purposes ...string) (*verificationsdomain.Verification, error) {
+	purpose := ""
+	if len(purposes) > 0 {
+		purpose = verificationsdomain.NormalizePurpose(purposes[0])
+	}
+	expectedUserID, expectedApplicationID := "", ""
+	if len(purposes) > 1 {
+		expectedUserID = strings.TrimSpace(purposes[1])
+	}
+	if len(purposes) > 2 {
+		expectedApplicationID = strings.TrimSpace(purposes[2])
+	}
+	pending, err := GetActiveByRecipientForPurpose(ctx, repository, organizationID, recipient, verificationType, purpose)
 	if err != nil {
 		return nil, err
 	}
@@ -668,7 +679,8 @@ func MatchActiveVerificationCodeForOrganization(ctx context.Context, repository 
 		if strings.Contains(pending.Code, "$") {
 			return nil, apperrors.NewNotFound("verification not found or expired")
 		}
-		if constantTimeEqual(pending.Code, code) {
+		if constantTimeEqual(pending.Code, code) &&
+			verificationBindingMatches(pending, purpose, expectedUserID, expectedApplicationID) {
 			return pending, nil
 		}
 		return nil, apperrors.NewNotFound("verification not found or expired")
@@ -683,7 +695,8 @@ func MatchActiveVerificationCodeForOrganization(ctx context.Context, repository 
 		if digestErr != nil {
 			return nil, digestErr
 		}
-		if !constantTimeEqual(pending.Code, expected) {
+		if !constantTimeEqual(pending.Code, expected) ||
+			!verificationBindingMatches(pending, purpose, expectedUserID, expectedApplicationID) {
 			continue
 		}
 		recordVerificationPepperRotationHit(candidate.generation, verificationType)
@@ -693,8 +706,61 @@ func MatchActiveVerificationCodeForOrganization(ctx context.Context, repository 
 	return nil, apperrors.NewNotFound("verification not found or expired")
 }
 
+func verificationBindingMatches(item *verificationsdomain.Verification, purpose, expectedUserID, expectedApplicationID string) bool {
+	if item == nil || !verificationsdomain.PurposeMatches(item.Purpose, purpose) {
+		return false
+	}
+	if expectedUserID = strings.TrimSpace(expectedUserID); expectedUserID != "" && item.UserID != expectedUserID {
+		return false
+	}
+	if expectedApplicationID = strings.TrimSpace(expectedApplicationID); expectedApplicationID != "" {
+		stored := strings.TrimSpace(item.ApplicationID)
+		if stored != "" && !strings.EqualFold(stored, expectedApplicationID) {
+			return false
+		}
+	}
+	return true
+}
+
 func isVerificationNotFound(err error) bool {
 	return apperrors.FromError(err).Code == apperrors.CodeNotFound
+}
+
+// PurposeScopedActiveRepository is the optional production capability that
+// selects the newest pending code within one purpose. Without it, embedded and
+// lightweight stores retain the legacy newest-row lookup.
+type PurposeScopedActiveRepository interface {
+	GetActiveByRecipientAndPurpose(ctx context.Context, organizationID, recipient, verificationType, purpose string) (*verificationsdomain.Verification, error)
+}
+
+// BoundActiveCodeRepository optionally filters direct code lookup by the
+// expected subject/application before SQLite-style LIMIT 1 selection can mask
+// the intended row with another account's identical code.
+type BoundActiveCodeRepository interface {
+	GetActiveBoundByRecipientAndCode(ctx context.Context, organizationID, recipient, code, verificationType, purpose, expectedUserID, expectedApplicationID string) (*verificationsdomain.Verification, error)
+}
+
+// GetActiveByRecipientAndCodeForBindings uses bound SQL lookup when available.
+// Empty expectedUserID preserves anonymous flows; an explicit application
+// accepts both that application and historical empty application rows.
+func GetActiveByRecipientAndCodeForBindings(ctx context.Context, repository verificationsdomain.Repository, organizationID, recipient, code, verificationType, purpose, expectedUserID, expectedApplicationID string) (*verificationsdomain.Verification, error) {
+	if bound, ok := repository.(BoundActiveCodeRepository); ok && (strings.TrimSpace(expectedUserID) != "" || strings.TrimSpace(expectedApplicationID) != "") {
+		return bound.GetActiveBoundByRecipientAndCode(ctx, organizationID, recipient, code, verificationType, purpose, expectedUserID, expectedApplicationID)
+	}
+	return repository.GetActiveByRecipientAndCode(ctx, organizationID, recipient, code, verificationType)
+}
+
+// GetActiveByRecipientForPurpose prefers purpose-scoped selection so a code
+// issued for another flow cannot determine the digest algorithm or mask an
+// older matching proof. Returned rows still undergo explicit purpose, user
+// and application checks by the caller.
+func GetActiveByRecipientForPurpose(ctx context.Context, repository verificationsdomain.Repository, organizationID, recipient, verificationType, purpose string) (*verificationsdomain.Verification, error) {
+	if purpose != "" {
+		if scoped, ok := repository.(PurposeScopedActiveRepository); ok {
+			return scoped.GetActiveByRecipientAndPurpose(ctx, organizationID, recipient, verificationType, purpose)
+		}
+	}
+	return repository.GetActiveByRecipient(ctx, organizationID, recipient, verificationType)
 }
 
 // findActiveVerification returns the pending verification matched by code.
@@ -702,18 +768,23 @@ func isVerificationNotFound(err error) bool {
 // and remain readable until their TTL expires. Provider-managed SMS senders
 // store an empty code and check upstream; an approved code is then persisted
 // as a digest so later checks take the normal path.
-func (s Service) findActiveVerification(ctx context.Context, organizationID, verificationType, recipient, code, purpose string) (verification *verificationsdomain.Verification, err error) {
+func (s Service) findActiveVerification(ctx context.Context, organizationID, verificationType, recipient, code, purpose string, bindings ...string) (verification *verificationsdomain.Verification, err error) {
+	expectedUserID, expectedApplicationID := "", ""
+	if len(bindings) > 0 {
+		expectedUserID = strings.TrimSpace(bindings[0])
+	}
+	if len(bindings) > 1 {
+		expectedApplicationID = strings.TrimSpace(bindings[1])
+	}
 	repository := s.UOW.Verifications()
-	pending, err := repository.GetActiveByRecipient(ctx, organizationID, recipient, verificationType)
+	pending, err := GetActiveByRecipientForPurpose(ctx, repository, organizationID, recipient, verificationType, purpose)
 	if err != nil {
 		return nil, err
 	}
-	// Reject before provider-managed verification or digest work when the
-	// newest pending code belongs to another flow. The deferred guard also
-	// covers any older row returned by a direct code lookup below.
-	if !verificationsdomain.PurposeMatches(pending.Purpose, purpose) {
-		return nil, apperrors.NewNotFound("verification not found or expired")
-	}
+	// Do not reject merely because the newest pending row belongs to another
+	// flow: several valid codes for different purposes can coexist for one
+	// recipient. Direct digest/legacy lookup below selects the row matching the
+	// presented code, and this deferred guard enforces its purpose afterwards.
 	defer func() {
 		if err == nil && (verification == nil || !verificationsdomain.PurposeMatches(verification.Purpose, purpose)) {
 			verification = nil
@@ -734,7 +805,7 @@ func (s Service) findActiveVerification(ctx context.Context, organizationID, ver
 	if err != nil {
 		return nil, err
 	}
-	verification, err = repository.GetActiveByRecipientAndCode(ctx, organizationID, recipient, expectedDigest, verificationType)
+	verification, err = GetActiveByRecipientAndCodeForBindings(ctx, repository, organizationID, recipient, expectedDigest, verificationType, purpose, expectedUserID, expectedApplicationID)
 	if err == nil {
 		if constantTimeEqual(verification.Code, expectedDigest) {
 			return verification, nil
@@ -763,7 +834,7 @@ func (s Service) findActiveVerification(ctx context.Context, organizationID, ver
 		if rotatedDigest == expectedDigest {
 			continue
 		}
-		rotated, lookupErr := repository.GetActiveByRecipientAndCode(ctx, organizationID, recipient, rotatedDigest, verificationType)
+		rotated, lookupErr := GetActiveByRecipientAndCodeForBindings(ctx, repository, organizationID, recipient, rotatedDigest, verificationType, purpose, expectedUserID, expectedApplicationID)
 		if lookupErr != nil {
 			if !isVerificationNotFound(lookupErr) {
 				return nil, lookupErr
@@ -780,7 +851,7 @@ func (s Service) findActiveVerification(ctx context.Context, organizationID, ver
 
 	// Compatibility for rows written before digest storage. Only values without
 	// a known digest prefix can match here; expired rows fall out naturally.
-	legacy, legacyErr := repository.GetActiveByRecipientAndCode(ctx, organizationID, recipient, code, verificationType)
+	legacy, legacyErr := GetActiveByRecipientAndCodeForBindings(ctx, repository, organizationID, recipient, code, verificationType, purpose, expectedUserID, expectedApplicationID)
 	if legacyErr == nil {
 		if constantTimeEqual(legacy.Code, code) {
 			return legacy, nil
@@ -793,6 +864,11 @@ func (s Service) findActiveVerification(ctx context.Context, organizationID, ver
 
 	if verificationType != VerificationTypePhone || s.SenderResolver == nil || pending.Code != "" {
 		return nil, digestErr
+	}
+	// Provider-managed verification has no code to look up, so it necessarily
+	// selects the newest pending row. Keep the flow check for that path only.
+	if !verificationsdomain.PurposeMatches(pending.Purpose, purpose) {
+		return nil, apperrors.NewNotFound("verification not found or expired")
 	}
 	// Provider-managed verification must query the same provider account that
 	// delivered the code, so replay the application binding recorded at send

@@ -63,4 +63,31 @@ func TestCreateAndReadPurposeUser_RealDB(t *testing.T) {
 			require.Equal(t, tc.userID, active.UserID)
 		})
 	}
+
+	t.Run("newer other purpose does not mask scoped active code", func(t *testing.T) {
+		recipient := "shared-purpose-" + orgID[:8] + "@example.test"
+		older := &domain.Verification{ID: uuid.NewString(), OrganizationID: orgID, Type: "email", Purpose: domain.PurposeContactVerification, UserID: userID, Recipient: recipient, Code: "older-hash", Status: "pending", ExpiresAt: now.Add(time.Hour), CreatedAt: now}
+		newer := &domain.Verification{ID: uuid.NewString(), OrganizationID: orgID, Type: "email", Purpose: domain.PurposeContactBinding, UserID: userID, Recipient: recipient, Code: "newer-hash", Status: "pending", ExpiresAt: now.Add(time.Hour), CreatedAt: now.Add(time.Minute)}
+		require.NoError(t, repo.Create(ctx, older))
+		require.NoError(t, repo.Create(ctx, newer))
+		got, err := repo.GetActiveByRecipientAndPurpose(ctx, orgID, recipient, "email", domain.PurposeContactVerification)
+		require.NoError(t, err)
+		require.Equal(t, older.ID, got.ID)
+		_, err = repo.GetActiveByRecipientAndPurpose(ctx, orgID, recipient, "email", domain.PurposePasswordReset)
+		require.Error(t, err)
+
+		otherUserID := uuid.NewString()
+		_, err = db.ExecContext(ctx, "INSERT INTO users (id, organization_id, username) VALUES (?, ?, ?)", otherUserID, orgID, "purpose-"+otherUserID[:8])
+		require.NoError(t, err)
+		sharedCodeRecipient := "same-code-" + orgID[:8] + "@example.test"
+		target := &domain.Verification{ID: uuid.NewString(), OrganizationID: orgID, Type: "email", Purpose: domain.PurposeContactVerification, UserID: userID, Recipient: sharedCodeRecipient, Code: "same-hash", Status: "pending", ExpiresAt: now.Add(time.Hour), CreatedAt: now}
+		other := &domain.Verification{ID: uuid.NewString(), OrganizationID: orgID, Type: "email", Purpose: domain.PurposeContactVerification, UserID: otherUserID, Recipient: sharedCodeRecipient, Code: "same-hash", Status: "pending", ExpiresAt: now.Add(time.Hour), CreatedAt: now.Add(time.Minute)}
+		require.NoError(t, repo.Create(ctx, target))
+		require.NoError(t, repo.Create(ctx, other))
+		bound, boundErr := repo.GetActiveBoundByRecipientAndCode(ctx, orgID, sharedCodeRecipient, "same-hash", "email", domain.PurposeContactVerification, userID, "")
+		require.NoError(t, boundErr)
+		require.Equal(t, target.ID, bound.ID)
+		_, boundErr = repo.GetActiveBoundByRecipientAndCode(ctx, orgID, sharedCodeRecipient, "same-hash", "email", domain.PurposeContactVerification, uuid.NewString(), "")
+		require.Error(t, boundErr)
+	})
 }

@@ -85,6 +85,33 @@ WHERE recipient = ?
 ORDER BY created_at DESC
 LIMIT 1`
 
+const queryGetActiveBoundVerificationByRecipientAndCode = `
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id, ''), COALESCE(application_id, '')
+FROM ` + btVerifications + `
+WHERE recipient = ?
+  AND code = ?
+  AND type = ?
+  AND organization_id = COALESCE((SELECT id FROM organizations o WHERE o.id = ? OR o.slug = ? LIMIT 1), CASE WHEN ? = '' THEN organization_id END)
+  AND (? = '' OR (purpose = ? OR (? = 'general' AND purpose = '')))
+  AND (? = '' OR user_id = ?)
+  AND (? = '' OR application_id IS NULL OR application_id = ?)
+  AND status = 'pending'
+  AND expires_at > NOW()
+ORDER BY created_at DESC
+LIMIT 1`
+
+const queryGetActiveVerificationByRecipientAndPurpose = `
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id, ''), COALESCE(application_id, '')
+FROM ` + btVerifications + `
+WHERE recipient = ?
+  AND type = ?
+  AND (purpose = ? OR (? = 'general' AND purpose = ''))
+  AND organization_id = COALESCE((SELECT id FROM organizations o WHERE o.id = ? OR o.slug = ? LIMIT 1), CASE WHEN ? = '' THEN organization_id END)
+  AND status = 'pending'
+  AND expires_at > NOW()
+ORDER BY created_at DESC
+LIMIT 1`
+
 // queryUpdateVerificationCode: code(1), id(1) → 2
 const queryUpdateVerificationCode = `
 UPDATE ` + btVerifications + `

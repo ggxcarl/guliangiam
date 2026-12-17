@@ -166,6 +166,51 @@ func (r Repository) GetActiveByRecipient(ctx context.Context, organizationID, re
 	return &v, nil
 }
 
+// GetActiveBoundByRecipientAndCode filters subject/application before LIMIT 1.
+func (r Repository) GetActiveBoundByRecipientAndCode(ctx context.Context, organizationID, recipient, code, verificationType, purpose, expectedUserID, expectedApplicationID string) (*domain.Verification, error) {
+	normalizedPurpose := domain.NormalizePurpose(purpose)
+	var row verificationRow
+	err := r.db.QueryRowContext(ctx, queryGetActiveBoundVerificationByRecipientAndCode,
+		recipient, code, verificationType,
+		organizationID, organizationID, organizationID,
+		normalizedPurpose, normalizedPurpose, normalizedPurpose,
+		expectedUserID, expectedUserID,
+		expectedApplicationID, expectedApplicationID,
+	).Scan(
+		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, apperrors.NewNotFound("verification not found or expired")
+		}
+		return nil, err
+	}
+	v := toVerification(row)
+	return &v, nil
+}
+
+// GetActiveByRecipientAndPurpose selects the newest pending row in one flow,
+// preventing a newer code from another purpose from masking an older valid
+// code during digest fallback and provider-managed verification.
+func (r Repository) GetActiveByRecipientAndPurpose(ctx context.Context, organizationID, recipient, verificationType, purpose string) (*domain.Verification, error) {
+	var row verificationRow
+	err := r.db.QueryRowContext(ctx, queryGetActiveVerificationByRecipientAndPurpose,
+		recipient, verificationType, domain.NormalizePurpose(purpose), domain.NormalizePurpose(purpose), organizationID, organizationID, organizationID,
+	).Scan(
+		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, apperrors.NewNotFound("verification not found or expired")
+		}
+		return nil, err
+	}
+	v := toVerification(row)
+	return &v, nil
+}
+
 // UpdateCode 持久化 provider 已确认的验证码，后续同一流程回到普通 code 匹配路径。
 func (r Repository) UpdateCode(ctx context.Context, id, code string) error {
 	_, err := r.db.ExecContext(ctx, queryUpdateVerificationCode, code, id)

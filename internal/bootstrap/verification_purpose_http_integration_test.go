@@ -1118,6 +1118,75 @@ func runVerificationBoundaryHTTP(t *testing.T, db roleVerifyDB) {
 		require.Equal(t, 1, targetVerified)
 	})
 
+	t.Run("management contact purposes cannot be exchanged and concurrent verification has one winner", func(t *testing.T) {
+		admin := f.login(f.users["contact-admin"].username, v30InitialPassword)
+		target := f.users["contact-target"]
+		verifyPath := "/api/v1/users/" + target.id + "/contact-verification/verify?organizationId=" + f.orgID
+		profilePath := "/api/v1/users/" + target.id + "/profile?organizationId=" + f.orgID
+		f.exec(`UPDATE user_profiles SET email_verified = false WHERE user_id = ?`, target.id)
+
+		bindingID := f.insertCode(target.id, f.orgID, target.email, "contact_binding", "474747")
+		status, body := admin.post(verifyPath, map[string]any{"channel": "email", "code": "474747"})
+		require.Equal(t, http.StatusBadRequest, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(bindingID))
+		require.Equal(t, 0, f.count(`SELECT COUNT(*) FROM user_profiles WHERE user_id = ? AND email_verified = `+fmt.Sprint(trueValue(f.db.driver)), target.id))
+
+		verificationID := f.insertCode(target.id, f.orgID, target.email, "contact_verification", "484848")
+		status, body = admin.put(profilePath, map[string]any{
+			"email": target.email, "verificationCode": "484848",
+		})
+		require.Equal(t, http.StatusBadRequest, status, string(body))
+		require.Equal(t, "pending", f.codeStatus(verificationID))
+
+		// The correct purpose remains usable, proving the earlier rejections
+		// were purpose isolation rather than a poisoned recipient/limiter.
+		status, body = admin.post(verifyPath, map[string]any{"channel": "email", "code": "484848"})
+		require.Equal(t, http.StatusOK, status, string(body))
+		require.Equal(t, "consumed", f.codeStatus(verificationID))
+
+		f.exec(`UPDATE user_profiles SET email_verified = false WHERE user_id = ?`, target.id)
+		concurrentID := f.insertCode(target.id, f.orgID, target.email, "contact_verification", "494949")
+		start := make(chan struct{})
+		statuses := make([]int, 2)
+		concurrentBodies := make([]string, 2)
+		errs := make([]error, 2)
+		var wg sync.WaitGroup
+		for i := 0; i < 2; i++ {
+			wg.Add(1)
+			go func(i int) {
+				defer wg.Done()
+				<-start
+				status, body, err := admin.do(http.MethodPost, verifyPath, map[string]any{"channel": "email", "code": "494949"})
+				if err != nil {
+					errs[i] = err
+					return
+				}
+				concurrentBodies[i] = string(body)
+				if status >= 500 {
+					errs[i] = fmt.Errorf("status %d: %s", status, body)
+				}
+				statuses[i] = status
+			}(i)
+		}
+		close(start)
+		wg.Wait()
+		for i := range errs {
+			require.NoError(t, errs[i])
+		}
+		successes := 0
+		for _, status := range statuses {
+			if status == http.StatusOK {
+				successes++
+			} else {
+				require.GreaterOrEqual(t, status, 400)
+				require.Less(t, status, 500)
+			}
+		}
+		require.Equal(t, 1, successes, "statuses=%v bodies=%v", statuses, concurrentBodies)
+		require.Equal(t, "consumed", f.codeStatus(concurrentID))
+		require.Equal(t, 1, f.count(`SELECT COUNT(*) FROM user_profiles WHERE user_id = ? AND email_verified = `+fmt.Sprint(trueValue(f.db.driver)), target.id))
+	})
+
 	t.Run("MFA setup code is bound to target user and destination proof cannot verify another email", func(t *testing.T) {
 		a := f.users["mfa-setup-a"]
 		b := f.users["mfa-setup-b"]

@@ -62,6 +62,33 @@ WHERE recipient = $1
 ORDER BY created_at DESC
 LIMIT 1`
 
+	queryGetActiveBoundVerificationByRecipientAndCode = `
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id::text, ''), COALESCE(application_id::text, '')
+FROM "guliangiam".verifications
+WHERE recipient = $1
+  AND code = $2
+  AND type = $3
+  AND organization_id = CASE WHEN NULLIF($4, '') IS NULL THEN organization_id ELSE guliangiam.resolve_org_id($4) END
+  AND ($5 = '' OR (purpose = $5 OR ($5 = 'general' AND purpose = '')))
+  AND ($6 = '' OR user_id = $6::uuid)
+  AND ($7 = '' OR application_id IS NULL OR application_id = $7::uuid)
+  AND status = 'pending'
+  AND expires_at > NOW()
+ORDER BY created_at DESC
+LIMIT 1`
+
+	queryGetActiveVerificationByRecipientAndPurpose = `
+SELECT id, organization_id, type, recipient, code, status, expires_at, created_at, purpose, COALESCE(user_id::text, ''), COALESCE(application_id::text, '')
+FROM "guliangiam".verifications
+WHERE recipient = $1
+  AND type = $2
+  AND (purpose = $4 OR ($4 = 'general' AND purpose = ''))
+  AND organization_id = CASE WHEN NULLIF($3, '') IS NULL THEN organization_id ELSE guliangiam.resolve_org_id($3) END
+  AND status = 'pending'
+  AND expires_at > NOW()
+ORDER BY created_at DESC
+LIMIT 1`
+
 	queryUpdateVerificationCode = `
 UPDATE "guliangiam".verifications
 SET code = $2

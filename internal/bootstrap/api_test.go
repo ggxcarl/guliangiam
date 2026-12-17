@@ -4768,6 +4768,10 @@ func (r *fakeUserRepository) ReplaceIdentities(ctx context.Context, userID strin
 	return nil
 }
 
+func (r *fakeUserRepository) UpdateIdentity(context.Context, *userdomain.UserIdentity) error {
+	return nil
+}
+
 func (r *fakeUserRepository) CreateIdentity(ctx context.Context, identity *userdomain.UserIdentity) error {
 	return nil
 }

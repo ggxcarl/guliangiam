@@ -136,6 +136,48 @@ func (r Repository) GetActiveByRecipient(ctx context.Context, organizationID, re
 	return &verification, nil
 }
 
+// GetActiveBoundByRecipientAndCode filters subject/application before the
+// LIMIT 1 selection. Empty user/application values preserve anonymous and
+// application-agnostic recovery semantics.
+func (r Repository) GetActiveBoundByRecipientAndCode(ctx context.Context, organizationID, recipient, code, verificationType, purpose, expectedUserID, expectedApplicationID string) (*domain.Verification, error) {
+	var row verificationRow
+	err := r.db.QueryRow(ctx, queryGetActiveBoundVerificationByRecipientAndCode,
+		recipient, code, verificationType, organizationID, domain.NormalizePurpose(purpose), expectedUserID, expectedApplicationID,
+	).Scan(
+		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apperrors.NewNotFound("verification not found or expired")
+		}
+		return nil, err
+	}
+	verification := toVerification(row)
+	return &verification, nil
+}
+
+// GetActiveByRecipientAndPurpose selects the newest pending code only within
+// one flow. Purpose matching is case-normalized by the application, but the
+// stored closed values are lowercase; normalize here for direct callers too.
+func (r Repository) GetActiveByRecipientAndPurpose(ctx context.Context, organizationID, recipient, verificationType, purpose string) (*domain.Verification, error) {
+	var row verificationRow
+	err := r.db.QueryRow(ctx, queryGetActiveVerificationByRecipientAndPurpose,
+		recipient, verificationType, organizationID, domain.NormalizePurpose(purpose),
+	).Scan(
+		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apperrors.NewNotFound("verification not found or expired")
+		}
+		return nil, err
+	}
+	verification := toVerification(row)
+	return &verification, nil
+}
+
 // UpdateCode persists the code a provider-approved verification used, so later
 // checks of the same flow match through the normal path.
 func (r Repository) UpdateCode(ctx context.Context, id, code string) error {

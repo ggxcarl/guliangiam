@@ -149,12 +149,14 @@ func matchVerificationCodeWithBudgetAndPurpose(ctx context.Context, repo verific
 		return nil, apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
 	}
 
-	verification, err := repo.GetActiveByRecipientAndCode(ctx, organizationID, recipient, code, verificationType)
+	verification, err := appverifications.GetActiveByRecipientAndCodeForBindings(
+		ctx, repo, organizationID, recipient, code, verificationType, purpose, expectedUserID, expectedApplicationID)
 	if err != nil && apperrors.FromError(err).Code == apperrors.CodeNotFound {
 		// Only a missing direct code match may use the digest/legacy fallback.
 		// A DB or other internal failure from the first query must not be masked
 		// by a successful NotFound from the fallback lookup.
-		verification, err = appverifications.MatchActiveVerificationCodeForOrganization(ctx, repo, organizationID, recipient, verificationType, code)
+		verification, err = appverifications.MatchActiveVerificationCodeForOrganization(
+			ctx, repo, organizationID, recipient, verificationType, code, purpose, expectedUserID, expectedApplicationID)
 	}
 	if err != nil {
 		if countFailure {
