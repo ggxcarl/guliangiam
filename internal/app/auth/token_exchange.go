@@ -124,14 +124,34 @@ func (s *Service) ExchangeAuthorizationCode(ctx context.Context, command Exchang
 			return err
 		}
 
+		// Re-read the application in the tenant-pinned write transaction so
+		// later validation and token writes use current state, not the phase-one
+		// authentication snapshot.
+		currentApplication, err := tx.Applications().GetByID(ctx, application.ID)
+		if err != nil {
+			if isAppNotFound(err) {
+				return apperrors.NewInvalidArgument("authorization code is invalid or expired")
+			}
+			return err
+		}
+		application = currentApplication
+
 		// A second redemption of an already redeemed code means the code leaked
 		// (OAuth 2.1 I-D §4.1.3, 设计报告 14.6.4). Ownership is checked first so a
-		// client cannot make another application's tokens disappear.
+		// client cannot make another application's tokens disappear. This must
+		// run before application-status rejection so an inactive app cannot
+		// suppress leak-driven token revocation.
 		if authorizationCode.ApplicationID == application.ID && authorizationCode.UsedAt != nil {
 			if err := revokeTokensIssuedFromAuthorizationCode(ctx, tx, authorizationCode.ID, now); err != nil {
 				return err
 			}
 			return apperrors.NewInvalidArgument("authorization code is invalid or expired")
+		}
+
+		// An app disabled or marked inactive after code issuance must not mint
+		// new tokens; reuse revocation above remains authoritative for replays.
+		if !application.SigninAllowed() {
+			return newInvalidGrantError("application sign-in is disabled or inactive")
 		}
 
 		if err := validateAuthorizationCodeExchange(command, application, authorizationCode, now); err != nil {

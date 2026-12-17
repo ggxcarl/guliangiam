@@ -112,8 +112,8 @@ func (s *Service) LoginWithLDAP(ctx context.Context, command LdapLoginCommand) (
 		}
 		// Human-check policy belongs to the resolved application; the
 		// organization provider only supplies the verification capability.
-		if application.DisableSignin {
-			return apperrors.NewForbidden("application has sign-in disabled")
+		if !application.SigninAllowed() {
+			return apperrors.NewForbidden("application has sign-in disabled or is inactive")
 		}
 		if application.CaptchaSigninVisible() {
 			if err := s.EnforceCaptcha(ctx, organization.ID, command.CaptchaToken, command.CaptchaID, command.IPAddress); err != nil {

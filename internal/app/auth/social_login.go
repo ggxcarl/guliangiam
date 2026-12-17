@@ -261,6 +261,9 @@ func (s *Service) loginWithProviderInTx(ctx context.Context, tx appuow.UnitOfWor
 	if application.OrganizationID != organization.ID {
 		return nil, apperrors.NewInvalidArgument("application does not belong to organization")
 	}
+	if !application.SigninAllowed() {
+		return nil, apperrors.NewForbidden("application has sign-in disabled or is inactive")
+	}
 	providerItem := providerItemForApplication(application, provider)
 	if !providerItemSigninAllowed(providerItem) {
 		return nil, apperrors.NewForbidden("provider is not allowed to sign in to this application")
