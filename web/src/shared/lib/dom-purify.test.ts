@@ -174,6 +174,33 @@ describe("sanitizeHtml", () => {
     expect(out).not.toContain("<script");
   });
 
+  it.each([
+    '<img src=x onerror="window.__xss=1">',
+    '<a href="javascript:window.__xss=1">click</a>',
+    '<a href="data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==">click</a>',
+    '<iframe src="https://evil.example"></iframe>',
+    '<object data="https://evil.example/x"></object>',
+    '<form action="https://evil.example"><input name="token"></form>',
+    '<svg onload="window.__xss=1"></svg>',
+  ])("removes active markup or unsafe URL from %s", (payload) => {
+    const out = sanitizeHtml(`<p>safe</p>${payload}`);
+    expect(out).toContain("safe");
+    expect(out).not.toMatch(/<script|<iframe|<object|<embed|<form|<input|<svg/i);
+    expect(out).not.toMatch(/\son(?:error|load|click|mouseover)\s*=/i);
+    expect(out).not.toMatch(/(?:javascript|data):/i);
+    expect(out).not.toContain("evil.example");
+  });
+
+  it("allows only safe http(s), mailto and relative links without event handlers", () => {
+    const out = sanitizeHtml(
+      '<a href="https://example.com/docs" target="_blank" rel="noopener">docs</a>' +
+        '<a href="mailto:security@example.com">mail</a>',
+    );
+    expect(out).toContain("https://example.com/docs");
+    expect(out).toContain("mailto:security@example.com");
+    expect(out).not.toMatch(/\son\w+\s*=/i);
+  });
+
   it("drops inline style attributes so CSS cannot exfiltrate data", () => {
     const out = sanitizeHtml(
       '<span style="background-image:url(https://evil.example/pixel)">hi</span>',
