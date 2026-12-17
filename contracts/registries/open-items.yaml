@@ -1342,6 +1342,17 @@ items:
     code_reference: internal/app/auth/social_binding.go + internal/app/auth/social_login.go + internal/infra/idp/provider.go + internal/infra/idp/base_oauth.go + internal/infra/idp/oidc.go + internal/infra/idp/apple.go + internal/infra/idp/adfs.go + internal/infra/idp/saml_sp.go + internal/bootstrap/runtime_providers.go + internal/app/auth/social_provisioning_pg_integration_test.go + internal/app/auth/social_provisioning_mysql_integration_test.go
     closed: false
 
+  - id: OPEN-API-121
+    status: open
+    surface: API
+    severity: medium
+    impact: "AUTH-024 的 DPoP 令牌绑定已在授权码兑换链接入：HTTP DPoP 头进入应用命令，必需但缺失拒绝，可选应用携带 proof 时也验证并写入 cnf.jkt。当前 refresh_token、client_credentials、token exchange、device/JWT bearer 等其他签发 grant 的命令与令牌签发链没有等价 proof 输入和绑定；不能据此宣称全部 OAuth grant 均支持 DPoP。资源服务器侧 proof 校验与 nonce/重放能力不等同于签发时绑定已覆盖所有 grant。"
+    gap: "2026-12-17 代码复核确认 `ExchangeAuthorizationCodeCommand` 有 DPoPProof/DPoPURL 并由请求映射填充，`ExchangeRefreshTokenCommand`、`ExchangeClientCredentialsCommand`、`GetTokenExchangeCommand` 等没有对应字段；app/tokens 轮换与客户端凭据签发也未消费 DPoP 结果。真实浏览器/HTTP 授权码 DPoP 端到端（含 proof、重放、cnf.jkt 与资源访问）尚未执行。"
+    current_disposition: "保持 open。已完成的授权码入口修复不扩大解释为全 grant 完成；下一步先按 RFC 9449 与各 grant 的目标客户端语义确定必需/可选策略，再扩展命令、proof htu 推导、令牌元数据与 refresh 绑定延续，补 HTTP 映射、重放、错误契约和真实 token→resource 回归。"
+    close_condition: "经批准的 grant 范围（至少明确 authorization_code、refresh_token、client_credentials 与 token exchange 的支持/排除）均有一致的 proof 传输、htm/htu/iat/jti/nonce 校验、重放失败关闭和 cnf.jkt 绑定；refresh 轮换不丢失或错误更换绑定，真实 HTTP 证明缺失/错误/重放 proof 被拒绝且合法 token 可访问受保护资源，文档与 OpenAPI 不宣称未实现的 grant 已支持。"
+    code_reference: internal/app/auth/token_exchange.go + internal/app/auth/refresh_token_grant.go + internal/app/auth/client_credentials.go + internal/app/auth/rfc8693_token_exchange.go + internal/app/tokens/refresh_token.go + internal/transport/http/api/v1/auth/request_oauth2.go + docs/requirements/functional.md#AUTH-024
+    closed: false
+
   - id: OPEN-API-117
     status: closed
     surface: API
