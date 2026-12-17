@@ -70,8 +70,8 @@ WHERE recipient = $1
   AND type = $3
   AND organization_id = CASE WHEN NULLIF($4, '') IS NULL THEN organization_id ELSE guliangiam.resolve_org_id($4) END
   AND ($5 = '' OR (purpose = $5 OR ($5 = 'general' AND purpose = '')))
-  AND ($6 = '' OR user_id = $6::uuid)
-  AND ($7 = '' OR application_id IS NULL OR application_id = $7::uuid)
+  AND (NULLIF($6::text, '') IS NULL OR user_id = $6::uuid)
+  AND (NULLIF($7::text, '') IS NULL OR application_id IS NULL OR application_id = $7::uuid)
   AND status = 'pending'
   AND expires_at > NOW()
 ORDER BY created_at DESC

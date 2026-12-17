@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	domain "github.com/guliangiam/guliangiam/internal/domain/verifications"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 )
@@ -85,5 +86,12 @@ func TestCreateAndReadPurposeUser_RealDB(t *testing.T) {
 		require.Equal(t, target.ID, bound.ID)
 		_, boundErr = repo.GetActiveBoundByRecipientAndCode(ctx, orgID, sharedCodeRecipient, "same-hash", "email", domain.PurposeContactVerification, uuid.NewString(), "")
 		require.Error(t, boundErr)
+
+		// Anonymous signup/reset has no expected user, but may carry an explicit
+		// application UUID. The empty user parameter must not be cast to uuid.
+		_, boundErr = repo.GetActiveBoundByRecipientAndCode(ctx, orgID, sharedCodeRecipient, "same-hash", "email", domain.PurposeSignup, "", uuid.NewString())
+		var appErr *apperrors.Error
+		require.ErrorAs(t, boundErr, &appErr)
+		require.Equal(t, apperrors.CodeNotFound, appErr.Code)
 	})
 }
