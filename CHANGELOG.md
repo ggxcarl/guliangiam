@@ -469,6 +469,10 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-17 **fix(auth/security)：社交身份明确未验证联系方式不再自动关联**：OIDC ID Token、通用 OAuth userinfo、Apple 与 SAML 的 `email_verified`/`phone_*_verified` 以三态传入应用层；明确 `false` 时跳过对应 email/phone 账号规则，也不把该地址写入新建账号，避免共享联系人歧义拒绝服务。冲突别名或畸形声明 fail-closed；缺失声明的历史兼容策略与 Apple/ADFS 本地验签缺口登记 `OPEN-API-120`，不宣称社交登录已全部只接受已验证联系方式。
+
+- 2026-12-17 **fix(users/provisioning)：身份链接失败不再签发会话，资料改绑不继承旧验证状态**：社交/LDAP 身份查询的非 NotFound 错误停止置备，链接/定向更新失败回滚会话；社交身份刷新只更新当前 provider 行，不再以旧聚合 `ReplaceIdentities` 删除其他绑定。同步器（身份与用户名回退）、目录 LDAP 和 ldapsync 在 email/phone 变化时清除对应 verified 标记。真实 PG/MySQL 验证未验证邮箱不关联、并发 subject 唯一、不同身份更新互不删除及 MySQL 幂等更新；`OPEN-API-109/120` 保持 open。
+
 - 2026-12-17 **fix(auth)：共享联系方式拒绝分支纳入验证码失败预算**：登录 OTP、邮箱/短信 MFA 与密码重置在歧义拒绝前检查收件人/IP 限额，拒绝后记录失败，避免只依赖较粗的 IP 限流和组织接触锁；预算耗尽时在锁/查询前返回 429。新增 OTP/MFA/重置记录与提前拒绝单测，auth 全量及 PG/MySQL 完整验证码 HTTP 矩阵通过。该修复是限流一致性加固，不把原本就无法通过验证码的歧义路径描述为账号接管。
 
 - 2026-12-17 **test(auth)：补齐 QR 匿名注册同用户名并发证据**：QR guest 注册不写邮箱，因此不存在注册期邮箱冲突；真实 PG/MySQL 两个同名并发注册各连续 3 轮均恰好一个成功、一个 `username_conflict`，失败事务不保留用户、`user.created` 审计或 Outbox，最终各 1 条。测试夹具使用真实应用外键，避免把无关 23503 误判为用户名竞争。
