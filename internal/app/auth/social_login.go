@@ -262,6 +262,9 @@ func (s *Service) loginWithProviderInTx(ctx context.Context, tx appuow.UnitOfWor
 		return nil, apperrors.NewInvalidArgument("application does not belong to organization")
 	}
 	providerItem := providerItemForApplication(application, provider)
+	if !providerItemSigninAllowed(providerItem) {
+		return nil, apperrors.NewForbidden("provider is not allowed to sign in to this application")
+	}
 
 	// 5. Try to find existing user by provider identity.
 	var user *userdomain.User

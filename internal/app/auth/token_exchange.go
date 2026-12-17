@@ -35,6 +35,32 @@ const (
 //
 // Returning "" here — as this path used to — makes urlMatches fail against every
 // proof, so a dpop_required application could never complete the exchange.
+func (s *Service) validateAuthorizationCodeDPoP(
+	ctx context.Context,
+	application *applicationdomain.Application,
+	command ExchangeAuthorizationCodeCommand,
+) (*DPoPProofResult, error) {
+	proof := strings.TrimSpace(command.DPoPProof)
+	if proof == "" {
+		if application != nil && application.DpopRequired {
+			return nil, apperrors.NewInvalidArgument("DPoP proof is required for this application")
+		}
+		return nil, nil
+	}
+	// RFC 9449: optional DPoP means a client may omit the header, not that a
+	// supplied proof can be ignored. Whenever present it must verify and the
+	// issued token must carry the resulting confirmation key.
+	result, err := s.ValidateDPoPProof(ctx, ValidateDPoPProofCommand{
+		DPoPHeader: proof,
+		Method:     http.MethodPost,
+		URL:        s.dpopTokenEndpointURL(command),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
 func (s *Service) dpopTokenEndpointURL(command ExchangeAuthorizationCodeCommand) string {
 	if trimmed := strings.TrimSpace(command.DPoPURL); trimmed != "" {
 		return trimmed
@@ -112,26 +138,9 @@ func (s *Service) ExchangeAuthorizationCode(ctx context.Context, command Exchang
 			return err
 		}
 
-		if application.DpopRequired {
-			if strings.TrimSpace(command.DPoPProof) == "" {
-				return apperrors.NewInvalidArgument("DPoP proof is required for this application")
-			}
-			// RFC 9449 §4.3 step 5 requires the proof's `htu` to equal the URL the
-			// request was made to. This used to pass "" — and urlMatches is an
-			// equality test, so every proof failed here and a dpop_required
-			// application could never exchange a code.
-			dpopResult, err := s.ValidateDPoPProof(ctx, ValidateDPoPProofCommand{
-				DPoPHeader: strings.TrimSpace(command.DPoPProof),
-				Method:     http.MethodPost,
-				URL:        s.dpopTokenEndpointURL(command),
-			})
-			if err != nil {
-				return err
-			}
-			// Keep the thumbprint: dropping it is what broke the binding — the
-			// token was issued without `cnf`, so a resource server had nothing to
-			// compare an incoming proof against.
-			dpopBinding = dpopResult
+		dpopBinding, err = s.validateAuthorizationCodeDPoP(ctx, application, command)
+		if err != nil {
+			return err
 		}
 
 		organization, err := tx.Organizations().GetByID(ctx, authorizationCode.OrganizationID)

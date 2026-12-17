@@ -107,6 +107,11 @@ func (s *Service) RefreshAccessToken(ctx context.Context, command RefreshAccessT
 		if err != nil {
 			return err
 		}
+		if application == nil || !application.SigninAllowed() {
+			// Disabling sign-in or marking the application inactive must also
+			// stop already-issued refresh grants before any token is rotated.
+			return apperrors.NewInvalidArgument("refresh token is invalid or expired")
+		}
 
 		// Rotation is the reuse-detection gate. GetRefreshByTokenHash locked the
 		// refresh_tokens row (FOR UPDATE) and the check above proved it was live at

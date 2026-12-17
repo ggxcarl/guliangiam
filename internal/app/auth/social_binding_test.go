@@ -54,6 +54,29 @@ func TestProviderItemForApplicationMatchesIDOrName(t *testing.T) {
 	assert.Nil(t, providerItemForApplication(nil, provider))
 }
 
+func TestProviderItemSigninKillSwitch(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		item    *applicationdomain.ProviderItem
+		allowed bool
+	}{
+		{name: "not bound historically", allowed: true},
+		{name: "explicit true", item: &applicationdomain.ProviderItem{Provider: "provider-1", CanSignIn: true, CanSignInSet: true}, allowed: true},
+		{name: "explicit false", item: &applicationdomain.ProviderItem{Provider: "provider-1", CanSignIn: false, CanSignInSet: true}, allowed: false},
+		{name: "legacy omitted remains compatible", item: &applicationdomain.ProviderItem{Provider: "provider-1"}, allowed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			application := &applicationdomain.Application{}
+			if tc.item != nil {
+				application.ProviderItems = []applicationdomain.ProviderItem{*tc.item}
+			}
+			provider := &providerdomain.Provider{ID: "provider-1", Name: "github"}
+			item := providerItemForApplication(application, provider)
+			assert.Equal(t, tc.allowed, providerItemSigninAllowed(item))
+		})
+	}
+}
+
 func TestSocialBindingRules(t *testing.T) {
 	require.Equal(t, []string{"Email"}, socialBindingRules(nil))
 	require.Equal(t, []string{"Email"}, socialBindingRules(&applicationdomain.ProviderItem{}))

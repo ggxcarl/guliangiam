@@ -67,6 +67,13 @@ func providerItemForApplication(application *applicationdomain.Application, prov
 	return nil
 }
 
+// providerItemSigninAllowed enforces an explicit application-level kill switch.
+// A missing item or a historical item without canSignIn keeps the legacy
+// behavior; only an explicit false denies the provider login.
+func providerItemSigninAllowed(item *applicationdomain.ProviderItem) bool {
+	return item == nil || !item.CanSignInSet || item.CanSignIn
+}
+
 // socialBindingRules returns the account-matching rules for a provider item.
 // A nil item or nil rule list keeps the historical email-only behaviour; an
 // explicitly empty list disables automatic account binding, as Casdoor does.

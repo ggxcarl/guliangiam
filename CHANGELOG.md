@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-17 **fix(auth/providers)：停用应用/账号的既有授权与刷新不再签发，显式关闭的 provider 登录被拒绝**：授权上下文在签发授权码前复核组织、用户与应用当前状态；refresh 轮换在撤销/新建令牌前复核应用 `inactive`/`disableSignin`。空应用状态保持历史兼容。DPoP 授权码兑换从 HTTP 头传入 proof，且可选应用携带 proof 时也必须验证并绑定 `cnf.jkt`。`ProviderItem.canSignIn` 增加仅运行时存在性标记：JSON 显式 false 拒绝该 provider 登录，历史缺字段与未绑定配置保持原行为；未绑定是否应一律拒绝仍需产品裁决，未宣称完整应用 provider 白名单已收口。CAS service 改为精确匹配，OIDC `azp` 存在时必须等于当前 client。相关 auth/tokens/domain/applications 与双方言 mapper 回归通过，真实外部 IdP/CAS/浏览器 DPoP E2E 仍未覆盖。
+
 - 2026-12-17 **fix(users/invitations)：补齐平台管理员 PATCH、邀请组绑定与创建软删边界**：用户 PATCH 修改状态、禁用/删除标志或 `isAdmin` 时，执行与 DELETE/密码重置相同的平台管理员目标保护，普通租户操作者与 bootstrap 目标均返回不可区分的 404，且拒绝前不写入；会话主体标志由可信 session 注入。邀请注册的组绑定失败不再只告警后消费一次性邀请码，而是与角色失败一致回滚用户、审计和邀请接受状态。创建用户携带 `isDeleted=true` 时同步写入 `deleted_at` 并禁止登录，消除 PG 触发器还原标志与 MySQL 保留无删除时间行的方言差异。app/users、auth、HTTP 用户包回归及真实隔离 PG/MySQL 软删仓储证据通过。
 
 - 2026-12-17 **fix(auth/protocol)：令牌撤销与内省严格区分“未找到”和存储故障**：RFC 7009/7662 的 `token_type_hint` 现在只调整查询顺序，显式或未知提示未命中后仍检查另一受支持类型；撤销遇到客户端/令牌查询或写入异常不再返回成功，未知或跨应用令牌仍按 RFC 统一 200，重复撤销已轮换的 refresh token 按幂等成功处理。内省在存储异常时保持 `active:false`，且不在前一类型查询失败后采信另一类型记录。新增服务边界矩阵与真实 HTTP 路由故障注入，四种撤销依赖故障均返回 500；auth/tokens/protocol 包回归、真实隔离 PG 重复撤销及 MySQL 仓储 sqlmock 证据通过。

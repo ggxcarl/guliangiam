@@ -1,7 +1,11 @@
 package applications
 
 import (
+	"encoding/json"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestApplication_AppTypeValues(t *testing.T) {
@@ -42,6 +46,36 @@ func TestApplication_TokenAuthMethod(t *testing.T) {
 	if app.TokenEndpointAuthMethod != "client_secret_basic" {
 		t.Errorf("TokenEndpointAuthMethod = %q, want %q", app.TokenEndpointAuthMethod, "client_secret_basic")
 	}
+}
+
+func TestProviderItemCanSignInPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		raw       string
+		wantSet   bool
+		wantValue bool
+	}{
+		{name: "explicit false", raw: `{"provider":"p1","canSignIn":false}`, wantSet: true},
+		{name: "explicit true", raw: `{"provider":"p1","canSignIn":true}`, wantSet: true, wantValue: true},
+		{name: "legacy omitted", raw: `{"provider":"p1","canSignUp":true}`, wantSet: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var item ProviderItem
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &item))
+			assert.Equal(t, tc.wantSet, item.CanSignInSet)
+			assert.Equal(t, tc.wantValue, item.CanSignIn)
+			encoded, err := json.Marshal(item)
+			require.NoError(t, err)
+			assert.NotContains(t, string(encoded), "CanSignInSet", "presence marker must not change the API schema")
+		})
+	}
+}
+
+func TestApplicationSigninAllowed(t *testing.T) {
+	assert.True(t, (Application{Status: "active"}).SigninAllowed())
+	assert.True(t, (Application{}).SigninAllowed(), "legacy empty status remains accepted")
+	assert.False(t, (Application{Status: "inactive"}).SigninAllowed())
+	assert.False(t, (Application{DisableSignin: true}).SigninAllowed())
 }
 
 func TestApplication_DisableSignin(t *testing.T) {
