@@ -285,6 +285,35 @@ func TestUpsertLDAPUserExistingAdvancesRevision(t *testing.T) {
 	assert.False(t, added)
 }
 
+func TestUpsertLDAPUserChangedContactsClearVerification(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockUOW := appuowmock.NewAuditUnitOfWork(ctrl)
+	userRepo := usersmock.NewMockRepository(ctrl)
+	existing := &userdomain.User{ID: "u1", OrganizationID: "org1", Status: "active", Profile: userdomain.UserProfile{
+		Email: "old@example.test", EmailVerified: true, Phone: "+8613800138000", PhoneVerified: true,
+	}}
+	mockUOW.EXPECT().Users().Return(userRepo).AnyTimes()
+	mockUOW.EXPECT().WithinTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context, appuow.UnitOfWork) error) error {
+			return fn(ctx, mockUOW)
+		})
+	userRepo.EXPECT().GetByID(gomock.Any(), "u1").Return(existing, nil)
+	userRepo.EXPECT().UpdateProfile(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, profile *userdomain.UserProfile) error {
+			assert.Equal(t, "new@example.test", profile.Email)
+			assert.False(t, profile.EmailVerified)
+			assert.Equal(t, "+8613900139000", profile.Phone)
+			assert.False(t, profile.PhoneVerified)
+			return nil
+		})
+	userRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
+	svc := Service{Clock: fakeClock{fixedTime: time.Now()}, UOW: mockUOW}
+	_, err := svc.upsertLDAPUser(context.Background(), "org1", "ldap1", &domain.LDAPMappedUser{
+		UUID: "uuid-1", Username: "alice", Email: "new@example.test", Phone: "+8613900139000",
+	}, map[string]string{"uuid-1": "u1"})
+	require.NoError(t, err)
+}
+
 func TestUpsertLDAPUserDisabledRevokesAccessOnce(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockUOW := appuowmock.NewAuditUnitOfWork(ctrl)

@@ -325,6 +325,45 @@ func TestUserWriteBack_CreatesUUIDIdentity(t *testing.T) {
 	assert.Equal(t, "ext-1", identity.Subject)
 }
 
+func TestUserWriteBackChangedContactsClearVerification(t *testing.T) {
+	for _, byUsername := range []bool{false, true} {
+		t.Run(map[bool]string{false: "identity", true: "username"}[byUsername], func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			uow := appuowmock.NewAuditUnitOfWork(ctrl)
+			usersRepo := usersmock.NewMockRepository(ctrl)
+			existing := &users.User{ID: "u1", OrganizationID: "org-1", Username: "alice", Profile: users.UserProfile{
+				Email: "old@example.test", EmailVerified: true, Phone: "+8613800138000", PhoneVerified: true,
+			}}
+			uow.EXPECT().Users().Return(usersRepo).AnyTimes()
+			uow.EXPECT().WithinTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(ctx context.Context, fn func(context.Context, appuow.UnitOfWork) error) error {
+					return fn(ctx, uow)
+				})
+			if byUsername {
+				usersRepo.EXPECT().GetByProviderIdentity(gomock.Any(), "okta", "ext-1").Return(nil, apperrors.NewNotFound("missing"))
+				usersRepo.EXPECT().GetByUsername(gomock.Any(), "org-1", "alice").Return(existing, nil)
+				usersRepo.EXPECT().CreateIdentity(gomock.Any(), gomock.Any()).Return(nil)
+			} else {
+				usersRepo.EXPECT().GetByProviderIdentity(gomock.Any(), "okta", "ext-1").Return(existing, nil)
+			}
+			usersRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
+			usersRepo.EXPECT().UpdateProfile(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(_ context.Context, profile *users.UserProfile) error {
+					assert.Equal(t, "new@example.test", profile.Email)
+					assert.False(t, profile.EmailVerified)
+					assert.Equal(t, "+8613900139000", profile.Phone)
+					assert.False(t, profile.PhoneVerified)
+					return nil
+				})
+			svc := Service{Clock: clock.SystemClock{}, UOW: uow, UUID: &sequenceUUIDGenerator{}}
+			_, err := svc.createUserWriteBack("org-1")(context.Background(), "okta", "ext-1", map[string]interface{}{
+				"username": "alice", "email": "new@example.test", "phone": "+8613900139000",
+			})
+			require.NoError(t, err)
+		})
+	}
+}
+
 func TestUserWriteBackExistingAdvancesRevision(t *testing.T) {
 	for _, byUsername := range []bool{false, true} {
 		name := "provider identity"

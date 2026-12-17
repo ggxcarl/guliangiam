@@ -82,6 +82,7 @@ func (s *stubUsersRepo) UpdatePasswordCredential(context.Context, *users.UserCre
 func (s *stubUsersRepo) ReplaceIdentities(context.Context, string, []users.UserIdentity) error {
 	return nil
 }
+func (s *stubUsersRepo) UpdateIdentity(context.Context, *users.UserIdentity) error { return nil }
 func (s *stubUsersRepo) CreateIdentity(context.Context, *users.UserIdentity) error { return nil }
 func (s *stubUsersRepo) DeleteIdentity(context.Context, string, string) error      { return nil }
 func (s *stubUsersRepo) ReplaceMfaMethods(context.Context, string, []users.UserMfaMethod) error {

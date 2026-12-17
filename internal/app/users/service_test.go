@@ -234,6 +234,10 @@ func (r *svcMockUserRepo) ReplaceIdentities(ctx context.Context, userID string, 
 	return nil
 }
 
+func (r *svcMockUserRepo) UpdateIdentity(context.Context, *userdomain.UserIdentity) error {
+	return nil
+}
+
 func (r *svcMockUserRepo) CreateIdentity(ctx context.Context, identity *userdomain.UserIdentity) error {
 	if r.createIdentityFn != nil {
 		return r.createIdentityFn(ctx, identity)

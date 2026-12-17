@@ -339,12 +339,14 @@ func (s *Service) updateUserFromLDAP(ctx context.Context, user *users.User, entr
 		user.Profile.DisplayName = entry.DisplayName
 		changed = true
 	}
-	if entry.Email != "" && user.Profile.Email != entry.Email {
+	if entry.Email != "" && !strings.EqualFold(user.Profile.Email, entry.Email) {
 		user.Profile.Email = entry.Email
+		user.Profile.EmailVerified = false
 		changed = true
 	}
 	if entry.Phone != "" && user.Profile.Phone != entry.Phone {
 		user.Profile.Phone = entry.Phone
+		user.Profile.PhoneVerified = false
 		changed = true
 	}
 	if entry.FirstName != "" && user.Profile.FirstName != entry.FirstName {

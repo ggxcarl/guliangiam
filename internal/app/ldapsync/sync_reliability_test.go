@@ -139,6 +139,29 @@ func TestSyncUsers_UpdateSuccess_CountsUpdated(t *testing.T) {
 	assert.Equal(t, 0, result.UsersFailed)
 }
 
+func TestUpdateUserFromLDAPChangedContactsClearVerification(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	userRepo := usersmock.NewMockRepository(ctrl)
+	existing := &users.User{Profile: users.UserProfile{
+		Email: "old@example.test", EmailVerified: true,
+		Phone: "+8613800138000", PhoneVerified: true,
+	}}
+	userRepo.EXPECT().UpdateProfile(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, profile *users.UserProfile) error {
+			assert.False(t, profile.EmailVerified)
+			assert.False(t, profile.PhoneVerified)
+			assert.Equal(t, "new@example.test", profile.Email)
+			assert.Equal(t, "+8613900139000", profile.Phone)
+			return nil
+		})
+	svc := NewService(nil, nil, userRepo)
+	changed, err := svc.updateUserFromLDAP(context.Background(), existing, &ldapEntry{
+		Username: "alice", Email: "new@example.test", Phone: "+8613900139000",
+	})
+	require.NoError(t, err)
+	assert.True(t, changed)
+}
+
 // An unchanged entry performs no write and inflates no counter.
 func TestSyncUsers_NoChange_NoWrite(t *testing.T) {
 	ctrl := gomock.NewController(t)

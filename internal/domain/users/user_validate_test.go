@@ -245,6 +245,23 @@ func TestUserProfile_ValidateTest(t *testing.T) {
 	assert.NotEmpty(t, profile.RealName)
 }
 
+func TestApplyProvisionedContactsClearsVerificationOnlyForChangedAddress(t *testing.T) {
+	profile := UserProfile{
+		Email: "Alice@Example.test", EmailVerified: true,
+		Phone: "+8613800138000", PhoneVerified: true,
+	}
+	profile.ApplyProvisionedContacts(" alice@example.test ", "+8613800138000")
+	assert.True(t, profile.EmailVerified, "case-only normalization is the same mailbox")
+	assert.True(t, profile.PhoneVerified)
+	assert.Equal(t, "alice@example.test", profile.Email)
+
+	profile.ApplyProvisionedContacts("new@example.test", "+8613900139000")
+	assert.False(t, profile.EmailVerified)
+	assert.False(t, profile.PhoneVerified)
+	assert.Equal(t, "new@example.test", profile.Email)
+	assert.Equal(t, "+8613900139000", profile.Phone)
+}
+
 func TestUserCredentials_Validate_AlgorithmAnswers422(t *testing.T) {
 	credentials := &UserCredentials{UserID: "user-1", PasswordAlgo: "md5"}
 	appErr := apperrors.FromError(credentials.Validate())

@@ -371,6 +371,9 @@ func (r *mockUserRepo) UpdatePasswordCredential(ctx context.Context, credentials
 func (r *mockUserRepo) ReplaceIdentities(ctx context.Context, userID string, identities []userdomain.UserIdentity) error {
 	return nil
 }
+func (r *mockUserRepo) UpdateIdentity(context.Context, *userdomain.UserIdentity) error {
+	return nil
+}
 func (r *mockUserRepo) CreateIdentity(ctx context.Context, identity *userdomain.UserIdentity) error {
 	return nil
 }

@@ -249,6 +249,10 @@ func (r *mockUserRepo) ReplaceIdentities(ctx context.Context, userID string, ide
 	return nil
 }
 
+func (r *mockUserRepo) UpdateIdentity(context.Context, *userdomain.UserIdentity) error {
+	return nil
+}
+
 func (r *mockUserRepo) CreateIdentity(ctx context.Context, identity *userdomain.UserIdentity) error {
 	if r.createIdentityFn != nil {
 		return r.createIdentityFn(ctx, identity)

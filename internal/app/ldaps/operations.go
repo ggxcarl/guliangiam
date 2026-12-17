@@ -215,8 +215,7 @@ func (s Service) upsertLDAPUser(ctx context.Context, orgID, ldapProviderID strin
 	if existingUser != nil {
 		wasDeactivated := !existingUser.CanLogin()
 		existingUser.Profile.DisplayName = mu.DisplayName
-		existingUser.Profile.Email = mu.Email
-		existingUser.Profile.Phone = mu.Phone
+		existingUser.Profile.ApplyProvisionedContacts(mu.Email, mu.Phone)
 		existingUser.Profile.FirstName = mu.GivenName
 		existingUser.Profile.LastName = mu.Surname
 
