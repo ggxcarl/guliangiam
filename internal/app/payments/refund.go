@@ -502,7 +502,35 @@ func refundTerminal(state string) bool {
 }
 
 func (r *RefundOrchestrator) queryExistingRefund(ctx context.Context, prepared *PreparedRefund, finalize refundFinalizeFunc) (*domain.Refund, error) {
+	outcome, err := r.queryExistingRefundOutcome(ctx, prepared, finalize)
+	if err != nil {
+		// Preserve the existing manual retry response: an unresolved provider
+		// result still carries the current processing refund alongside 503.
+		if prepared != nil {
+			return prepared.Refund, err
+		}
+		return nil, err
+	}
+	if outcome == nil || outcome.Refund == nil {
+		return nil, apperrors.NewInternal("refund query finalize returned no current refund")
+	}
+	// Preserve the manual query/retry contract: a concurrent finalizer's
+	// current state is returned successfully. Only the initial channel-call
+	// path turns a lost late-result CAS into 412.
+	return outcome.Refund, nil
+}
+
+// queryExistingRefundOutcome is shared by manual retries and the background
+// recovery scanner. Applied=false is not an error here: the caller decides
+// whether a lost CAS should become HTTP 412 or an idempotent skip.
+func (r *RefundOrchestrator) queryExistingRefundOutcome(ctx context.Context, prepared *PreparedRefund, finalize refundFinalizeFunc) (*FinalizeRefundOutcome, error) {
+	if prepared == nil || prepared.Refund == nil || prepared.Locked == nil {
+		return nil, apperrors.NewInternal("refund query requires the refund and payment projection")
+	}
 	refund, locked := prepared.Refund, prepared.Locked
+	if r.Registry == nil {
+		return nil, domain.ErrChannelUnavailable
+	}
 	gw, ok := r.Registry.Get(locked.Provider)
 	if !ok {
 		return nil, domain.ErrChannelUnavailable
@@ -512,13 +540,13 @@ func (r *RefundOrchestrator) queryExistingRefund(ctx context.Context, prepared *
 		OutRefundNo: refund.OutRefundNo, ChannelRefundNo: refund.ChannelRefundNo, Amount: refund.Amount,
 	})
 	if chErr != nil || result == nil {
-		return refund, apperrors.NewUnavailable("refund is processing; query provider result before retrying")
+		return nil, apperrors.NewUnavailable("refund is processing; query provider result before retrying")
 	}
 	if result.Amount == nil {
-		return refund, apperrors.NewUnavailable("provider refund query did not report the refund amount")
+		return nil, apperrors.NewUnavailable("provider refund query did not report the refund amount")
 	}
 	if !amountsEqual(refund.Amount, *result.Amount) {
-		return refund, apperrors.NewUnavailable("provider refund query amount does not match local refund")
+		return nil, apperrors.NewUnavailable("provider refund query amount does not match local refund")
 	}
 	if result.ChannelRefundNo != "" {
 		refund.ChannelRefundNo = result.ChannelRefundNo
@@ -535,14 +563,17 @@ func (r *RefundOrchestrator) queryExistingRefund(ctx context.Context, prepared *
 		refund.CompletedAt = &now
 		setRefundError(refund, result.ErrorCode, "provider query reported failed refund")
 	default:
-		return refund, apperrors.NewUnavailable("refund is still processing at provider")
+		return nil, apperrors.NewUnavailable("refund is still processing at provider")
 	}
 	refund.UpdatedAt = now
 	outcome, err := finalize(ctx, refund.OrganizationID, refund, domain.RefundStateProcessing)
 	if err != nil {
 		return nil, err
 	}
-	return outcome.Refund, nil
+	if outcome == nil || outcome.Refund == nil {
+		return nil, apperrors.NewInternal("refund query finalize returned no current refund")
+	}
+	return outcome, nil
 }
 
 type refundFinalizeFunc func(ctx context.Context, organizationID string, refund *domain.Refund, fromState string) (*FinalizeRefundOutcome, error)

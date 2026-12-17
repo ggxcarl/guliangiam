@@ -158,6 +158,19 @@ func (r RefundsRepository) TransitionStateFrom(ctx context.Context, ref *domain.
 	return false, nil
 }
 
+// ListProcessingAfter is the MySQL recovery-scanner capability. MySQL has no
+// RLS, so this method is only reached from the explicit system background UoW;
+// every subsequent payment read and CAS still carries organization_id.
+func (r RefundsRepository) ListProcessingAfter(ctx context.Context, afterID string, limit int) ([]*domain.Refund, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	if afterID == "" {
+		afterID = "00000000-0000-0000-0000-000000000000"
+	}
+	return r.list(ctx, refundListProcessingAfter, afterID, limit)
+}
+
 func (r RefundsRepository) ListByPayment(ctx context.Context, paymentID string) ([]*domain.Refund, error) {
 	return r.list(ctx, refundListByPayment, paymentID)
 }

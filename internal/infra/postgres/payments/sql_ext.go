@@ -183,6 +183,18 @@ const (
 		 WHERE id=$1::uuid
 		   AND organization_id=guliangiam.resolve_org_id($2)
 	`
+	RefundListProcessingAfter = `
+		SELECT id, organization_id, payment_id, out_refund_no,
+		       channel, amount, currency, reason, state,
+		       channel_refund_no, error_code, error_message,
+		       requested_at, completed_at, created_at, updated_at, revision
+		  FROM "guliangiam".pay_refunds
+		 WHERE state = 'processing'
+		   AND deleted_at IS NULL
+		   AND id > COALESCE(NULLIF($1, '')::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+		 ORDER BY id ASC
+		 LIMIT $2
+	`
 	RefundListByPayment = `
 		SELECT id, organization_id, payment_id, out_refund_no,
 		       channel, amount, currency, reason, state,

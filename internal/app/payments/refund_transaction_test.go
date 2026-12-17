@@ -66,7 +66,9 @@ func (r *recordingRefundTransactions) FinalizeRefund(_ context.Context, _ string
 		return nil, errors.New("commit result unknown")
 	}
 	refund.Revision++
-	r.prepared.Refund = refund
+	if r.prepared != nil {
+		r.prepared.Refund = refund
+	}
 	return &FinalizeRefundOutcome{Refund: refund, Applied: true}, nil
 }
 

@@ -148,6 +148,7 @@ func wireTransport(
 	idvStoreService idvapp.Service,
 	scopeAuthorizer scopeauthorizer.ScopeAuthorizer,
 	unitOfWork appuow.UnitOfWork,
+	paymentGatewayRegistry *apppayments.GatewayRegistry,
 ) TransportHandlers {
 	wellknownHandler := wellknowntransport.Handler{
 		JWKSManager:        appkeys.NewJWKSViewProvider(jwksProvider),
@@ -170,7 +171,9 @@ func wireTransport(
 	}
 
 	// Charge 编排运行期接线（OPEN-API-71）：渠道激活校验 + 状态门禁 + 渠道调用。
-	paymentGatewayRegistry := InitGatewayRegistry()
+	if paymentGatewayRegistry == nil {
+		paymentGatewayRegistry = InitGatewayRegistry()
+	}
 	paymentChargeOrchestrator := apppayments.NewChargeOrchestrator(
 		clock.SystemClock{}, platformuuid.V7Generator{},
 		paymentsRepo,

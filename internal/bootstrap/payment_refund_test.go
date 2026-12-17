@@ -16,6 +16,7 @@ import (
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	domainpayments "github.com/guliangiam/guliangiam/internal/domain/payments"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -272,6 +273,60 @@ func TestRefundExecutor_FinalizeBranchesAndMarkFailed(t *testing.T) {
 		assert.Equal(t, "TIMEOUT", *refund.ErrorCode)
 		assert.Equal(t, 1, refunds.transitions)
 	})
+}
+
+type recoveryScopeRefunds struct {
+	domainpayments.RefundsRepo
+	scannedScope tenantctx.TenantScope
+}
+
+func (r *recoveryScopeRefunds) ListProcessingAfter(ctx context.Context, _ string, _ int) ([]*domainpayments.Refund, error) {
+	r.scannedScope = tenantctx.TenantScopeFromContext(ctx)
+	return []*domainpayments.Refund{}, nil
+}
+
+type recoveryScopePayments struct {
+	domainpayments.Repository
+	readScope tenantctx.TenantScope
+}
+
+func (r *recoveryScopePayments) GetByIDForOrganization(ctx context.Context, _, _ string) (*domainpayments.Payment, error) {
+	r.readScope = tenantctx.TenantScopeFromContext(ctx)
+	return &domainpayments.Payment{}, nil
+}
+
+type recoveryScopeTx struct {
+	appuow.UnitOfWork
+	refunds  *recoveryScopeRefunds
+	payments *recoveryScopePayments
+}
+
+func (tx recoveryScopeTx) Refunds() domainpayments.RefundsRepo { return tx.refunds }
+func (tx recoveryScopeTx) Payments() domainpayments.Repository { return tx.payments }
+
+func TestRefundRecoveryUoW_UsesSystemScanAndStrictPaymentRead(t *testing.T) {
+	refunds := &recoveryScopeRefunds{}
+	payments := &recoveryScopePayments{}
+	uow := &fakeRefundUow{tx: recoveryScopeTx{refunds: refunds, payments: payments}}
+	adapter := refundRecoveryUoW{uow: uow}
+
+	_, err := adapter.ListProcessingRefunds(context.Background(), "cursor", 50)
+	require.NoError(t, err)
+	assert.Equal(t, tenantctx.TenantFilterSystem, refunds.scannedScope.Mode)
+	assert.Empty(t, refunds.scannedScope.OrganizationID)
+
+	_, err = adapter.PaymentForRefundRecovery(context.Background(), "pay-1", "org-1")
+	require.NoError(t, err)
+	assert.Equal(t, tenantctx.TenantFilterStrict, payments.readScope.Mode)
+	assert.Equal(t, "org-1", payments.readScope.OrganizationID)
+	assert.Equal(t, 1, uow.maxOpen)
+}
+
+func TestRefundRecoveryUoW_FailsClosedWithoutScanner(t *testing.T) {
+	adapter := refundRecoveryUoW{uow: &fakeRefundUow{tx: lifecycleTx{refunds: &lifecycleRefunds{}}}}
+	_, err := adapter.ListProcessingRefunds(context.Background(), "", 50)
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeUnimplemented, apperrors.FromError(err).Code)
 }
 
 func TestRefundExecutor_PropagatesLockError(t *testing.T) {

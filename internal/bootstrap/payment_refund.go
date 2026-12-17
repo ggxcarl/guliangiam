@@ -9,6 +9,7 @@ import (
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/platform/middleware"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
 )
 
@@ -163,4 +164,59 @@ func (e refundExecutor) MarkRefundFailed(ctx context.Context, organizationID str
 	refund.UpdatedAt = now
 	_, err := e.FinalizeRefund(ctx, organizationID, refund, fromState)
 	return err
+}
+
+// refundRecoveryUoW resolves the optional global scanner inside a system
+// transaction. The payment read uses the refund organization's strict scope;
+// every call commits/rolls back before the provider query starts.
+type refundRecoveryUoW struct {
+	uow appuow.UnitOfWork
+}
+
+var _ apppayments.RefundRecoveryUoW = refundRecoveryUoW{}
+
+func (u refundRecoveryUoW) ListProcessingRefunds(ctx context.Context, afterID string, limit int) ([]*domainpayments.Refund, error) {
+	var out []*domainpayments.Refund
+	err := u.uow.WithinTransaction(tenantctx.System(ctx), func(txCtx context.Context, tx appuow.UnitOfWork) error {
+		provider, ok := tx.(interface {
+			Refunds() domainpayments.RefundsRepo
+		})
+		if !ok {
+			return apperrors.NewInternal("refund recovery unavailable: transaction lacks refunds repository")
+		}
+		scanner, ok := provider.Refunds().(apppayments.RefundRecoveryScanner)
+		if !ok {
+			return apperrors.NewUnimplemented("refund recovery scanner is not supported by this storage driver")
+		}
+		items, err := scanner.ListProcessingAfter(txCtx, afterID, limit)
+		if err != nil {
+			return err
+		}
+		out = items
+		return nil
+	})
+	return out, err
+}
+
+func (u refundRecoveryUoW) PaymentForRefundRecovery(ctx context.Context, paymentID, organizationID string) (*domainpayments.Payment, error) {
+	if organizationID == "" {
+		return nil, apperrors.NewInvalidArgument("refund recovery requires a non-empty organization")
+	}
+	ctx = tenantctx.WithTenantScope(ctx, organizationID, "", tenantctx.TenantFilterStrict)
+	var out *domainpayments.Payment
+	err := u.uow.WithinTransaction(ctx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+		provider, ok := tx.(interface {
+			Payments() domainpayments.Repository
+		})
+		if !ok {
+			return apperrors.NewInternal("refund recovery unavailable: transaction lacks payments repository")
+		}
+		payment, err := provider.Payments().GetByIDForOrganization(txCtx, paymentID, organizationID)
+		if err != nil {
+			return err
+		}
+		out = payment
+		return nil
+	})
+	return out, err
 }

@@ -9,6 +9,7 @@ import (
 	domain "github.com/guliangiam/guliangiam/internal/domain/payments"
 	"github.com/guliangiam/guliangiam/internal/infra/postgres/shared"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -144,6 +145,20 @@ func (r RefundsRepository) TransitionStateFrom(ctx context.Context, ref *domain.
 		return false, apperrors.NewRevisionMismatch("refund", current.Revision)
 	}
 	return false, nil
+}
+
+// ListProcessingAfter implements app.RefundRecoveryScanner. It is intentionally
+// not part of domain.RefundsRepo: only the background recovery composition
+// needs global system-scope pagination.
+func (r RefundsRepository) ListProcessingAfter(ctx context.Context, afterID string, limit int) ([]*domain.Refund, error) {
+	scope := tenantctx.TenantScopeFromContext(ctx)
+	if scope.Mode != tenantctx.TenantFilterSystem && scope.Mode != tenantctx.TenantFilterSuperAdmin {
+		return nil, apperrors.NewForbidden("global refund recovery scan requires system tenant scope")
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	return r.list(ctx, RefundListProcessingAfter, afterID, limit)
 }
 
 func (r RefundsRepository) ListByPayment(ctx context.Context, paymentID string) ([]*domain.Refund, error) {

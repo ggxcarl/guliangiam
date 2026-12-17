@@ -45,6 +45,8 @@ type commerceWorkers struct {
 	PaymentsCallbackReceipts domainpayments.CallbackReceiptsRepo
 	PaymentsRepo             domainpayments.Repository
 	PaymentsChannelConfigs   domainpayments.ChannelConfigsRepo
+	PaymentGatewayRegistry   *apppayments.GatewayRegistry
+	RefundRecovery           *apppayments.RefundRecoveryWorker
 	LDAPSync                 *appldapsync.Service
 	ProviderConsistency      *appproviders.ConsistencyWorker
 }
@@ -95,6 +97,7 @@ func wireCommerceWorkers(
 	clockProvider clock.Clock,
 	uuidGenerator platformuuid.Generator,
 	workersCtx context.Context,
+	paymentGatewayRegistry *apppayments.GatewayRegistry,
 ) commerceWorkers {
 	// ── metering AggregateWorker ──────────────────────────────────────────
 	// 周期性扫 metering_events → 幂等 RefreshAggregate 入 metering_aggregates。
@@ -142,9 +145,16 @@ func wireCommerceWorkers(
 		5*time.Minute, 10,
 	)
 	var providerConsistencyWorker *appproviders.ConsistencyWorker
+	var refundRecoveryWorker *apppayments.RefundRecoveryWorker
 	if pool != nil {
 		paymentsQueryWorker.Start(workersCtx)
 		paymentsReconWorker.Start(workersCtx)
+
+		refundExecutor := refundExecutor{uow: unitOfWork, registry: paymentGatewayRegistry}
+		refundRecoveryWorker = apppayments.NewRefundRecoveryWorker(
+			nil, paymentsRepo, paymentGatewayRegistry, refundExecutor, clockProvider, 50,
+		).WithUoW(refundRecoveryUoW{uow: unitOfWork})
+		refundRecoveryWorker.Start(workersCtx)
 
 		providerConsistencyWorker = appproviders.NewConsistencyWorker(
 			infrapgproviders.NewRepository(infrapg.NewInstrumentedDBTX(pool)),
@@ -207,6 +217,8 @@ func wireCommerceWorkers(
 		PaymentsCallbackReceipts: paymentsCallbackRepo,
 		PaymentsRepo:             paymentsRepo,
 		PaymentsChannelConfigs:   paymentsChannelConfigRepo,
+		PaymentGatewayRegistry:   paymentGatewayRegistry,
+		RefundRecovery:           refundRecoveryWorker,
 		LDAPSync:                 ldapSyncService,
 		ProviderConsistency:      providerConsistencyWorker,
 	}
