@@ -157,6 +157,11 @@ func (w *RefundRecoveryWorker) tick(ctx context.Context) error {
 	if batch <= 0 {
 		batch = 50
 	}
+	// Keep the worker's short-page decision identical to both repositories,
+	// which clamp oversized limits to 500.
+	if batch > 500 {
+		batch = 500
+	}
 	maxBatches := w.MaxBatchesPerTick
 	if maxBatches <= 0 {
 		maxBatches = 20
@@ -239,8 +244,9 @@ func (w *RefundRecoveryWorker) recoverOne(ctx context.Context, refund *domain.Re
 	if payment.Provider != refund.Channel {
 		return apperrors.NewConflict("refund channel does not match payment provider")
 	}
-	if payment.Currency != "" && refund.Currency != "" && !strings.EqualFold(payment.Currency, refund.Currency) {
-		return apperrors.NewConflict("refund currency does not match payment currency")
+	if strings.TrimSpace(payment.Currency) == "" || strings.TrimSpace(refund.Currency) == "" ||
+		!strings.EqualFold(strings.TrimSpace(payment.Currency), strings.TrimSpace(refund.Currency)) {
+		return apperrors.NewConflict("refund and payment currencies must both be present and match")
 	}
 	if strings.TrimSpace(payment.OutOrderId) == "" && strings.TrimSpace(payment.ChannelOrderNo) == "" {
 		return apperrors.NewUnavailable("payment lacks both merchant and channel order references")
@@ -257,7 +263,7 @@ func (w *RefundRecoveryWorker) recoverOne(ctx context.Context, refund *domain.Re
 	// Keep the final CAS in the same strict tenant scope as the payment read.
 	// The scan context is system, and reusing it here would make the PG UoW
 	// run the refund UPDATE without the target organization's RLS GUC.
-	outcome, err := orch.queryExistingRefundOutcome(orgCtx, prepared, w.tx.FinalizeRefund)
+	outcome, _, err := orch.queryExistingRefundOutcome(orgCtx, prepared, w.tx.FinalizeRefund)
 	if err != nil {
 		return err
 	}

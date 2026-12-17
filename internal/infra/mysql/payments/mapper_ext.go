@@ -98,13 +98,14 @@ func scanCallbackReceipt(sc scannable) (*domain.CallbackReceipt, error) {
 func scanRefund(sc scannable) (*domain.Refund, error) {
 	var ref domain.Refund
 	var amount domain.Amount
+	var reason sql.NullString
 	var channelRefundNo sql.NullString
 	var errorCode sql.NullString
 	var errorMessage sql.NullString
 	var completedAt sql.NullTime
 	err := sc.Scan(
 		&ref.ID, &ref.OrganizationID, &ref.PaymentID, &ref.OutRefundNo,
-		&ref.Channel, &amount, &ref.Currency, &ref.Reason,
+		&ref.Channel, &amount, &ref.Currency, &reason,
 		&ref.State, &channelRefundNo, &errorCode, &errorMessage,
 		&ref.RequestedAt, &completedAt, &ref.CreatedAt, &ref.UpdatedAt, &ref.Revision,
 	)
@@ -112,6 +113,9 @@ func scanRefund(sc scannable) (*domain.Refund, error) {
 		return nil, err
 	}
 	ref.Amount = amount.Float64()
+	if reason.Valid {
+		ref.Reason = reason.String
+	}
 	if channelRefundNo.Valid {
 		ref.ChannelRefundNo = channelRefundNo.String
 	}

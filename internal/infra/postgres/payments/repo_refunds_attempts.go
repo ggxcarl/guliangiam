@@ -26,16 +26,19 @@ var _ domain.RefundsRepo = RefundsRepository{}
 func (r RefundsRepository) scanRefund(sc interface{ Scan(...interface{}) error }) (*domain.Refund, error) {
 	var ref domain.Refund
 	var amount domain.Amount
-	var channelRefundNo, errorCode, errorMessage *string
+	var reason, channelRefundNo, errorCode, errorMessage *string
 	var completedAt *time.Time
 	err := sc.Scan(
 		&ref.ID, &ref.OrganizationID, &ref.PaymentID, &ref.OutRefundNo,
-		&ref.Channel, &amount, &ref.Currency, &ref.Reason,
+		&ref.Channel, &amount, &ref.Currency, &reason,
 		&ref.State, &channelRefundNo, &errorCode, &errorMessage,
 		&ref.RequestedAt, &completedAt, &ref.CreatedAt, &ref.UpdatedAt, &ref.Revision,
 	)
 	if err != nil {
 		return nil, err
+	}
+	if reason != nil {
+		ref.Reason = *reason
 	}
 	ref.Amount = amount.Float64()
 	if channelRefundNo != nil {

@@ -320,6 +320,19 @@ func TestExecuteWithTransactions_QueryAmountMismatchDoesNotConverge(t *testing.T
 	assert.Zero(t, tx.finalizeCalls)
 }
 
+func TestQueryExistingRefund_FinalizeErrorReturnsNoRefund(t *testing.T) {
+	refund := &domain.Refund{ID: "refund-1", OrganizationID: "org-1", State: domain.RefundStateProcessing, Amount: 20}
+	locked := &domain.LockedPayment{Provider: "stripe"}
+	tx := &recordingRefundTransactions{finalizeErr: errors.New("commit result unknown")}
+	gw := &queryOnlyRefundGateway{queryState: domain.AttemptStateSucceeded}
+	reg := NewGatewayRegistry()
+	reg.Register("stripe", gw)
+	o := &RefundOrchestrator{Clock: clock.SystemClock{}, Registry: reg}
+	out, err := o.queryExistingRefund(context.Background(), &PreparedRefund{Refund: refund, Locked: locked}, tx.FinalizeRefund)
+	require.Error(t, err)
+	assert.Nil(t, out, "finalize errors historically returned no refund value")
+}
+
 func TestExecuteWithTransactions_ProcessingRetryQuerySuccessPersistsCompletionAndClearsError(t *testing.T) {
 	code, message := "TIMEOUT", "timeout"
 	refund := &domain.Refund{

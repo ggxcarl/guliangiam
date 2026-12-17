@@ -152,15 +152,19 @@ func TestRefundRecoveryWorker_QueryErrorLeavesProcessing(t *testing.T) {
 
 func TestRefundRecoveryWorker_RejectsMismatchedPaymentBeforeQuery(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		mutate func(*domain.Payment)
+		name           string
+		mutate         func(*domain.Payment)
+		refundCurrency string
 	}{
-		{name: "channel", mutate: func(p *domain.Payment) { p.Provider = "alipay" }},
-		{name: "currency", mutate: func(p *domain.Payment) { p.Currency = "CNY" }},
-		{name: "order references", mutate: func(p *domain.Payment) { p.OutOrderId = "" }},
+		{name: "channel", mutate: func(p *domain.Payment) { p.Provider = "alipay" }, refundCurrency: "USD"},
+		{name: "currency", mutate: func(p *domain.Payment) { p.Currency = "CNY" }, refundCurrency: "USD"},
+		{name: "empty payment currency", mutate: func(p *domain.Payment) { p.Currency = "" }, refundCurrency: "USD"},
+		{name: "empty refund currency", mutate: func(_ *domain.Payment) {}, refundCurrency: ""},
+		{name: "order references", mutate: func(p *domain.Payment) { p.OutOrderId = "" }, refundCurrency: "USD"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			refund := recoveryRefund("01-refund", "org-1", "pay-1", 20)
+			refund.Currency = tc.refundCurrency
 			scanner := &recoveryScanner{batches: map[string][]*domain.Refund{"": {refund}}}
 			payment := &domain.Payment{ID: "pay-1", OrganizationID: "org-1", Provider: "stripe", Currency: "USD", OutOrderId: "order-1"}
 			tc.mutate(payment)
@@ -237,6 +241,17 @@ func (r *casLossRefundTransactions) FinalizeRefund(_ context.Context, _ string, 
 	r.finalizeCalls++
 	r.finalizeFromStates = append(r.finalizeFromStates, fromState)
 	return &FinalizeRefundOutcome{Refund: r.current, Applied: false}, nil
+}
+
+func TestRefundRecoveryWorker_ClampsBatchSizeLikeRepositories(t *testing.T) {
+	scanner := &recoveryScanner{batches: map[string][]*domain.Refund{"": {}}}
+	payments := recoveryPayments{repo: &recoveryPaymentRepo{payments: map[string]*domain.Payment{}}}
+	gw := &queryOnlyRefundGateway{queryState: domain.AttemptStateSucceeded}
+	w := recoveryWorker(scanner, payments, gw, &recordingRefundTransactions{})
+	w.BatchSize = 1000
+	require.NoError(t, w.tick(context.Background()))
+	assert.Equal(t, []int{500}, scanner.limits)
+	assert.Empty(t, w.cursor)
 }
 
 func TestRefundRecoveryWorker_CursorContinuesAcrossTicksUntilEnd(t *testing.T) {

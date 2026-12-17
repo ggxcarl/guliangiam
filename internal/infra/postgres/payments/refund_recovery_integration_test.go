@@ -82,8 +82,21 @@ VALUES ($1::uuid, $2::uuid, 'refund recovery payment', 'stripe', 'one-time', '[]
 		}
 		require.NoError(t, repo.Create(ctx, refund))
 	}
-
+	// reason is nullable in the declared schema. Historical rows may contain
+	// NULL even though new writes normally store ''; the recovery projection
+	// must coalesce it instead of failing the entire page scan.
+	_, err = pool.Exec(ctx, `UPDATE guliangiam.pay_refunds SET reason = NULL WHERE id = $1::uuid`, refundA)
+	require.NoError(t, err)
 	systemCtx := tenantctx.System(ctx)
+	nullReasonPage, err := repo.ListProcessingAfter(systemCtx, "", 10)
+	require.NoError(t, err)
+	require.Len(t, nullReasonPage, 2)
+	for _, item := range nullReasonPage {
+		if item.ID == refundA {
+			assert.Empty(t, item.Reason)
+		}
+	}
+
 	firstPage, err := repo.ListProcessingAfter(systemCtx, "", 1)
 	require.NoError(t, err)
 	require.Len(t, firstPage, 1)
