@@ -671,6 +671,105 @@ func TestRevokeToken_WriteDatabaseErrorDoesNotReportSuccess(t *testing.T) {
 	}
 }
 
+func TestRevokeToken_WritesProtocolAuditAndOutboxOnlyForActualRevocation(t *testing.T) {
+	for _, refresh := range []bool{false, true} {
+		name := "access"
+		if refresh {
+			name = "refresh"
+		}
+		t.Run(name, func(t *testing.T) {
+			uow := newRevocationTestUOW()
+			const raw = "audited-token-value"
+			tokenHash := hashTokenValueForRevocation(raw)
+			tokenID := "token-audit-1"
+			if refresh {
+				tokenID = "refresh-audit-1"
+				uow.tokenRepo.refreshByHash = map[string]*tokendomain.RefreshToken{
+					tokenHash: {
+						ID: tokenID, OrganizationID: testOrgID, ApplicationID: testAppID,
+						UserID: testUserID, RefreshTokenHash: tokenHash,
+					},
+				}
+			} else {
+				uow.tokenRepo.tokensByHash = map[string]*tokendomain.Token{
+					tokenHash: {
+						ID: tokenID, OrganizationID: testOrgID, ApplicationID: testAppID,
+						UserID: testUserID, TokenHash: tokenHash,
+					},
+				}
+			}
+			svc := newRevocationTestService(uow)
+			command := RevokeTokenCommand{Token: raw, ClientID: "test-client-id"}
+			require.NoError(t, svc.RevokeToken(context.Background(), command))
+
+			records := uow.AuditRecords()
+			require.Len(t, records, 1)
+			assert.Equal(t, "protocol.token.revoked", records[0].Action)
+			assert.Equal(t, "protocol", records[0].Surface)
+			assert.Equal(t, testOrgID, records[0].OrganizationID)
+			assert.Empty(t, records[0].ActorID)
+			assert.Equal(t, tokenID, records[0].ResourceID)
+			assert.Equal(t, testAppID, records[0].Metadata["applicationId"])
+			assert.Equal(t, "test-client-id", records[0].Metadata["clientId"])
+			assert.Equal(t, testUserID, records[0].Metadata["userId"])
+			assert.NotContains(t, records[0].Metadata, "token")
+			assert.NotContains(t, records[0].Metadata, "tokenHash")
+
+			events := uow.AuditEvents()
+			require.Len(t, events, 1)
+			assert.Equal(t, "protocol.token.revoked", events[0].EventType)
+			assert.Equal(t, tokenID, events[0].AggregateID)
+			assert.NotContains(t, string(events[0].Payload), raw)
+			assert.NotContains(t, string(events[0].Payload), tokenHash)
+
+			require.NoError(t, svc.RevokeToken(context.Background(), command), "repeat revoke stays idempotent")
+			assert.Len(t, uow.AuditRecords(), 1, "repeat revoke must not duplicate the security event")
+			assert.Len(t, uow.AuditEvents(), 1)
+		})
+	}
+}
+
+func TestRevokeToken_UnknownAndForeignTokensDoNotWriteAudit(t *testing.T) {
+	for _, foreign := range []bool{false, true} {
+		uow := newRevocationTestUOW()
+		if foreign {
+			tokenHash := hashTokenValueForRevocation("foreign-token")
+			uow.tokenRepo.tokensByHash = map[string]*tokendomain.Token{
+				tokenHash: {ID: "foreign", OrganizationID: "other-org", ApplicationID: "other-app"},
+			}
+		}
+		raw := "unknown-token"
+		if foreign {
+			raw = "foreign-token"
+		}
+		require.NoError(t, newRevocationTestService(uow).RevokeToken(context.Background(), RevokeTokenCommand{
+			Token: raw, ClientID: "test-client-id",
+		}))
+		assert.Empty(t, uow.AuditRecords())
+		assert.Empty(t, uow.AuditEvents())
+	}
+}
+
+func TestRevokeToken_AuditFailureIsReturned(t *testing.T) {
+	for _, outbox := range []bool{false, true} {
+		uow := newRevocationTestUOW()
+		tokenHash := hashTokenValueForRevocation("audit-failure-token")
+		uow.tokenRepo.tokensByHash = map[string]*tokendomain.Token{
+			tokenHash: {ID: "token-audit-failure", OrganizationID: testOrgID, ApplicationID: testAppID},
+		}
+		if outbox {
+			uow.SetAuditOutboxError(errors.New("audit outbox unavailable"))
+		} else {
+			uow.SetAuditRecordsError(errors.New("audit records unavailable"))
+		}
+
+		err := newRevocationTestService(uow).RevokeToken(context.Background(), RevokeTokenCommand{
+			Token: "audit-failure-token", ClientID: "test-client-id",
+		})
+		require.Error(t, err)
+	}
+}
+
 func TestRevokeToken_ClientLookupDatabaseErrorIsNotInvalidClient(t *testing.T) {
 	uow := newRevocationTestUOW()
 	uow.appRepo.getByClientIDErr = errors.New("application database unavailable")

@@ -14,6 +14,7 @@ import (
 	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	platformcrypto "github.com/guliangiam/guliangiam/internal/platform/crypto"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	audit "github.com/guliangiam/guliangiam/internal/platform/outbox/providers/audit"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
 
@@ -105,11 +106,15 @@ func (s *Service) RevokeToken(ctx context.Context, command RevokeTokenCommand) e
 				}
 				// Verify the token belongs to this client's application.
 				if token.OrganizationID == app.OrganizationID && token.ApplicationID == app.ID {
+					alreadyRevoked := token.RevokedAt != nil
 					if revokeErr := tx.Tokens().Revoke(ctx, token.ID, now); revokeErr != nil {
 						if tokenLookupNotFound(revokeErr) {
 							return nil
 						}
 						return revocationStoreError(revokeErr, "revoke access token")
+					}
+					if !alreadyRevoked {
+						return s.embedTokenRevocationAudit(ctx, tx, app, token.ID, token.UserID, "access_token")
 					}
 					return nil
 				}
@@ -123,6 +128,7 @@ func (s *Service) RevokeToken(ctx context.Context, command RevokeTokenCommand) e
 					return revocationStoreError(lookupErr, "look up refresh token for revocation")
 				}
 				if refreshToken.OrganizationID == app.OrganizationID && refreshToken.ApplicationID == app.ID {
+					alreadyRevoked := refreshToken.RevokedAt != nil
 					if revokeErr := tx.Tokens().RevokeRefresh(ctx, refreshToken.ID, now); revokeErr != nil {
 						// RevokeRefresh also serves rotation, where losing the race
 						// means reuse. At this endpoint the row is already revoked,
@@ -131,6 +137,9 @@ func (s *Service) RevokeToken(ctx context.Context, command RevokeTokenCommand) e
 							return nil
 						}
 						return revocationStoreError(revokeErr, "revoke refresh token")
+					}
+					if !alreadyRevoked {
+						return s.embedTokenRevocationAudit(ctx, tx, app, refreshToken.ID, refreshToken.UserID, oauthRefreshToken)
 					}
 				}
 				return nil
@@ -168,6 +177,29 @@ func revocationStoreError(err error, operation string) error {
 		return err
 	}
 	return apperrors.WrapInternal(err, operation)
+}
+
+func (s *Service) embedTokenRevocationAudit(
+	ctx context.Context,
+	tx appuow.UnitOfWork,
+	app *applicationdomain.Application,
+	tokenID, userID, tokenType string,
+) error {
+	return s.embedAuditEvent(
+		tx, ctx,
+		"", "", "protocol", "", "",
+		app.OrganizationID, "",
+		"protocol.token.revoked", "token", tokenID,
+		"token", audit.EventProtocolTokenRevoked,
+		map[string]any{
+			"orgId":         app.OrganizationID,
+			"applicationId": app.ID,
+			"clientId":      app.ClientID,
+			"userId":        userID,
+			"tokenId":       tokenID,
+			"tokenType":     tokenType,
+		},
+	)
 }
 
 func hashTokenValueForRevocation(token string) string {

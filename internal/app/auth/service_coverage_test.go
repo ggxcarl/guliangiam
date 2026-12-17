@@ -212,7 +212,12 @@ func (r *testTokenRepository) Revoke(ctx context.Context, id string, revokedAt t
 		return r.revokeErr
 	}
 	if r.tokens != nil {
-		if t, ok := r.tokens[id]; ok {
+		if t, ok := r.tokens[id]; ok && t.RevokedAt == nil {
+			t.RevokedAt = &revokedAt
+		}
+	}
+	for _, t := range r.tokensByHash {
+		if t.ID == id && t.RevokedAt == nil {
 			t.RevokedAt = &revokedAt
 		}
 	}
