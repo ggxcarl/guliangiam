@@ -80,6 +80,36 @@ func TestCallbackReceiptsRepository_OrganizationLookupAndCAS(t *testing.T) {
 	}
 }
 
+func TestRefundsRepository_LockPaymentForRefundScansChannelOrderNo(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		channelOrderNo any
+		want           string
+	}{
+		{name: "provider order number", channelOrderNo: "pi_1", want: "pi_1"},
+		{name: "null provider order number", channelOrderNo: nil, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newMockDB(t)
+			defer db.Close()
+			mock.ExpectQuery(regexp.QuoteMeta(refundLockPayment)).
+				WithArgs("pay-1").
+				WillReturnRows(sqlmock.NewRows([]string{
+					"refunded_amount", "refunding_amount", "price", "status",
+					"provider", "out_order_id", "channel_order_no", "currency",
+				}).AddRow("0.10", "0.20", "100.0000", domain.StateSucceeded, "stripe", "order-1", tc.channelOrderNo, "USD"))
+			locked, err := NewRefundsRepository(db).LockPaymentForRefund(context.Background(), "pay-1")
+			require.NoError(t, err)
+			assert.Equal(t, 0.1, locked.RefundedAmount)
+			assert.Equal(t, 0.2, locked.RefundingAmount)
+			assert.Equal(t, 100.0, locked.Price)
+			assert.Equal(t, "order-1", locked.OutTradeNo)
+			assert.Equal(t, tc.want, locked.ChannelOrderNo)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 func TestRefundsRepository_TransitionStateFrom_ZeroRowsClassification(t *testing.T) {
 	columns := []string{"id", "organization_id", "payment_id", "out_refund_no", "channel", "amount", "currency", "reason", "state", "channel_refund_no", "error_code", "error_message", "requested_at", "completed_at", "created_at", "updated_at", "revision"}
 	now := time.Now()

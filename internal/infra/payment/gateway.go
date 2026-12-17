@@ -24,6 +24,41 @@ type KeyedRefunder interface {
 	RefundWithOutRefundNo(ctx context.Context, outTradeNo string, refundAmount float64, refundReason, outRefundNo string) (*RefundResult, error)
 }
 
+// RefundQuerier is implemented by gateways that can recover a refund by its
+// unique business refund number. Implementations must verify both the refund
+// number and the original payment association; amount-only matching is unsafe
+// for multiple partial refunds.
+type RefundQuerier interface {
+	QueryRefundByOutRefundNo(ctx context.Context, req RefundQueryRequest) (*RefundResult, error)
+}
+
+// RequestRefunder receives both merchant and channel order references. It is
+// used by channels such as Alipay/WeChat that address a trade by out_trade_no
+// even after query callbacks have learned the provider transaction id.
+type RequestRefunder interface {
+	RefundWithRequest(ctx context.Context, req RefundRequest) (*RefundResult, error)
+}
+
+// RefundRequest identifies a payment and one unique refund intent.
+type RefundRequest struct {
+	OutTradeNo      string
+	ChannelOrderNo  string
+	OutRefundNo     string
+	ChannelRefundNo string
+	Amount          float64
+	Reason          string
+}
+
+// RefundQueryRequest identifies one local refund. ChannelOrderNo is the
+// provider's order/payment id and may be required by some channels.
+type RefundQueryRequest struct {
+	OutTradeNo      string
+	ChannelOrderNo  string
+	OutRefundNo     string
+	ChannelRefundNo string
+	Amount          float64
+}
+
 // PaymentURLResult contains the result of creating a payment.
 type PaymentURLResult struct {
 	PaymentURL string // URL to redirect user for payment
@@ -39,8 +74,9 @@ type PaymentStatusResult struct {
 
 // RefundResult contains the result of a refund.
 type RefundResult struct {
-	RefundNo string // refund transaction number
-	Status   string // "success", "failed", "processing"
+	RefundNo string   // refund transaction number
+	Status   string   // "success", "failed", "processing"
+	Amount   *float64 // provider-reported refund amount, when available
 }
 
 // NotifyResult contains the result of verifying a payment notification.

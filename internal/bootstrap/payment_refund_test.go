@@ -3,8 +3,14 @@ package bootstrap
 import (
 	"context"
 	"errors"
-	audituow "github.com/guliangiam/guliangiam/internal/app/uow/mock"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+
+	audituow "github.com/guliangiam/guliangiam/internal/app/uow/mock"
+	domainidem "github.com/guliangiam/guliangiam/internal/domain/idempotency"
+	httpmiddleware "github.com/guliangiam/guliangiam/internal/platform/middleware"
 
 	apppayments "github.com/guliangiam/guliangiam/internal/app/payments"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
@@ -78,7 +84,10 @@ func TestRefundExecutor_FailClosedOnMissingCapabilities(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			executor := refundExecutor{uow: &fakeRefundUow{tx: tc.tx}, registry: apppayments.NewGatewayRegistry()}
-			_, err := executor.ExecuteRefund(context.Background(), "pay-1", "org-1", 5, "")
+			var err error
+			withRefundIdempotencyContext(t, func(ctx context.Context) {
+				_, err = executor.ExecuteRefund(ctx, "pay-1", "org-1", 5, "")
+			})
 			require.Error(t, err)
 			var appErr *apperrors.Error
 			require.True(t, errors.As(err, &appErr))
@@ -179,6 +188,29 @@ type lifecycleTx struct {
 func (l lifecycleTx) Payments() domainpayments.Repository { return lifecyclePayments{} }
 func (l lifecycleTx) Refunds() domainpayments.RefundsRepo { return l.refunds }
 
+type refundContextRepo struct{ recordingIdempotencyRepo }
+
+func (r *refundContextRepo) Complete(context.Context, string, domainidem.Status, int, string, string) error {
+	return nil
+}
+
+func withRefundIdempotencyContext(t *testing.T, run func(context.Context)) {
+	t.Helper()
+	repo := &refundContextRepo{}
+	handler := httpmiddleware.IdempotencyMiddleware(repo, func(context.Context) (string, string) {
+		return "org-1", "user-1"
+	})(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		run(r.Context())
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/payments/pay-1/refund", strings.NewReader(`{"amount":5}`))
+	req.Header.Set(httpmiddleware.IdempotencyKeyHeader, "0193a7e2-7a3b-700c-9f2a-1b9c0a4d7e99")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("idempotency middleware status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestRefundExecutor_ChannelRunsAfterPrepareTransactionCloses(t *testing.T) {
 	refunds := &lifecycleRefunds{}
 	uow := &fakeRefundUow{tx: lifecycleTx{refunds: refunds}}
@@ -190,11 +222,15 @@ func TestRefundExecutor_ChannelRunsAfterPrepareTransactionCloses(t *testing.T) {
 	registry := apppayments.NewGatewayRegistry()
 	registry.Register("stripe", gateway)
 	executor := refundExecutor{uow: uow, registry: registry}
-	out, err := executor.ExecuteRefund(context.Background(), "pay-1", "org-1", 5, "")
+	var out *domainpayments.Refund
+	var err error
+	withRefundIdempotencyContext(t, func(ctx context.Context) {
+		out, err = executor.ExecuteRefund(ctx, "pay-1", "org-1", 5, "")
+	})
 	require.NoError(t, err)
 	assert.True(t, called)
 	assert.Equal(t, domainpayments.RefundStateSucceeded, out.State)
-	assert.Equal(t, 1, refunds.transitions)
+	assert.Equal(t, 2, refunds.transitions, "claim and finalize are separate CAS transitions")
 	assert.Equal(t, 1, uow.maxOpen, "prepare and finalize must not overlap")
 }
 
@@ -217,7 +253,8 @@ func TestRefundExecutor_FinalizeBranchesAndMarkFailed(t *testing.T) {
 		executor := refundExecutor{uow: &fakeRefundUow{tx: lifecycleTx{refunds: refunds}}}
 		out, err := executor.FinalizeRefund(context.Background(), "org-1", refund, "requested")
 		require.NoError(t, err)
-		assert.Same(t, current, out)
+		assert.False(t, out.Applied)
+		assert.Same(t, current, out.Refund)
 	})
 	t.Run("lost transition reload error", func(t *testing.T) {
 		refunds := &lifecycleRefunds{transitionOK: true, getErr: errors.New("read down")}
@@ -242,7 +279,10 @@ func TestRefundExecutor_PropagatesLockError(t *testing.T) {
 		uow:      &fakeRefundUow{tx: &txFull{lockErr: apperrors.NewNotFound("payment not found")}},
 		registry: apppayments.NewGatewayRegistry(),
 	}
-	_, err := executor.ExecuteRefund(context.Background(), "pay-1", "org-1", 5, "")
+	var err error
+	withRefundIdempotencyContext(t, func(ctx context.Context) {
+		_, err = executor.ExecuteRefund(ctx, "pay-1", "org-1", 5, "")
+	})
 	require.Error(t, err)
 	var appErr *apperrors.Error
 	require.True(t, errors.As(err, &appErr))

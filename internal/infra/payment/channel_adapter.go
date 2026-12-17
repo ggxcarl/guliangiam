@@ -81,7 +81,12 @@ func (a *ChannelAdapter) Query(ctx context.Context, req domain.QueryRequest) (*d
 func (a *ChannelAdapter) Refund(ctx context.Context, req domain.RefundRequest) (*domain.RefundResult, *domain.ChannelError) {
 	var res *RefundResult
 	var err error
-	if kg, ok := a.inner.(KeyedRefunder); ok {
+	if rr, ok := a.inner.(RequestRefunder); ok {
+		res, err = rr.RefundWithRequest(ctx, RefundRequest{
+			OutTradeNo: req.OutTradeNo, ChannelOrderNo: req.ChannelOrderNo,
+			OutRefundNo: req.OutRefundNo, Amount: req.Amount, Reason: req.Reason,
+		})
+	} else if kg, ok := a.inner.(KeyedRefunder); ok {
 		// Forward the unique business refund number so channel-side
 		// idempotency keys are per-refund, not per-order+amount.
 		res, err = kg.RefundWithOutRefundNo(ctx, req.ChannelOrderNo, req.Amount, req.Reason, req.OutRefundNo)
@@ -96,11 +101,29 @@ func (a *ChannelAdapter) Refund(ctx context.Context, req domain.RefundRequest) (
 }
 
 func (a *ChannelAdapter) QueryRefund(ctx context.Context, req domain.QueryRefundRequest) (*domain.QueryRefundResult, *domain.ChannelError) {
-	return nil, &domain.ChannelError{
-		Code:     "not_implemented",
-		Message:  "legacy gateway QueryRefund not supported",
-		Category: domain.ErrorCategoryPermanent,
+	querier, ok := a.inner.(RefundQuerier)
+	if !ok {
+		return nil, &domain.ChannelError{
+			Code:     "not_implemented",
+			Message:  "gateway QueryRefund not supported",
+			Category: domain.ErrorCategoryPermanent,
+		}
 	}
+	res, err := querier.QueryRefundByOutRefundNo(ctx, RefundQueryRequest{
+		OutTradeNo: req.OutTradeNo, ChannelOrderNo: req.ChannelOrderNo,
+		OutRefundNo: req.OutRefundNo, ChannelRefundNo: req.ChannelRefundNo, Amount: req.Amount,
+	})
+	if err != nil {
+		return nil, newChannelError("channel_refund_query_failed", err)
+	}
+	if res == nil {
+		return nil, &domain.ChannelError{
+			Code: "empty_refund_query_result", Message: "channel returned no refund query result",
+			Category: domain.ErrorCategoryUnknown,
+		}
+	}
+	state := mapLegacyStatus(res.Status)
+	return &domain.QueryRefundResult{State: state, ChannelRefundNo: res.RefundNo, Amount: res.Amount}, nil
 }
 
 func (a *ChannelAdapter) Close(ctx context.Context, req domain.CloseRequest) (*domain.CloseResult, *domain.ChannelError) {

@@ -2,6 +2,7 @@ package payments
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"time"
 
@@ -179,9 +180,10 @@ func (r RefundsRepository) List(ctx context.Context, organizationID string, limi
 func (r RefundsRepository) LockPaymentForRefund(ctx context.Context, paymentID string) (*domain.LockedPayment, error) {
 	var p domain.LockedPayment
 	var refunded, refunding, price domain.Amount
+	var channelOrderNo sql.NullString
 	err := r.db.QueryRow(ctx, RefundLockPayment, paymentID).Scan(
 		&refunded, &refunding, &price, &p.Status,
-		&p.Provider, &p.OutTradeNo, &p.Currency,
+		&p.Provider, &p.OutTradeNo, &channelOrderNo, &p.Currency,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -192,6 +194,9 @@ func (r RefundsRepository) LockPaymentForRefund(ctx context.Context, paymentID s
 	p.RefundedAmount = refunded.Float64()
 	p.RefundingAmount = refunding.Float64()
 	p.Price = price.Float64()
+	if channelOrderNo.Valid {
+		p.ChannelOrderNo = channelOrderNo.String
+	}
 	return &p, nil
 }
 

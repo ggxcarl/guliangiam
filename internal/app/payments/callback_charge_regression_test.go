@@ -128,11 +128,12 @@ func TestRefundOrchestrator_Execute_CrossOrgRejected(t *testing.T) {
 	reg := NewGatewayRegistry()
 	reg.Register("alipay", &stubChannelGateway{name: "alipay"})
 	orch := &RefundOrchestrator{
-		Clock:    fixedClock{},
-		UUID:     fixedUUID{s: "r-x"},
-		Payments: refundOrgPayments("org-other"),
-		Refunds:  refunds,
-		Registry: reg,
+		IdempotencyKey: "refund-test-key-callback_charge_regression_test-1",
+		Clock:          fixedClock{},
+		UUID:           fixedUUID{s: "r-x"},
+		Payments:       refundOrgPayments("org-other"),
+		Refunds:        refunds,
+		Registry:       reg,
 		LockPayment: func(ctx context.Context, pid string) (*domain.LockedPayment, error) {
 			return &domain.LockedPayment{Price: 100, Status: domain.StateSucceeded, Provider: "alipay"}, nil
 		},

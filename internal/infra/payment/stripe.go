@@ -137,8 +137,9 @@ func (g *StripeGateway) RefundWithOutRefundNo(ctx context.Context, outTradeNo st
 		Amount:        &amountCents,
 		Reason:        stripe.String(string(stripe.RefundReasonRequestedByCustomer)),
 		Metadata: map[string]string{
-			fieldOutTradeNo: outTradeNo,
-			"refund_reason": refundReason,
+			fieldOutTradeNo:  outTradeNo,
+			fieldOutRefundNo: idempotencyKey,
+			"refund_reason":  refundReason,
 		},
 		Params: stripe.Params{IdempotencyKey: stripe.String(idempotencyKey)},
 	}
@@ -148,22 +149,77 @@ func (g *StripeGateway) RefundWithOutRefundNo(ctx context.Context, outTradeNo st
 		return nil, apperrors.WrapInternalf(err, "stripe refund")
 	}
 
-	status := statusProcessing
-	switch r.Status {
-	case stripe.RefundStatusSucceeded:
-		status = statusSuccess
-	case stripe.RefundStatusFailed:
-		status = statusFailed
-	case stripe.RefundStatusCanceled:
-		status = statusFailed
-	case stripe.RefundStatusPending, stripe.RefundStatusRequiresAction:
-		// 非终态：保持初始 processing，等待后续查询/回调收敛
-	}
-
 	return &RefundResult{
 		RefundNo: r.ID,
-		Status:   status,
+		Status:   mapStripeRefundStatus(r.Status),
 	}, nil
+}
+
+// QueryRefundByOutRefundNo retrieves a Stripe refund without issuing another
+// refund. A known refund id is fetched directly; otherwise the PaymentIntent's
+// refunds are searched for the exact out_refund_no metadata. Amount-only or
+// latest-refund fallbacks are forbidden because they can converge the wrong
+// partial refund.
+func (g *StripeGateway) QueryRefundByOutRefundNo(ctx context.Context, req RefundQueryRequest) (*RefundResult, error) {
+	outRefundNo := strings.TrimSpace(req.OutRefundNo)
+	if outRefundNo == "" {
+		return nil, apperrors.NewInvalidArgument("stripe refund query requires outRefundNo")
+	}
+	paymentIntentID := ""
+	for _, candidate := range []string{req.ChannelOrderNo, req.OutTradeNo} {
+		if strings.HasPrefix(strings.TrimSpace(candidate), "pi_") {
+			paymentIntentID = strings.TrimSpace(candidate)
+			break
+		}
+	}
+	var match *stripe.Refund
+	if refundID := strings.TrimSpace(req.ChannelRefundNo); strings.HasPrefix(refundID, "re_") {
+		refund, err := g.client.V1Refunds.Retrieve(ctx, refundID, nil)
+		if err != nil {
+			return nil, apperrors.WrapInternalf(err, "stripe retrieve refund")
+		}
+		match = refund
+	} else {
+		if paymentIntentID == "" {
+			return nil, apperrors.NewInvalidArgument("stripe refund query without refund id requires a PaymentIntent channel order number")
+		}
+		params := &stripe.RefundListParams{PaymentIntent: &paymentIntentID}
+		for refund, err := range g.client.V1Refunds.List(ctx, params) {
+			if err != nil {
+				return nil, apperrors.WrapInternalf(err, "stripe list refunds")
+			}
+			if refund.Metadata[fieldOutRefundNo] == outRefundNo {
+				if match != nil {
+					return nil, apperrors.NewConflict("stripe returned multiple refunds for the same out_refund_no")
+				}
+				match = refund
+			}
+		}
+	}
+	if match == nil {
+		return nil, apperrors.NewNotFoundf("stripe refund not found for out_refund_no %s", outRefundNo)
+	}
+	if paymentIntentID == "" || match.PaymentIntent == nil || match.PaymentIntent.ID != paymentIntentID {
+		return nil, apperrors.NewConflict("stripe refund query is missing or has a different PaymentIntent")
+	}
+	if metadataNo := match.Metadata[fieldOutRefundNo]; metadataNo != outRefundNo {
+		return nil, apperrors.NewConflict("stripe refund query is missing or has a different out_refund_no metadata")
+	}
+	amount := float64(match.Amount) / 100.0
+	return &RefundResult{RefundNo: match.ID, Status: mapStripeRefundStatus(match.Status), Amount: &amount}, nil
+}
+
+func mapStripeRefundStatus(status stripe.RefundStatus) string {
+	switch status {
+	case stripe.RefundStatusSucceeded:
+		return statusSuccess
+	case stripe.RefundStatusFailed, stripe.RefundStatusCanceled:
+		return statusFailed
+	case stripe.RefundStatusPending, stripe.RefundStatusRequiresAction:
+		return statusProcessing
+	default:
+		return statusProcessing
+	}
 }
 
 // VerifyNotify verifies a payment notification from Stripe webhook.

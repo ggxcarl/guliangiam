@@ -43,24 +43,35 @@ VALUES ($1::uuid, $2::uuid, 'refund-cas-payment')`, paymentID, orgID)
 	}
 	require.NoError(t, repo.Create(ctx, refund))
 
+	claimWinner := &domain.Refund{ID: refundID, OrganizationID: orgID, State: domain.RefundStateProcessing, UpdatedAt: now}
+	changed, err := repo.TransitionStateFrom(ctx, claimWinner, domain.RefundStateRequested)
+	require.NoError(t, err)
+	require.True(t, changed)
+	require.EqualValues(t, 2, claimWinner.Revision)
+
+	claimLoser := &domain.Refund{ID: refundID, OrganizationID: orgID, State: domain.RefundStateProcessing, UpdatedAt: now}
+	changed, err = repo.TransitionStateFrom(ctx, claimLoser, domain.RefundStateRequested)
+	require.NoError(t, err)
+	require.False(t, changed, "a second worker must not win the requested→processing claim")
+
 	completed := now
 	result := &domain.Refund{
 		ID: refundID, OrganizationID: orgID, State: domain.RefundStateSucceeded,
 		ChannelRefundNo: "ch-refund-pg", CompletedAt: &completed, UpdatedAt: now,
 	}
-	changed, err := repo.TransitionStateFrom(ctx, result, domain.RefundStateRequested)
+	changed, err = repo.TransitionStateFrom(ctx, result, domain.RefundStateProcessing)
 	require.NoError(t, err)
 	require.True(t, changed)
-	require.EqualValues(t, 2, result.Revision)
+	require.EqualValues(t, 3, result.Revision)
 
 	late := &domain.Refund{ID: refundID, OrganizationID: orgID, State: domain.RefundStateFailed, UpdatedAt: now}
-	changed, err = repo.TransitionStateFrom(ctx, late, domain.RefundStateRequested)
+	changed, err = repo.TransitionStateFrom(ctx, late, domain.RefundStateProcessing)
 	require.NoError(t, err)
 	require.False(t, changed)
 	current, err := repo.GetByIDForOrganization(ctx, refundID, orgID)
 	require.NoError(t, err)
 	require.Equal(t, domain.RefundStateSucceeded, current.State)
-	require.EqualValues(t, 2, current.Revision)
+	require.EqualValues(t, 3, current.Revision)
 	require.Equal(t, "ch-refund-pg", current.ChannelRefundNo)
 	require.NotNil(t, current.CompletedAt)
 

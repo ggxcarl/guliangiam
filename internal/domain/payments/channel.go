@@ -169,15 +169,19 @@ type RefundResult struct {
 }
 
 type QueryRefundRequest struct {
-	PaymentID       string `json:"paymentId"`
-	OutRefundNo     string `json:"outRefundNo"`
-	ChannelRefundNo string `json:"channelRefundNo,omitempty"`
+	PaymentID       string  `json:"paymentId"`
+	OutTradeNo      string  `json:"outTradeNo,omitempty"`
+	ChannelOrderNo  string  `json:"channelOrderNo,omitempty"`
+	OutRefundNo     string  `json:"outRefundNo"`
+	ChannelRefundNo string  `json:"channelRefundNo,omitempty"`
+	Amount          float64 `json:"amount"`
 }
 
 type QueryRefundResult struct {
-	State     AttemptState `json:"state"`
-	Amount    *float64     `json:"amount,omitempty"`
-	ErrorCode string       `json:"errorCode,omitempty"`
+	State           AttemptState `json:"state"`
+	ChannelRefundNo string       `json:"channelRefundNo,omitempty"`
+	Amount          *float64     `json:"amount,omitempty"`
+	ErrorCode       string       `json:"errorCode,omitempty"`
 }
 
 type CloseRequest struct {

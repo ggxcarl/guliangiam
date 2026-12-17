@@ -208,7 +208,7 @@ const (
 		               WHERE r.payment_id = p.id AND r.state = 'succeeded'), 0) AS refunded_amount,
 		    COALESCE((SELECT SUM(r.amount) FROM "guliangiam".pay_refunds r
 		               WHERE r.payment_id = p.id AND r.state IN ('requested', 'processing')), 0) AS refunding_amount,
-		    p.price, p.status, p.provider, p.out_order_id, p.currency
+		    p.price, p.status, p.provider, p.out_order_id, p.channel_order_no, p.currency
 		  FROM "guliangiam".payments p
 		 WHERE p.id = $1::uuid
 		   AND p.status IN ('succeeded', 'partially_refunded')

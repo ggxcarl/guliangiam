@@ -424,11 +424,12 @@ func TestRefundOrchestrator_Execute_HappyPath(t *testing.T) {
 	repo.EXPECT().GetByID(gomock.Any(), "p-1").Return(&domain.Payment{ID: "p-1", OrganizationID: "org-1"}, nil)
 
 	orch := &RefundOrchestrator{
-		Clock:    fixedClock{},
-		UUID:     fixedUUID{s: "refund-uuid-1"},
-		Payments: repo,
-		Refunds:  refunds,
-		Registry: reg,
+		IdempotencyKey: "refund-test-key-refund_exec_test-1",
+		Clock:          fixedClock{},
+		UUID:           fixedUUID{s: "refund-uuid-1"},
+		Payments:       repo,
+		Refunds:        refunds,
+		Registry:       reg,
 		LockPayment: func(ctx context.Context, pid string) (*domain.LockedPayment, error) {
 			// 已结算，未退款过，价格 100
 			return &domain.LockedPayment{
@@ -460,9 +461,10 @@ func TestRefundOrchestrator_Execute_HappyPath(t *testing.T) {
 }
 
 func TestRefundOrchestrator_Execute_NonPositiveAmount(t *testing.T) {
-	orch := &RefundOrchestrator{LockPayment: func(ctx context.Context, pid string) (*domain.LockedPayment, error) {
-		return &domain.LockedPayment{Price: 100, Status: domain.StateSucceeded, Provider: "alipay"}, nil
-	}}
+	orch := &RefundOrchestrator{
+		IdempotencyKey: "refund-test-key-refund_exec_test-2", LockPayment: func(ctx context.Context, pid string) (*domain.LockedPayment, error) {
+			return &domain.LockedPayment{Price: 100, Status: domain.StateSucceeded, Provider: "alipay"}, nil
+		}}
 
 	_, err := orch.Execute(context.Background(), "p-1", "org-1", 0, "")
 	if err == nil {
@@ -476,8 +478,9 @@ func TestRefundOrchestrator_Execute_NonPositiveAmount(t *testing.T) {
 
 func TestRefundOrchestrator_Execute_StateGateRejected(t *testing.T) {
 	orch := &RefundOrchestrator{
-		Payments: refundOrgPayments("org-1"),
-		Refunds:  &refundsTracker{},
+		IdempotencyKey: "refund-test-key-refund_exec_test-3",
+		Payments:       refundOrgPayments("org-1"),
+		Refunds:        &refundsTracker{},
 		LockPayment: func(ctx context.Context, pid string) (*domain.LockedPayment, error) {
 			return &domain.LockedPayment{Price: 100, Status: domain.StateCreated}, nil // 未结算
 		},
@@ -490,8 +493,9 @@ func TestRefundOrchestrator_Execute_StateGateRejected(t *testing.T) {
 
 func TestRefundOrchestrator_Execute_ExceedsAvailable(t *testing.T) {
 	orch := &RefundOrchestrator{
-		Payments: refundOrgPayments("org-1"),
-		Refunds:  &refundsTracker{},
+		IdempotencyKey: "refund-test-key-refund_exec_test-4",
+		Payments:       refundOrgPayments("org-1"),
+		Refunds:        &refundsTracker{},
 		LockPayment: func(ctx context.Context, pid string) (*domain.LockedPayment, error) {
 			// 价格 100，已退款 90，剩余 10
 			return &domain.LockedPayment{RefundedAmount: 90, Price: 100, Status: domain.StatePartiallyRefunded}, nil
@@ -507,11 +511,12 @@ func TestRefundOrchestrator_Execute_ExactlyAtCeiling_IsOk(t *testing.T) {
 	reg := NewGatewayRegistry()
 	reg.Register("alipay", &stubChannelGateway{name: "alipay"})
 	orch := &RefundOrchestrator{
-		Clock:    fixedClock{},
-		UUID:     fixedUUID{s: "u-1"},
-		Payments: refundOrgPayments("org-1"),
-		Refunds:  &refundsTracker{},
-		Registry: reg,
+		IdempotencyKey: "refund-test-key-refund_exec_test-5",
+		Clock:          fixedClock{},
+		UUID:           fixedUUID{s: "u-1"},
+		Payments:       refundOrgPayments("org-1"),
+		Refunds:        &refundsTracker{},
+		Registry:       reg,
 		LockPayment: func(ctx context.Context, pid string) (*domain.LockedPayment, error) {
 			return &domain.LockedPayment{RefundedAmount: 80, Price: 100, Status: domain.StateSucceeded, Provider: "alipay"}, nil // 可用额度 20
 		},
@@ -527,11 +532,12 @@ func TestRefundOrchestrator_Execute_PartiallyRefundedSourceState(t *testing.T) {
 	reg := NewGatewayRegistry()
 	reg.Register("alipay", &stubChannelGateway{name: "alipay"})
 	orch := &RefundOrchestrator{
-		Clock:    fixedClock{},
-		UUID:     fixedUUID{s: "u-2"},
-		Payments: refundOrgPayments("org-1"),
-		Refunds:  &refundsTracker{},
-		Registry: reg,
+		IdempotencyKey: "refund-test-key-refund_exec_test-6",
+		Clock:          fixedClock{},
+		UUID:           fixedUUID{s: "u-2"},
+		Payments:       refundOrgPayments("org-1"),
+		Refunds:        &refundsTracker{},
+		Registry:       reg,
 		LockPayment: func(ctx context.Context, pid string) (*domain.LockedPayment, error) {
 			return &domain.LockedPayment{RefundedAmount: 30, Price: 100, Status: domain.StatePartiallyRefunded, Provider: "alipay"}, nil // 可用额度 70
 		},

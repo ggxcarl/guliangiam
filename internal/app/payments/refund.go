@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"strings"
 	"time"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/payments"
@@ -332,8 +333,18 @@ type PreparedRefund struct {
 // provider call.
 type RefundTransactionRunner interface {
 	PrepareRefund(ctx context.Context, paymentID, organizationID string, amount float64, reason, idempotencyKey string) (*PreparedRefund, error)
-	FinalizeRefund(ctx context.Context, organizationID string, refund *domain.Refund, fromState string) (*domain.Refund, error)
+	// ClaimRefund atomically moves requested→processing. Only the winner may
+	// call the provider refund API; processing retries may only query.
+	ClaimRefund(ctx context.Context, organizationID string, refund *domain.Refund) (bool, *domain.Refund, error)
+	FinalizeRefund(ctx context.Context, organizationID string, refund *domain.Refund, fromState string) (*FinalizeRefundOutcome, error)
 	MarkRefundFailed(ctx context.Context, organizationID string, refund *domain.Refund, fromState, code, message string) error
+}
+
+// FinalizeRefundOutcome reports whether the expected-state CAS applied the
+// provider result. Applied=false carries the concurrent current refund.
+type FinalizeRefundOutcome struct {
+	Refund  *domain.Refund
+	Applied bool
 }
 
 // Execute 执行一次退款请求。
@@ -342,6 +353,9 @@ type RefundTransactionRunner interface {
 func (r *RefundOrchestrator) Execute(ctx context.Context, paymentID, organizationID string, amount float64, reason string) (*domain.Refund, error) {
 	if err := validateRefundAmount(amount); err != nil {
 		return nil, err
+	}
+	if strings.TrimSpace(r.IdempotencyKey) == "" {
+		return nil, apperrors.NewPreconditionRequired("refund requires a validated idempotency key")
 	}
 	if r.Transactions != nil {
 		return r.executeWithTransactions(ctx, paymentID, organizationID, amount, reason)
@@ -353,6 +367,26 @@ func (r *RefundOrchestrator) Execute(ctx context.Context, paymentID, organizatio
 	if prepared.Reused && refundTerminal(prepared.Refund.State) {
 		return prepared.Refund, nil
 	}
+	prepared.Refund.State = domain.RefundStateProcessing
+	claimed, err := r.Refunds.TransitionStateFrom(ctx, prepared.Refund, domain.RefundStateRequested)
+	if err != nil {
+		var appErr *apperrors.Error
+		if !errors.As(err, &appErr) {
+			return nil, apperrors.WrapInternalf(err, "claim refund before channel call")
+		}
+		return nil, err
+	}
+	if !claimed {
+		current, getErr := r.Refunds.GetByIDForOrganization(ctx, prepared.Refund.ID, prepared.Refund.OrganizationID)
+		if getErr != nil {
+			return nil, getErr
+		}
+		if refundTerminal(current.State) {
+			return current, nil
+		}
+		prepared.Refund = current
+		return r.queryExistingRefund(ctx, prepared, r.finalizeLocal)
+	}
 	return r.executeChannel(ctx, prepared, r.finalizeLocal, func(ctx context.Context, refund *domain.Refund, fromState, code, message string) {
 		markRefundFailedFrom(ctx, r.Refunds, refund, fromState, code, message)
 	})
@@ -362,6 +396,9 @@ func (r *RefundOrchestrator) Execute(ctx context.Context, paymentID, organizatio
 // attached to the current context. Production calls it inside a short UoW;
 // direct legacy tests supply an in-memory repository without a UoW.
 func (r *RefundOrchestrator) PrepareLocal(ctx context.Context, paymentID, organizationID string, amount float64, reason, idempotencyKey string) (*PreparedRefund, error) {
+	if strings.TrimSpace(idempotencyKey) == "" {
+		return nil, apperrors.NewPreconditionRequired("refund requires a validated idempotency key")
+	}
 	locked, err := r.LockPayment(ctx, paymentID)
 	if err != nil {
 		return nil, err
@@ -413,9 +450,6 @@ func (r *RefundOrchestrator) PrepareLocal(ctx context.Context, paymentID, organi
 		return nil, apperrors.WrapInternalf(err, "generate refund id")
 	}
 	outRefundNo := idempotencyKey
-	if outRefundNo == "" {
-		outRefundNo = refundID
-	}
 	refund := &domain.Refund{
 		ID: refundID, OrganizationID: organizationID, PaymentID: paymentID,
 		OutRefundNo: outRefundNo, Channel: locked.Provider, Amount: amount,
@@ -436,6 +470,26 @@ func (r *RefundOrchestrator) executeWithTransactions(ctx context.Context, paymen
 	if refundTerminal(prepared.Refund.State) {
 		return prepared.Refund, nil
 	}
+	if prepared.Refund.State == domain.RefundStateProcessing {
+		return r.queryExistingRefund(ctx, prepared, r.Transactions.FinalizeRefund)
+	}
+	claimed, current, err := r.Transactions.ClaimRefund(ctx, organizationID, prepared.Refund)
+	if err != nil {
+		return nil, err
+	}
+	if !claimed {
+		if current == nil {
+			return nil, apperrors.NewUnavailable("refund claim was lost; reload refund state before retrying")
+		}
+		if refundTerminal(current.State) {
+			return current, nil
+		}
+		prepared.Refund = current
+		return r.queryExistingRefund(ctx, prepared, r.Transactions.FinalizeRefund)
+	}
+	// Claim committed requested→processing; finalize the provider result from
+	// the claimed processing state.
+	prepared.Refund.State = domain.RefundStateProcessing
 	return r.executeChannel(ctx, prepared, r.Transactions.FinalizeRefund, func(ctx context.Context, refund *domain.Refund, fromState, code, message string) {
 		if err := r.Transactions.MarkRefundFailed(ctx, organizationID, refund, fromState, code, message); err != nil {
 			slog.WarnContext(ctx, "refund: persist failed state in new transaction", "refund_id", refund.ID, "error", err)
@@ -447,7 +501,51 @@ func refundTerminal(state string) bool {
 	return state == domain.RefundStateSucceeded || state == domain.RefundStateFailed || state == domain.RefundStateCancelled
 }
 
-type refundFinalizeFunc func(ctx context.Context, organizationID string, refund *domain.Refund, fromState string) (*domain.Refund, error)
+func (r *RefundOrchestrator) queryExistingRefund(ctx context.Context, prepared *PreparedRefund, finalize refundFinalizeFunc) (*domain.Refund, error) {
+	refund, locked := prepared.Refund, prepared.Locked
+	gw, ok := r.Registry.Get(locked.Provider)
+	if !ok {
+		return nil, domain.ErrChannelUnavailable
+	}
+	result, chErr := gw.QueryRefund(ctx, domain.QueryRefundRequest{
+		PaymentID: refund.PaymentID, OutTradeNo: locked.OutTradeNo, ChannelOrderNo: locked.ChannelOrderNo,
+		OutRefundNo: refund.OutRefundNo, ChannelRefundNo: refund.ChannelRefundNo, Amount: refund.Amount,
+	})
+	if chErr != nil || result == nil {
+		return refund, apperrors.NewUnavailable("refund is processing; query provider result before retrying")
+	}
+	if result.Amount == nil {
+		return refund, apperrors.NewUnavailable("provider refund query did not report the refund amount")
+	}
+	if !amountsEqual(refund.Amount, *result.Amount) {
+		return refund, apperrors.NewUnavailable("provider refund query amount does not match local refund")
+	}
+	if result.ChannelRefundNo != "" {
+		refund.ChannelRefundNo = result.ChannelRefundNo
+	}
+	now := r.Clock.Now()
+	switch result.State {
+	case domain.AttemptStateSucceeded:
+		refund.State = domain.RefundStateSucceeded
+		refund.CompletedAt = &now
+		refund.ErrorCode = nil
+		refund.ErrorMessage = nil
+	case domain.AttemptStateFailed, domain.AttemptStateRejected:
+		refund.State = domain.RefundStateFailed
+		refund.CompletedAt = &now
+		setRefundError(refund, result.ErrorCode, "provider query reported failed refund")
+	default:
+		return refund, apperrors.NewUnavailable("refund is still processing at provider")
+	}
+	refund.UpdatedAt = now
+	outcome, err := finalize(ctx, refund.OrganizationID, refund, domain.RefundStateProcessing)
+	if err != nil {
+		return nil, err
+	}
+	return outcome.Refund, nil
+}
+
+type refundFinalizeFunc func(ctx context.Context, organizationID string, refund *domain.Refund, fromState string) (*FinalizeRefundOutcome, error)
 type refundFailureFunc func(context.Context, *domain.Refund, string, string, string)
 
 func (r *RefundOrchestrator) executeChannel(ctx context.Context, prepared *PreparedRefund, finalize refundFinalizeFunc, markFailed refundFailureFunc) (*domain.Refund, error) {
@@ -500,14 +598,26 @@ func (r *RefundOrchestrator) executeChannel(ctx context.Context, prepared *Prepa
 		refund.State = domain.RefundStateProcessing
 	}
 	refund.UpdatedAt = r.Clock.Now()
-	current, err := finalize(ctx, refund.OrganizationID, refund, fromState)
+	outcome, err := finalize(ctx, refund.OrganizationID, refund, fromState)
 	if err != nil {
 		return nil, err
 	}
-	return current, nil
+	if !outcome.Applied {
+		current := outcome.Refund
+		meta := map[string]any{}
+		if current != nil {
+			meta["revision"] = current.Revision
+			meta["state"] = current.State
+		}
+		return current, apperrors.NewWithMeta(
+			apperrors.CodePreconditionFailed,
+			"refund was already finalized; provider result was not applied", meta,
+		)
+	}
+	return outcome.Refund, nil
 }
 
-func (r *RefundOrchestrator) finalizeLocal(ctx context.Context, _ string, refund *domain.Refund, fromState string) (*domain.Refund, error) {
+func (r *RefundOrchestrator) finalizeLocal(ctx context.Context, _ string, refund *domain.Refund, fromState string) (*FinalizeRefundOutcome, error) {
 	changed, err := r.Refunds.TransitionStateFrom(ctx, refund, fromState)
 	if err != nil {
 		var appErr *apperrors.Error
@@ -521,9 +631,9 @@ func (r *RefundOrchestrator) finalizeLocal(ctx context.Context, _ string, refund
 		if getErr != nil {
 			return nil, getErr
 		}
-		return current, nil
+		return &FinalizeRefundOutcome{Refund: current, Applied: false}, nil
 	}
-	return refund, nil
+	return &FinalizeRefundOutcome{Refund: refund, Applied: true}, nil
 }
 
 func amountsEqual(a, b float64) bool {
