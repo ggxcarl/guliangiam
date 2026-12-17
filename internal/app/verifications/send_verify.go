@@ -744,8 +744,18 @@ type BoundActiveCodeRepository interface {
 // Empty expectedUserID preserves anonymous flows; an explicit application
 // accepts both that application and historical empty application rows.
 func GetActiveByRecipientAndCodeForBindings(ctx context.Context, repository verificationsdomain.Repository, organizationID, recipient, code, verificationType, purpose, expectedUserID, expectedApplicationID string) (*verificationsdomain.Verification, error) {
-	if bound, ok := repository.(BoundActiveCodeRepository); ok && (strings.TrimSpace(expectedUserID) != "" || strings.TrimSpace(expectedApplicationID) != "") {
-		return bound.GetActiveBoundByRecipientAndCode(ctx, organizationID, recipient, code, verificationType, purpose, expectedUserID, expectedApplicationID)
+	expectedUserID = strings.TrimSpace(expectedUserID)
+	expectedApplicationID = strings.TrimSpace(expectedApplicationID)
+	// Bound SQL uses UUID predicates. If either supplied binding is a slug or
+	// legacy embedded ID, keep the original newest-row lookup and compare all
+	// bindings in the application. Clearing just that predicate in SQL could
+	// let a mismatched newer row mask the intended one before the app check.
+	userBoundUUID := expectedUserID == "" || platformuuid.IsValid(expectedUserID)
+	applicationBoundUUID := expectedApplicationID == "" || platformuuid.IsValid(expectedApplicationID)
+	if userBoundUUID && applicationBoundUUID && (expectedUserID != "" || expectedApplicationID != "") {
+		if bound, ok := repository.(BoundActiveCodeRepository); ok {
+			return bound.GetActiveBoundByRecipientAndCode(ctx, organizationID, recipient, code, verificationType, purpose, expectedUserID, expectedApplicationID)
+		}
 	}
 	return repository.GetActiveByRecipientAndCode(ctx, organizationID, recipient, code, verificationType)
 }
