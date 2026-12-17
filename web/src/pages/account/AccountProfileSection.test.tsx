@@ -508,6 +508,27 @@ describe("AccountProfileSection", () => {
     expect(payload).not.toHaveProperty("countryCode");
   });
 
+  it("preserves an unparseable legacy birthday instead of converting it to an empty value", async () => {
+    const mutateAsync = vi
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockRejectedValue(new HttpError(422, {}, "invalid birthday"));
+    const legacyUser = {
+      ...mockUser,
+      profile: { ...mockUser.profile, birthday: "not-a-date" },
+    };
+    render(<TestWrapper user={legacyUser} mutationOverrides={{ mutateAsync }} />, {
+      wrapper: createWrapper(),
+    });
+
+    const birthday = await screen.findByLabelText(/account\.birthday|user\.birthday/i);
+    await waitFor(() => expect(birthday).toHaveValue("not-a-date"));
+    fireEvent.click(screen.getByRole("button", { name: /account\.saveChanges/i }));
+
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+    const payload = mutateAsync.mock.calls[0][0] as UpdateUserProfilePayload;
+    expect(payload.birthday).toBe("not-a-date");
+  });
+
   it.each([422, 409, 412, 403])(
     "keeps self-service profile input after HTTP %i",
     async (status) => {
