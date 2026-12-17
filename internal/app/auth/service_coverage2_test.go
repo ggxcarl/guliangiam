@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -11,6 +12,8 @@ import (
 	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // ---------------------------------------------------------------------------
@@ -434,16 +437,18 @@ func TestRevokeToken_AccessTokenFound(t *testing.T) {
 	tokenHash := hashTokenValueForRevocation("test-access-token")
 	uow.tokenRepo.tokensByHash = map[string]*tokendomain.Token{
 		tokenHash: {
-			ID:            "token-1",
-			ApplicationID: testAppID,
-			TokenHash:     tokenHash,
+			ID:             "token-1",
+			OrganizationID: testOrgID,
+			ApplicationID:  testAppID,
+			TokenHash:      tokenHash,
 		},
 	}
 	uow.tokenRepo.tokens = map[string]*tokendomain.Token{
 		"token-1": {
-			ID:            "token-1",
-			ApplicationID: testAppID,
-			TokenHash:     tokenHash,
+			ID:             "token-1",
+			OrganizationID: testOrgID,
+			ApplicationID:  testAppID,
+			TokenHash:      tokenHash,
 		},
 	}
 
@@ -474,6 +479,7 @@ func TestRevokeToken_RefreshTokenFound(t *testing.T) {
 	uow.tokenRepo.refreshByHash = map[string]*tokendomain.RefreshToken{
 		tokenHash: {
 			ID:               "refresh-1",
+			OrganizationID:   testOrgID,
 			ApplicationID:    testAppID,
 			RefreshTokenHash: tokenHash,
 		},
@@ -489,6 +495,228 @@ func TestRevokeToken_RefreshTokenFound(t *testing.T) {
 	if err != nil {
 		t.Errorf("RevokeToken() error = %v, want nil", err)
 	}
+}
+
+func TestRevokeToken_LookupDatabaseErrorDoesNotReportSuccess(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		hint    string
+		access  error
+		refresh error
+	}{
+		{name: "access default", access: errors.New("token database unavailable")},
+		{name: "access hint", hint: "access_token", access: errors.New("token database unavailable")},
+		{name: "refresh hint", hint: "refresh_token", refresh: errors.New("refresh database unavailable")},
+		{name: "refresh fallback", refresh: errors.New("refresh database unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := newTestApp(func(a *applications.Application) {
+				a.ClientID = "test-client-id"
+				a.TokenEndpointAuthMethod = applications.TokenEndpointAuthMethodNone
+			})
+			uow := newServiceTestUow(newTestOrg(), newTestUser(), app)
+			uow.appRepo.byClientID = map[string]*applications.Application{"test-client-id": app}
+			uow.tokenRepo.getAccessErr = tc.access
+			uow.tokenRepo.getRefreshErr = tc.refresh
+			svc := newServiceTestService(uow)
+
+			err := svc.RevokeToken(context.Background(), RevokeTokenCommand{
+				Token: "some-token", TokenTypeHint: tc.hint, ClientID: "test-client-id",
+			})
+			require.Error(t, err)
+			assert.Zero(t, uow.tokenRepo.revokeCalls)
+			assert.Zero(t, uow.tokenRepo.revokeRefreshCalls)
+		})
+	}
+}
+
+func TestRevokeToken_AccessHintAndUnknownHintFallBackToRefreshToken(t *testing.T) {
+	for _, hint := range []string{"access_token", "unknown_hint", ""} {
+		t.Run("hint="+hint, func(t *testing.T) {
+			uow := newRevocationTestUOW()
+			const raw = "refresh-token-value"
+			tokenHash := hashTokenValueForRevocation(raw)
+			uow.tokenRepo.refreshByHash = map[string]*tokendomain.RefreshToken{
+				tokenHash: {
+					ID: "refresh-1", OrganizationID: testOrgID, ApplicationID: testAppID,
+					RefreshTokenHash: tokenHash,
+				},
+			}
+
+			err := newRevocationTestService(uow).RevokeToken(context.Background(), RevokeTokenCommand{
+				Token: raw, TokenTypeHint: hint, ClientID: "test-client-id",
+			})
+			require.NoError(t, err)
+			assert.Equal(t, 1, uow.tokenRepo.getAccessCalls)
+			assert.Equal(t, 1, uow.tokenRepo.getRefreshCalls)
+			assert.Equal(t, 1, uow.tokenRepo.revokeRefreshCalls)
+			assert.Zero(t, uow.tokenRepo.revokeCalls)
+		})
+	}
+}
+
+func TestRevokeToken_RefreshHintFallsBackToAccessToken(t *testing.T) {
+	uow := newRevocationTestUOW()
+	const raw = "access-token-value"
+	tokenHash := hashTokenValueForRevocation(raw)
+	uow.tokenRepo.tokensByHash = map[string]*tokendomain.Token{
+		tokenHash: {
+			ID: "token-1", OrganizationID: testOrgID, ApplicationID: testAppID,
+			TokenHash: tokenHash,
+		},
+	}
+
+	err := newRevocationTestService(uow).RevokeToken(context.Background(), RevokeTokenCommand{
+		Token: raw, TokenTypeHint: "refresh_token", ClientID: "test-client-id",
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 1, uow.tokenRepo.getRefreshCalls)
+	assert.Equal(t, 1, uow.tokenRepo.getAccessCalls)
+	assert.Equal(t, 1, uow.tokenRepo.revokeCalls)
+	assert.Zero(t, uow.tokenRepo.revokeRefreshCalls)
+}
+
+func TestRevokeToken_AlreadyRevokedRefreshIsIdempotentSuccess(t *testing.T) {
+	for _, revokeErr := range []error{
+		tokendomain.ErrRefreshAlreadyRevoked,
+		apperrors.WrapInternal(tokendomain.ErrRefreshAlreadyRevoked, "revoke refresh token"),
+	} {
+		uow := newRevocationTestUOW()
+		const raw = "already-revoked-refresh"
+		tokenHash := hashTokenValueForRevocation(raw)
+		revokedAt := time.Now().UTC()
+		uow.tokenRepo.refreshByHash = map[string]*tokendomain.RefreshToken{
+			tokenHash: {
+				ID: "refresh-1", OrganizationID: testOrgID, ApplicationID: testAppID,
+				RefreshTokenHash: tokenHash, RevokedAt: &revokedAt,
+			},
+		}
+		uow.tokenRepo.revokeRefreshErr = revokeErr
+
+		err := newRevocationTestService(uow).RevokeToken(context.Background(), RevokeTokenCommand{
+			Token: raw, TokenTypeHint: "refresh_token", ClientID: "test-client-id",
+		})
+		require.NoError(t, err)
+		assert.Equal(t, 1, uow.tokenRepo.revokeRefreshCalls)
+	}
+}
+
+func TestRevokeToken_TokenDeletedBetweenLookupAndRevokeIsSuccess(t *testing.T) {
+	for _, refresh := range []bool{false, true} {
+		uow := newRevocationTestUOW()
+		const raw = "concurrently-deleted-token"
+		tokenHash := hashTokenValueForRevocation(raw)
+		notFound := apperrors.NewNotFound("token disappeared")
+		if refresh {
+			uow.tokenRepo.refreshByHash = map[string]*tokendomain.RefreshToken{
+				tokenHash: {ID: "refresh-1", OrganizationID: testOrgID, ApplicationID: testAppID},
+			}
+			uow.tokenRepo.revokeRefreshErr = notFound
+		} else {
+			uow.tokenRepo.tokensByHash = map[string]*tokendomain.Token{
+				tokenHash: {ID: "token-1", OrganizationID: testOrgID, ApplicationID: testAppID},
+			}
+			uow.tokenRepo.revokeErr = notFound
+		}
+
+		err := newRevocationTestService(uow).RevokeToken(context.Background(), RevokeTokenCommand{
+			Token: raw, ClientID: "test-client-id",
+		})
+		require.NoError(t, err)
+	}
+}
+
+func TestRevokeToken_WriteDatabaseErrorDoesNotReportSuccess(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		refresh bool
+	}{
+		{name: "access"},
+		{name: "refresh", refresh: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			uow := newRevocationTestUOW()
+			const raw = "token-value"
+			tokenHash := hashTokenValueForRevocation(raw)
+			if tc.refresh {
+				uow.tokenRepo.refreshByHash = map[string]*tokendomain.RefreshToken{
+					tokenHash: {
+						ID: "refresh-1", OrganizationID: testOrgID, ApplicationID: testAppID,
+						RefreshTokenHash: tokenHash,
+					},
+				}
+				uow.tokenRepo.revokeRefreshErr = errors.New("refresh write unavailable")
+			} else {
+				uow.tokenRepo.tokensByHash = map[string]*tokendomain.Token{
+					tokenHash: {
+						ID: "token-1", OrganizationID: testOrgID, ApplicationID: testAppID,
+						TokenHash: tokenHash,
+					},
+				}
+				uow.tokenRepo.revokeErr = errors.New("access write unavailable")
+			}
+
+			err := newRevocationTestService(uow).RevokeToken(context.Background(), RevokeTokenCommand{
+				Token: raw, ClientID: "test-client-id",
+			})
+			require.Error(t, err)
+			if tc.refresh {
+				assert.Equal(t, 1, uow.tokenRepo.revokeRefreshCalls)
+				assert.Zero(t, uow.tokenRepo.revokeCalls)
+			} else {
+				assert.Equal(t, 1, uow.tokenRepo.revokeCalls)
+				assert.Zero(t, uow.tokenRepo.revokeRefreshCalls)
+			}
+		})
+	}
+}
+
+func TestRevokeToken_ClientLookupDatabaseErrorIsNotInvalidClient(t *testing.T) {
+	uow := newRevocationTestUOW()
+	uow.appRepo.getByClientIDErr = errors.New("application database unavailable")
+
+	err := newRevocationTestService(uow).RevokeToken(context.Background(), RevokeTokenCommand{
+		Token: "some-token", ClientID: "test-client-id",
+	})
+	require.Error(t, err)
+	var invalidClient *clientAuthMismatchError
+	assert.False(t, errors.As(err, &invalidClient), "dependency outage must not become invalid_client: %v", err)
+	assert.Zero(t, uow.tokenRepo.getAccessCalls)
+	assert.Zero(t, uow.tokenRepo.getRefreshCalls)
+}
+
+func TestRevokeToken_ForeignTokenIsIgnored(t *testing.T) {
+	uow := newRevocationTestUOW()
+	const raw = "foreign-token"
+	tokenHash := hashTokenValueForRevocation(raw)
+	uow.tokenRepo.tokensByHash = map[string]*tokendomain.Token{
+		tokenHash: {
+			ID: "foreign-token", OrganizationID: "other-org", ApplicationID: "other-app",
+			TokenHash: tokenHash,
+		},
+	}
+
+	err := newRevocationTestService(uow).RevokeToken(context.Background(), RevokeTokenCommand{
+		Token: raw, TokenTypeHint: "access_token", ClientID: "test-client-id",
+	})
+	require.NoError(t, err)
+	assert.Zero(t, uow.tokenRepo.revokeCalls)
+	assert.Zero(t, uow.tokenRepo.revokeRefreshCalls)
+}
+
+func newRevocationTestUOW() *serviceTestUnitOfWork {
+	app := newTestApp(func(a *applications.Application) {
+		a.ClientID = "test-client-id"
+		a.TokenEndpointAuthMethod = applications.TokenEndpointAuthMethodNone
+	})
+	uow := newServiceTestUow(newTestOrg(), newTestUser(), app)
+	uow.appRepo.byClientID = map[string]*applications.Application{"test-client-id": app}
+	return uow
+}
+
+func newRevocationTestService(uow *serviceTestUnitOfWork) *Service {
+	svc := newServiceTestService(uow)
+	return &svc
 }
 
 // ---------------------------------------------------------------------------

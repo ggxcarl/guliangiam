@@ -4,10 +4,14 @@ package tokens
 
 import (
 	"context"
+	"os"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/stretchr/testify/require"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	"github.com/guliangiam/guliangiam/internal/infra/postgres/testutil"
@@ -323,6 +327,56 @@ func TestTokenRepository_Integration(t *testing.T) {
 			t.Fatal("expected error after delete, got nil")
 		}
 	})
+}
+
+func TestRefreshTokenRevocationRepeat_RealPG(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("POSTGRES_TEST_DSN"))
+	if dsn == "" {
+		t.Skip("POSTGRES_TEST_DSN is required for real revocation evidence")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+	var database string
+	require.NoError(t, pool.QueryRow(ctx, "SELECT current_database()").Scan(&database))
+	require.Contains(t, database, "verify", "refusing non-isolated database %q", database)
+
+	suffix := uuid.NewString()[:8]
+	orgID, userID, appID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	accessID, refreshID := uuid.NewString(), uuid.NewString()
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.organizations (id, slug, display_name, status) VALUES ($1, $2, 'Revocation Verify', 'active')`, orgID, "revoke-"+suffix)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM guliangiam.applications WHERE id = $1`, appID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM guliangiam.users WHERE id = $1`, userID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM guliangiam.organizations WHERE id = $1`, orgID)
+	})
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.users (id, organization_id, username, user_type, status) VALUES ($1, $2, $3, 'human', 'active')`, userID, orgID, "revoke-"+suffix)
+	require.NoError(t, err)
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.applications (id, organization_id, slug, display_name) VALUES ($1, $2, $3, 'Revocation Verify')`, appID, orgID, "revoke-app-"+suffix)
+	require.NoError(t, err)
+
+	repo := NewRepository(pool)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	require.NoError(t, repo.Create(ctx, &domain.Token{
+		ID: accessID, UserID: userID, Username: "revoke-" + suffix,
+		OrganizationID: orgID, ApplicationID: appID, TokenHash: "access-" + suffix,
+		ExpiresAt: now.Add(time.Hour), CreatedAt: now, UpdatedAt: now, Revision: 1,
+	}))
+	require.NoError(t, repo.CreateRefresh(ctx, &domain.RefreshToken{
+		ID: refreshID, AccessTokenID: accessID, UserID: userID, Username: "revoke-" + suffix,
+		OrganizationID: orgID, ApplicationID: appID, RefreshTokenHash: "refresh-" + suffix,
+		FamilyID: refreshID, ExpiresAt: now.Add(24 * time.Hour),
+		CreatedAt: now, UpdatedAt: now, Revision: 1,
+	}))
+	require.NoError(t, repo.RevokeRefresh(ctx, refreshID, now))
+	require.ErrorIs(t, repo.RevokeRefresh(ctx, refreshID, now.Add(time.Minute)), domain.ErrRefreshAlreadyRevoked)
+	stored, err := repo.GetRefreshByTokenHash(ctx, "refresh-"+suffix)
+	require.NoError(t, err)
+	require.NotNil(t, stored.RevokedAt)
+	require.Equal(t, now, stored.RevokedAt.UTC())
 }
 
 // seedTokenPrerequisites inserts the organization / user / application rows that

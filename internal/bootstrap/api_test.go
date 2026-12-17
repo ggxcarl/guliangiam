@@ -3852,8 +3852,12 @@ type fakeSessionRepository struct {
 }
 
 type fakeTokenRepository struct {
-	items        map[string]*tokendomain.Token
-	refreshItems map[string]*tokendomain.RefreshToken
+	items            map[string]*tokendomain.Token
+	refreshItems     map[string]*tokendomain.RefreshToken
+	getAccessErr     error
+	getRefreshErr    error
+	revokeErr        error
+	revokeRefreshErr error
 }
 
 type fakeMfaChallengeRepository struct {
@@ -4126,6 +4130,9 @@ func (r *fakeTokenRepository) GetByIDForOrganization(ctx context.Context, id, or
 }
 
 func (r *fakeTokenRepository) GetByTokenHash(ctx context.Context, tokenHash string) (*tokendomain.Token, error) {
+	if r.getAccessErr != nil {
+		return nil, r.getAccessErr
+	}
 	for _, item := range r.items {
 		if item.TokenHash == tokenHash {
 			return item, nil
@@ -4146,6 +4153,9 @@ func (r *fakeTokenRepository) GetByDeviceSecretHash(ctx context.Context, deviceS
 }
 
 func (r *fakeTokenRepository) GetRefreshByTokenHash(ctx context.Context, tokenHash string) (*tokendomain.RefreshToken, error) {
+	if r.getRefreshErr != nil {
+		return nil, r.getRefreshErr
+	}
 	for _, item := range r.refreshItems {
 		if item.RefreshTokenHash == tokenHash {
 			return item, nil
@@ -4192,6 +4202,9 @@ func (r *fakeTokenRepository) CreateRefresh(ctx context.Context, token *tokendom
 }
 
 func (r *fakeTokenRepository) Revoke(ctx context.Context, id string, revokedAt time.Time) error {
+	if r.revokeErr != nil {
+		return r.revokeErr
+	}
 	item, ok := r.items[id]
 	if !ok {
 		return apperrors.NewNotFound("token not found")
@@ -4206,6 +4219,9 @@ func (r *fakeTokenRepository) Revoke(ctx context.Context, id string, revokedAt t
 }
 
 func (r *fakeTokenRepository) RevokeRefresh(ctx context.Context, id string, revokedAt time.Time) error {
+	if r.revokeRefreshErr != nil {
+		return r.revokeRefreshErr
+	}
 	item, ok := r.refreshItems[id]
 	if !ok {
 		return apperrors.NewNotFound("refresh token not found")

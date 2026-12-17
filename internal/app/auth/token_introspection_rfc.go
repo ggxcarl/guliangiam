@@ -117,10 +117,19 @@ func (s *Service) IntrospectTokenRFC(ctx context.Context, command IntrospectToke
 func (s *Service) introspectTokenWithinApplication(ctx context.Context, tx appuow.UnitOfWork, organizationID, clientID string, command IntrospectTokenRFCCommand, tokenHash, tokenTypeHint string) *TokenIntrospectionRFCResponse {
 	inactive := &TokenIntrospectionRFCResponse{Active: false}
 
-	// Try access_token first.
-	if tokenTypeHint == "" || tokenTypeHint == "access_token" {
-		token, err := tx.Tokens().GetByTokenHash(ctx, tokenHash)
-		if err == nil {
+	// The hint changes only lookup order. A miss in the hinted type, including
+	// an unrecognized hint, must not make a token of the other supported type
+	// inactive (RFC 7662 §2.1).
+	for _, lookupType := range oauthTokenSearchOrder(tokenTypeHint) {
+		switch lookupType {
+		case "access_token":
+			token, err := tx.Tokens().GetByTokenHash(ctx, tokenHash)
+			if err != nil {
+				if tokenLookupNotFound(err) {
+					continue
+				}
+				return inactive
+			}
 			if token.OrganizationID != organizationID {
 				return inactive
 			}
@@ -162,13 +171,14 @@ func (s *Service) introspectTokenWithinApplication(ctx context.Context, tx appuo
 			}
 
 			return resp
-		}
-	}
-
-	// Try refresh_token.
-	if tokenTypeHint == "" || tokenTypeHint == oauthRefreshToken {
-		refreshToken, err := tx.Tokens().GetRefreshByTokenHash(ctx, tokenHash)
-		if err == nil {
+		case oauthRefreshToken:
+			refreshToken, err := tx.Tokens().GetRefreshByTokenHash(ctx, tokenHash)
+			if err != nil {
+				if tokenLookupNotFound(err) {
+					continue
+				}
+				return inactive
+			}
 			if refreshToken.OrganizationID != organizationID {
 				return inactive
 			}

@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-17 **fix(auth/protocol)：令牌撤销与内省严格区分“未找到”和存储故障**：RFC 7009/7662 的 `token_type_hint` 现在只调整查询顺序，显式或未知提示未命中后仍检查另一受支持类型；撤销遇到客户端/令牌查询或写入异常不再返回成功，未知或跨应用令牌仍按 RFC 统一 200，重复撤销已轮换的 refresh token 按幂等成功处理。内省在存储异常时保持 `active:false`，且不在前一类型查询失败后采信另一类型记录。新增服务边界矩阵与真实 HTTP 路由故障注入，四种撤销依赖故障均返回 500；auth/tokens/protocol 包回归、真实隔离 PG 重复撤销及 MySQL 仓储 sqlmock 证据通过。
+
 - 2026-12-17 **fix(verifications)：同收件人的多用途/多主体验证码不再互相遮蔽**：管理端跨用途回归暴露“最新 pending 码属于其他 purpose 即拒绝”的缺陷；PG/MySQL 新增 purpose 与主体/应用绑定的可选查询，在 `LIMIT 1` 前过滤，auth 与 MFA setup 的摘要轮换、legacy 和直接查询均传递绑定，轻量存储保留应用层校验。补齐 `contact_binding`/`contact_verification` 双向误用、同码并发消费及同码跨用户真实双方言证据；完整验证码 HTTP 矩阵通过，`OPEN-API-115` 保持 open 跟踪外部 provider 与双进程故障切换。
 
 - 2026-12-17 **fix(auth/security)：社交身份明确未验证联系方式不再自动关联**：OIDC ID Token、通用 OAuth userinfo、Apple 与 SAML 的 `email_verified`/`phone_*_verified` 以三态传入应用层；明确 `false` 时跳过对应 email/phone 账号规则，也不把该地址写入新建账号，避免共享联系人歧义拒绝服务。冲突别名或畸形声明 fail-closed；缺失声明的历史兼容策略与 Apple/ADFS 本地验签缺口登记 `OPEN-API-120`，不宣称社交登录已全部只接受已验证联系方式。

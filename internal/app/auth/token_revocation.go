@@ -5,12 +5,15 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"errors"
 	"log/slog"
 	"strings"
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	applicationdomain "github.com/guliangiam/guliangiam/internal/domain/applications"
+	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	platformcrypto "github.com/guliangiam/guliangiam/internal/platform/crypto"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
 
@@ -56,9 +59,14 @@ func (s *Service) RevokeToken(ctx context.Context, command RevokeTokenCommand) e
 	var app *applicationdomain.Application
 	err := s.UOW.WithinTransaction(tenantctx.System(ctx), func(ctx context.Context, tx appuow.UnitOfWork) error {
 		application, lookupErr := tx.Applications().GetByClientID(ctx, clientID)
-		if lookupErr != nil {
+		if lookupErr != nil || application == nil {
 			// Equalise timing with the wrong-secret path.
 			platformcrypto.BurnClientSecretVerification(command.ClientSecret)
+			if lookupErr != nil && !tokenLookupNotFound(lookupErr) {
+				// Only an absent client is an authentication failure. A database
+				// or RLS outage must not be reported as bad client credentials.
+				return revocationStoreError(lookupErr, "look up client for token revocation")
+			}
 			slog.DebugContext(ctx, "token revocation client lookup failed", "error", lookupErr)
 			return NewInvalidClientError("client authentication failed")
 		}
@@ -80,37 +88,86 @@ func (s *Service) RevokeToken(ctx context.Context, command RevokeTokenCommand) e
 	// comparison below is the explicit invariant that does not rely on it.
 	err = s.UOW.WithinTransaction(applicationTenantScope(ctx, app), func(ctx context.Context, tx appuow.UnitOfWork) error {
 		now := s.Clock.Now()
-
-		// Try access_token first if hint is empty or "access_token".
-		if tokenTypeHint == "" || tokenTypeHint == "access_token" {
-			token, lookupErr := tx.Tokens().GetByTokenHash(ctx, tokenHash)
-			if lookupErr == nil {
+		// RFC 7009 §2.1: the hint only optimizes the search. If the hinted type
+		// is absent, and for an unrecognized hint, the server MUST search the
+		// other supported token types as well.
+		for _, tokenType := range oauthTokenSearchOrder(tokenTypeHint) {
+			switch tokenType {
+			case "access_token":
+				token, lookupErr := tx.Tokens().GetByTokenHash(ctx, tokenHash)
+				if lookupErr != nil {
+					if tokenLookupNotFound(lookupErr) {
+						continue
+					}
+					// A database/RLS failure is not proof that the token is absent.
+					// Returning success here would falsely claim revocation completed.
+					return revocationStoreError(lookupErr, "look up access token for revocation")
+				}
 				// Verify the token belongs to this client's application.
 				if token.OrganizationID == app.OrganizationID && token.ApplicationID == app.ID {
-					return tx.Tokens().Revoke(ctx, token.ID, now)
+					if revokeErr := tx.Tokens().Revoke(ctx, token.ID, now); revokeErr != nil {
+						if tokenLookupNotFound(revokeErr) {
+							return nil
+						}
+						return revocationStoreError(revokeErr, "revoke access token")
+					}
+					return nil
 				}
 				return nil
-			}
-		}
-
-		// Try refresh_token if hint is "refresh_token" or access_token lookup failed.
-		if tokenTypeHint == "" || tokenTypeHint == oauthRefreshToken {
-			refreshToken, lookupErr := tx.Tokens().GetRefreshByTokenHash(ctx, tokenHash)
-			if lookupErr == nil {
-				if refreshToken.OrganizationID == app.OrganizationID && refreshToken.ApplicationID == app.ID {
-					return tx.Tokens().RevokeRefresh(ctx, refreshToken.ID, now)
+			case oauthRefreshToken:
+				refreshToken, lookupErr := tx.Tokens().GetRefreshByTokenHash(ctx, tokenHash)
+				if lookupErr != nil {
+					if tokenLookupNotFound(lookupErr) {
+						continue
+					}
+					return revocationStoreError(lookupErr, "look up refresh token for revocation")
 				}
+				if refreshToken.OrganizationID == app.OrganizationID && refreshToken.ApplicationID == app.ID {
+					if revokeErr := tx.Tokens().RevokeRefresh(ctx, refreshToken.ID, now); revokeErr != nil {
+						// RevokeRefresh also serves rotation, where losing the race
+						// means reuse. At this endpoint the row is already revoked,
+						// so repeating RFC 7009 revocation is idempotent success.
+						if errors.Is(revokeErr, tokendomain.ErrRefreshAlreadyRevoked) || tokenLookupNotFound(revokeErr) {
+							return nil
+						}
+						return revocationStoreError(revokeErr, "revoke refresh token")
+					}
+				}
+				return nil
 			}
 		}
 
 		return nil
 	})
 	if err != nil {
-		// RFC 7009 still answers 200, but a failed revoke means the token stays
-		// live — the failure must stay observable.
-		slog.WarnContext(ctx, "token revocation write failed", "client_id", clientID, "error", err)
+		// RFC 7009's uniform success applies to unknown or foreign tokens, not
+		// to a failed server-side lookup/write. Returning 200 here would tell
+		// the client that a possibly live token was revoked.
+		return err
 	}
 	return nil
+}
+
+// oauthTokenSearchOrder applies to RFC 7009 and RFC 7662. A recognized hint
+// changes only lookup order; an empty or unknown hint uses the default order.
+func oauthTokenSearchOrder(tokenTypeHint string) []string {
+	if tokenTypeHint == oauthRefreshToken {
+		return []string{oauthRefreshToken, "access_token"}
+	}
+	return []string{"access_token", oauthRefreshToken}
+}
+
+func tokenLookupNotFound(err error) bool {
+	var appErr *apperrors.Error
+	return errors.As(err, &appErr) && appErr != nil && appErr.Code == apperrors.CodeNotFound
+}
+
+func revocationStoreError(err error, operation string) error {
+	var appErr *apperrors.Error
+	if errors.As(err, &appErr) && appErr != nil && appErr.Code != apperrors.CodeInternal {
+		return err
+	}
+	return apperrors.WrapInternal(err, operation)
 }
 
 func hashTokenValueForRevocation(token string) string {

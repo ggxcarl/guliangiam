@@ -104,12 +104,20 @@ func (r *testConsentRepository) Revoke(ctx context.Context, userID, applicationI
 
 // testTokenRepository is an in-memory token repository for tests.
 type testTokenRepository struct {
-	tokens           map[string]*tokendomain.Token        // keyed by id
-	tokensByHash     map[string]*tokendomain.Token        // keyed by tokenHash
-	deviceSecretHash map[string]*tokendomain.Token        // keyed by device-secret hash
-	refreshByHash    map[string]*tokendomain.RefreshToken // keyed by tokenHash
-	createdRefresh   []*tokendomain.RefreshToken          // recorded CreateRefresh calls
-	revokeQueries    []tokendomain.RevokeQuery            // recorded RevokeByQuery criteria
+	tokens             map[string]*tokendomain.Token        // keyed by id
+	tokensByHash       map[string]*tokendomain.Token        // keyed by tokenHash
+	deviceSecretHash   map[string]*tokendomain.Token        // keyed by device-secret hash
+	refreshByHash      map[string]*tokendomain.RefreshToken // keyed by tokenHash
+	createdRefresh     []*tokendomain.RefreshToken          // recorded CreateRefresh calls
+	revokeQueries      []tokendomain.RevokeQuery            // recorded RevokeByQuery criteria
+	getAccessErr       error
+	getRefreshErr      error
+	revokeErr          error
+	revokeRefreshErr   error
+	getAccessCalls     int
+	getRefreshCalls    int
+	revokeCalls        int
+	revokeRefreshCalls int
 }
 
 func (r *testTokenRepository) GetByID(ctx context.Context, id string) (*tokendomain.Token, error) {
@@ -135,6 +143,10 @@ func (r *testTokenRepository) GetByIDForOrganization(ctx context.Context, id, or
 }
 
 func (r *testTokenRepository) GetByTokenHash(ctx context.Context, tokenHash string) (*tokendomain.Token, error) {
+	r.getAccessCalls++
+	if r.getAccessErr != nil {
+		return nil, r.getAccessErr
+	}
 	if r.tokensByHash == nil {
 		return nil, apperrors.NewNotFound("token not found")
 	}
@@ -153,6 +165,10 @@ func (r *testTokenRepository) GetByDeviceSecretHash(ctx context.Context, deviceS
 }
 
 func (r *testTokenRepository) GetRefreshByTokenHash(ctx context.Context, tokenHash string) (*tokendomain.RefreshToken, error) {
+	r.getRefreshCalls++
+	if r.getRefreshErr != nil {
+		return nil, r.getRefreshErr
+	}
 	if r.refreshByHash == nil {
 		return nil, apperrors.NewNotFound("refresh token not found")
 	}
@@ -191,6 +207,10 @@ func (r *testTokenRepository) CreateRefresh(ctx context.Context, token *tokendom
 }
 
 func (r *testTokenRepository) Revoke(ctx context.Context, id string, revokedAt time.Time) error {
+	r.revokeCalls++
+	if r.revokeErr != nil {
+		return r.revokeErr
+	}
 	if r.tokens != nil {
 		if t, ok := r.tokens[id]; ok {
 			t.RevokedAt = &revokedAt
@@ -200,6 +220,18 @@ func (r *testTokenRepository) Revoke(ctx context.Context, id string, revokedAt t
 }
 
 func (r *testTokenRepository) RevokeRefresh(ctx context.Context, id string, revokedAt time.Time) error {
+	r.revokeRefreshCalls++
+	if r.revokeRefreshErr != nil {
+		return r.revokeRefreshErr
+	}
+	if r.refreshByHash != nil {
+		for _, token := range r.refreshByHash {
+			if token.ID == id {
+				token.RevokedAt = &revokedAt
+				break
+			}
+		}
+	}
 	return nil
 }
 

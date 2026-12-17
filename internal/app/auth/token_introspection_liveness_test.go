@@ -392,3 +392,91 @@ func TestIntrospectTokenRFC_InactiveUserMakesBothTokenTypesInactive(t *testing.T
 	require.NoError(t, err)
 	assert.True(t, legacy.Active)
 }
+
+func TestIntrospectTokenRFC_HintOnlyOrdersTypeSearch(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name     string
+		token    string
+		hint     string
+		refresh  bool
+		wantType string
+	}{
+		{name: "refresh despite access hint", token: "refresh-hash", hint: "access_token", refresh: true, wantType: oauthRefreshToken},
+		{name: "access despite refresh hint", token: "access-hash", hint: "refresh_token", wantType: tokenTypeBearer},
+		{name: "refresh with unknown hint", token: "refresh-hash", hint: "device_code", refresh: true, wantType: oauthRefreshToken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tokens := &testTokenRepository{}
+			if tc.refresh {
+				tokens.refreshByHash = map[string]*tokendomain.RefreshToken{
+					tc.token: {
+						ID: "refresh-1", OrganizationID: "org-1", UserID: "",
+						ExpiresAt: now.Add(time.Hour), CreatedAt: now,
+					},
+				}
+			} else {
+				tokens.tokensByHash = map[string]*tokendomain.Token{
+					tc.token: {
+						ID: "access-1", OrganizationID: "org-1", UserID: "",
+						ExpiresAt: now.Add(time.Hour), CreatedAt: now,
+					},
+				}
+			}
+			uow := &loginTestUnitOfWork{tokenRepo: tokens}
+			svc := &Service{Clock: fakeClock{fixedTime: now}, UOW: uow}
+
+			response := svc.introspectTokenWithinApplication(
+				context.Background(), uow, "org-1", "client-1",
+				IntrospectTokenRFCCommand{}, tc.token, tc.hint,
+			)
+			require.True(t, response.Active)
+			assert.Equal(t, tc.wantType, response.TokenType)
+			assert.Equal(t, 2, tokens.getAccessCalls+tokens.getRefreshCalls, "a missed hint must not stop the other type lookup")
+		})
+	}
+}
+
+func TestIntrospectTokenRFC_LookupDatabaseErrorFailsClosed(t *testing.T) {
+	now := time.Now().UTC()
+	for _, tc := range []struct {
+		name    string
+		hint    string
+		access  error
+		refresh error
+	}{
+		{name: "access", access: apperrors.NewInternal("access store unavailable")},
+		{name: "refresh hinted first", hint: "refresh_token", refresh: apperrors.NewInternal("refresh store unavailable")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tokens := &testTokenRepository{
+				getAccessErr: tc.access, getRefreshErr: tc.refresh,
+				tokensByHash: map[string]*tokendomain.Token{
+					"shared-hash": {
+						ID: "access-1", OrganizationID: "org-1",
+						ExpiresAt: now.Add(time.Hour), CreatedAt: now,
+					},
+				},
+				refreshByHash: map[string]*tokendomain.RefreshToken{
+					"shared-hash": {
+						ID: "refresh-1", OrganizationID: "org-1",
+						ExpiresAt: now.Add(time.Hour), CreatedAt: now,
+					},
+				},
+			}
+			uow := &loginTestUnitOfWork{tokenRepo: tokens}
+			svc := &Service{Clock: fakeClock{fixedTime: now}, UOW: uow}
+
+			response := svc.introspectTokenWithinApplication(
+				context.Background(), uow, "org-1", "client-1",
+				IntrospectTokenRFCCommand{}, "shared-hash", tc.hint,
+			)
+			assert.False(t, response.Active)
+			if tc.access != nil {
+				assert.Zero(t, tokens.getRefreshCalls, "must not fallback after an access-store outage")
+			} else {
+				assert.Zero(t, tokens.getAccessCalls, "must not fallback after a refresh-store outage")
+			}
+		})
+	}
+}

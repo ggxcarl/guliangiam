@@ -652,7 +652,8 @@ type loginTestAppRepository struct {
 	// byClientID is populated only by tests that exercise the OAuth client
 	// lookup paths. It is separate from `apps` so existing tests that expect
 	// GetByClientID to fail keep failing.
-	byClientID map[string]*applications.Application
+	byClientID       map[string]*applications.Application
+	getByClientIDErr error
 }
 
 func (r *loginTestAppRepository) GetByID(ctx context.Context, id string) (*applications.Application, error) {
@@ -670,6 +671,9 @@ func (r *loginTestAppRepository) GetByIDForOrganization(ctx context.Context, id,
 	return app, nil
 }
 func (r *loginTestAppRepository) GetByClientID(ctx context.Context, clientID string) (*applications.Application, error) {
+	if r.getByClientIDErr != nil {
+		return nil, r.getByClientIDErr
+	}
 	if app, ok := r.byClientID[clientID]; ok {
 		return app, nil
 	}
