@@ -384,6 +384,9 @@ func (s *Service) authenticateDeviceClient(ctx context.Context, clientID string,
 	if application == nil {
 		return nil, invalidClientCredentials()
 	}
+	if !application.SigninAllowed() {
+		return nil, newDeviceProtocolError(deviceErrorAccessDenied, "application sign-in is disabled")
+	}
 	return application, nil
 }
 

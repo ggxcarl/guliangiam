@@ -10,6 +10,8 @@ import (
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // These tests pin RFC 8628 §3.5 as implemented for 设计报告: the server
@@ -175,6 +177,27 @@ func deviceProtocolCode(t *testing.T, err error) string {
 		t.Fatalf("error %T does not carry a protocol code: %v", err, err)
 	}
 	return protocolErr.ProtocolCode()
+}
+
+func TestDeviceToken_DisabledApplicationIsRejected(t *testing.T) {
+	for _, inactive := range []bool{false, true} {
+		t.Run(map[bool]string{false: "signin disabled", true: "inactive"}[inactive], func(t *testing.T) {
+			entry := deviceTestEntry(nil)
+			service, repo := newDeviceTestService(t, entry)
+			uow := service.UOW.(*serviceTestUnitOfWork)
+			app := uow.loginTestUnitOfWork.appRepo.byClientID["device-client"]
+			if inactive {
+				app.Status = "inactive"
+			} else {
+				app.DisableSignin = true
+			}
+
+			err := devicePoll(&service)
+			require.Equal(t, "access_denied", deviceProtocolCode(t, err))
+			assert.Zero(t, repo.consumeCalls, "rejected disabled app must not consume the device code")
+			assert.Empty(t, repo.deleted, "rejected disabled app must not delete the device code")
+		})
+	}
 }
 
 func TestDeviceToken_SlowDownWhenPollingTooFast(t *testing.T) {
