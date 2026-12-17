@@ -40,6 +40,7 @@ type historyUserRepo struct {
 	roleBindings       []userdomain.UserRoleBinding
 	replaceRolesErr    error
 	replaceRolesCalled bool
+	replaceGroupsErr   error
 	contactCount       int64
 	contactCountErr    error
 }
@@ -48,6 +49,10 @@ func (r *historyUserRepo) ReplaceRoleBindings(_ context.Context, _ string, bindi
 	r.replaceRolesCalled = true
 	r.roleBindings = append([]userdomain.UserRoleBinding(nil), bindings...)
 	return r.replaceRolesErr
+}
+
+func (r *historyUserRepo) ReplaceGroupMemberships(context.Context, string, []userdomain.UserGroupMembership) error {
+	return r.replaceGroupsErr
 }
 
 func (r *historyUserRepo) GetByUsername(_ context.Context, organizationID, username string) (*userdomain.User, error) {

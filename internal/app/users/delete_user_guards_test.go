@@ -90,6 +90,88 @@ func TestDeleteUser_BootstrapPlatformAdminRejectedEvenForPlatformActor(t *testin
 	requireCode(t, err, apperrors.CodeNotFound)
 }
 
+func TestPatchUser_PlatformAdminLifecycleMutationsAreProtected(t *testing.T) {
+	for _, mutation := range []struct {
+		name  string
+		apply func(*PatchUserCommand)
+	}{
+		{name: "forbidden", apply: func(c *PatchUserCommand) { value := true; c.IsForbidden = &value }},
+		{name: "disabled status", apply: func(c *PatchUserCommand) { value := "disabled"; c.Status = &value }},
+		{name: "deleted", apply: func(c *PatchUserCommand) { value := true; c.IsDeleted = &value }},
+		{name: "admin flag", apply: func(c *PatchUserCommand) { value := false; c.IsAdmin = &value }},
+	} {
+		t.Run(mutation.name+"/ordinary actor", func(t *testing.T) {
+			updated := false
+			user := newTestUser()
+			user.IsAdmin = true
+			uow := &testUnitOfWork{
+				users: &mockUserRepo{
+					getByIDForOrganizationFn: func(context.Context, string, string) (*userdomain.User, error) { return user, nil },
+					updateForOrganizationFn: func(context.Context, *userdomain.User, string) error {
+						updated = true
+						return nil
+					},
+				},
+				platformAdmins: stubPlatformAdminRepo{admin: &platformadmins.PlatformAdmin{
+					ID: "pa-1", UserID: testUserID, IsActive: true,
+				}},
+			}
+			command := PatchUserCommand{
+				OrganizationID: testOrganizationID, ID: testUserID, Revision: 1,
+				ActorID: "operator-user",
+			}
+			mutation.apply(&command)
+
+			err := deleteGuardsService(uow).PatchUser(context.Background(), command)
+			requireCode(t, err, apperrors.CodeNotFound)
+			assert.False(t, updated, "rejected platform-target patch must not write the user")
+		})
+	}
+
+	t.Run("bootstrap target rejected for platform actor", func(t *testing.T) {
+		user := newTestUser()
+		uow := &testUnitOfWork{
+			users: &mockUserRepo{
+				getByIDForOrganizationFn: func(context.Context, string, string) (*userdomain.User, error) { return user, nil },
+			},
+			platformAdmins: stubPlatformAdminRepo{admin: &platformadmins.PlatformAdmin{
+				ID: "pa-1", UserID: testUserID, IsActive: true,
+			}},
+			platformAdminScope: stubPlatformAdminScopeRepo{scopes: []*platformadmins.PlatformAdminScope{
+				{PlatformAdminID: "pa-1", IsBootstrap: true},
+			}},
+		}
+		forbidden := true
+		err := deleteGuardsService(uow).PatchUser(context.Background(), PatchUserCommand{
+			OrganizationID: testOrganizationID, ID: testUserID, Revision: 1,
+			ActorIsPlatformAdmin: true, IsForbidden: &forbidden,
+		})
+		requireCode(t, err, apperrors.CodeNotFound)
+	})
+
+	t.Run("ordinary status patch unchanged", func(t *testing.T) {
+		user := newTestUser()
+		updated := false
+		uow := &testUnitOfWork{
+			users: &mockUserRepo{
+				getByIDForOrganizationFn: func(context.Context, string, string) (*userdomain.User, error) { return user, nil },
+				updateForOrganizationFn: func(context.Context, *userdomain.User, string) error {
+					updated = true
+					return nil
+				},
+			},
+			platformAdmins: platformAdminNotFound(),
+		}
+		forbidden := true
+		err := deleteGuardsService(uow).PatchUser(context.Background(), PatchUserCommand{
+			OrganizationID: testOrganizationID, ID: testUserID, Revision: 1,
+			IsForbidden: &forbidden,
+		})
+		require.NoError(t, err)
+		assert.True(t, updated)
+	})
+}
+
 // ---------------------------------------------------------------------------
 // C09：GetUser 回填 webauthnCredentialCount / consentSummary
 // ---------------------------------------------------------------------------

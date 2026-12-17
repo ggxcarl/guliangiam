@@ -469,6 +469,8 @@
 
 ## [Unreleased] — 2026-11-03
 
+- 2026-12-17 **fix(users/invitations)：补齐平台管理员 PATCH、邀请组绑定与创建软删边界**：用户 PATCH 修改状态、禁用/删除标志或 `isAdmin` 时，执行与 DELETE/密码重置相同的平台管理员目标保护，普通租户操作者与 bootstrap 目标均返回不可区分的 404，且拒绝前不写入；会话主体标志由可信 session 注入。邀请注册的组绑定失败不再只告警后消费一次性邀请码，而是与角色失败一致回滚用户、审计和邀请接受状态。创建用户携带 `isDeleted=true` 时同步写入 `deleted_at` 并禁止登录，消除 PG 触发器还原标志与 MySQL 保留无删除时间行的方言差异。app/users、auth、HTTP 用户包回归及真实隔离 PG/MySQL 软删仓储证据通过。
+
 - 2026-12-17 **fix(auth/protocol)：令牌撤销与内省严格区分“未找到”和存储故障**：RFC 7009/7662 的 `token_type_hint` 现在只调整查询顺序，显式或未知提示未命中后仍检查另一受支持类型；撤销遇到客户端/令牌查询或写入异常不再返回成功，未知或跨应用令牌仍按 RFC 统一 200，重复撤销已轮换的 refresh token 按幂等成功处理。内省在存储异常时保持 `active:false`，且不在前一类型查询失败后采信另一类型记录。新增服务边界矩阵与真实 HTTP 路由故障注入，四种撤销依赖故障均返回 500；auth/tokens/protocol 包回归、真实隔离 PG 重复撤销及 MySQL 仓储 sqlmock 证据通过。
 
 - 2026-12-17 **fix(auth/audit)：RFC 7009 令牌撤销嵌入同事务协议审计与 Outbox**：此前 `protocol.token.revoked` 只有注册表与常量，撤销写路径没有实际事件。现在仅在 access/refresh token 首次实际撤销时写 `protocol.token.revoked`，记录目标组织、客户端、令牌 ID/类型和主体，不记录原始令牌或哈希；审计/Outbox 失败回滚撤销，重复、未知、跨客户端或已撤销令牌不重复产生成功事件。新增内存故障注入、HTTP 回归与真实隔离 PG 证据（records/outbox 各 1 条，重复撤销不增长）。

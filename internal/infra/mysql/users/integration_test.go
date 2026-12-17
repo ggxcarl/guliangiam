@@ -127,6 +127,36 @@ func TestCreateUserPersistsIdentitiesAtomically_RealMySQL(t *testing.T) {
 	require.NotContains(t, appErr.Message, "uq_users_org_username_active")
 }
 
+func TestCreateSoftDeletedUserPersistsDeletedAt_RealMySQL(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx := context.Background()
+	var database string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database))
+	require.Contains(t, database, "verify", "refusing non-isolated database %q", database)
+	orgID := insertIntegrationOrg(t, db)
+	t.Cleanup(func() { cleanupIntegrationOrg(t, db, orgID) })
+
+	userID := uuid.NewString()
+	now := time.Now().UTC()
+	repo := NewRepository(db)
+	require.NoError(t, repo.Create(ctx, &domain.User{
+		ID: userID, OrganizationID: orgID, Username: "deleted-" + userID[:8],
+		UserType: "normal", Status: "active", IsDeleted: true, IsForbidden: true,
+		DeletedAt: &now, CreatedAt: now, UpdatedAt: now, Revision: 1,
+		Profile: domain.UserProfile{UserID: userID, Properties: map[string]any{}},
+	}))
+	var deletedAt *time.Time
+	var isDeleted bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT deleted_at, is_deleted FROM users WHERE id = ?`, userID).Scan(&deletedAt, &isDeleted))
+	require.NotNil(t, deletedAt)
+	require.True(t, isDeleted)
+	_, err := repo.GetByIDForOrganization(ctx, userID, orgID)
+	require.Error(t, err)
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, apperrors.CodeNotFound, appErr.Code)
+}
+
 func TestIntegration_LegacyProfileValuesRoundTrip(t *testing.T) {
 	db := openIntegrationDB(t)
 	ctx := context.Background()

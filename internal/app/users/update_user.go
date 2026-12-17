@@ -13,39 +13,42 @@ type PatchUserCommand struct {
 	OrganizationID string
 	ID             string
 	// ActorID is the authenticated operator from the transport session. It is
-	// used only for the self-demotion guard; audit attribution falls back to
-	// the trusted actor context when this is empty.
-	ActorID             string
-	ExternalID          *string
-	SignupApplicationID *string
-	UserType            *string
-	Status              *string
-	IsAdmin             *bool
-	IsForbidden         *bool
-	IsDeleted           *bool
-	IsOnline            *bool
-	CreatedIp           *string
-	Tag                 *string
-	Score               *int
-	Karma               *int
-	Ranking             *int
-	Language            *string
-	Title               *string
-	Balance             *float64
-	BalanceCredit       *float64
-	BalanceCurrency     *string
-	IpWhitelist         *string
-	Custom1             *string
-	Custom2             *string
-	Custom3             *string
-	Custom4             *string
-	Custom5             *string
-	Custom6             *string
-	Custom7             *string
-	Custom8             *string
-	Custom9             *string
-	Custom10            *string
-	Revision            int64
+	// used for self-demotion and platform-admin management guards; audit
+	// attribution falls back to the trusted actor context when empty.
+	ActorID string
+	// ActorIsPlatformAdmin is derived only from the trusted session principal
+	// by transport, never from a request body field.
+	ActorIsPlatformAdmin bool
+	ExternalID           *string
+	SignupApplicationID  *string
+	UserType             *string
+	Status               *string
+	IsAdmin              *bool
+	IsForbidden          *bool
+	IsDeleted            *bool
+	IsOnline             *bool
+	CreatedIp            *string
+	Tag                  *string
+	Score                *int
+	Karma                *int
+	Ranking              *int
+	Language             *string
+	Title                *string
+	Balance              *float64
+	BalanceCredit        *float64
+	BalanceCurrency      *string
+	IpWhitelist          *string
+	Custom1              *string
+	Custom2              *string
+	Custom3              *string
+	Custom4              *string
+	Custom5              *string
+	Custom6              *string
+	Custom7              *string
+	Custom8              *string
+	Custom9              *string
+	Custom10             *string
+	Revision             int64
 	// ResultRevision is an optional app-internal output slot. Transport may
 	// pass a pointer to learn the persisted post-write revision without
 	// changing the historical PatchUser error-only signature.
@@ -80,6 +83,16 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 			// 重取后可直接重试；409 仅保留给唯一约束等非版本冲突。
 			return apperrors.NewWithMeta(apperrors.CodePreconditionFailed,
 				"user revision mismatch", map[string]any{"revision": user.Revision})
+		}
+
+		// Status/deletion/admin mutations are destructive or privilege-changing
+		// operations and need the same platform-target protection as DELETE and
+		// password reset. Ordinary profile edits do not probe platform admin
+		// tables and remain available to their existing authorized workflows.
+		if command.Status != nil || command.IsForbidden != nil || command.IsDeleted != nil || command.IsAdmin != nil {
+			if err := assertCanManagePlatformAdmin(ctx, tx, command.ActorIsPlatformAdmin, user.ID); err != nil {
+				return err
+			}
 		}
 
 		demotingAdmin := command.IsAdmin != nil && user.IsAdmin && !*command.IsAdmin

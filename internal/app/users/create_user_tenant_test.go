@@ -10,6 +10,8 @@ import (
 	roledomain "github.com/guliangiam/guliangiam/internal/domain/roles"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // stubRoleRepo / stubGroupRepo model tenant-scoped lookups: only ids present
@@ -133,6 +135,21 @@ func TestCreateUserAcceptsOwnRoleAndGroupBindings(t *testing.T) {
 	if len(observed.groupMemberships) != 1 || observed.groupMemberships[0].GroupID != "group-own" {
 		t.Fatalf("group memberships = %#v, want one membership for group-own", observed.groupMemberships)
 	}
+}
+
+func TestCreateUserMarkedDeletedPersistsSoftDeleteFact(t *testing.T) {
+	svc, observed := newCreateUserTenantStack(nil, nil)
+	command := createTenantUserCommand(nil, nil)
+	command.IsDeleted = true
+	command.IsForbidden = false
+
+	_, err := svc.CreateUser(context.Background(), command)
+	require.NoError(t, err)
+	require.NotNil(t, observed.created)
+	assert.True(t, observed.created.IsDeleted)
+	assert.True(t, observed.created.IsForbidden)
+	require.NotNil(t, observed.created.DeletedAt, "both PG and MySQL inserts need deleted_at")
+	assert.Equal(t, svc.Clock.Now(), *observed.created.DeletedAt)
 }
 
 func assertNotFound(t *testing.T, err error) {

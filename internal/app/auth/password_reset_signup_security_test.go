@@ -494,6 +494,24 @@ func TestSignupInvitationRoleBindingFailureDoesNotAcceptCode(t *testing.T) {
 	}
 }
 
+func TestSignupInvitationGroupBindingFailureDoesNotAcceptCode(t *testing.T) {
+	service, uow := newHistoryStack(0)
+	uow.users.user = nil
+	invitation := newSignupInvitation()
+	invitation.GroupIDs = []string{"group-invited"}
+	uow.invitations.invitation = invitation
+	uow.users.replaceGroupsErr = errors.New("group binding write failed")
+
+	_, err := service.Signup(context.Background(), SignupCommand{
+		OrganizationSlug: testOrgSlug,
+		Username:         "newuser",
+		Password:         "Signup!A2026Lp4$",
+		InvitationCode:   "invite-code",
+	})
+	require.Error(t, err)
+	require.Nil(t, uow.invitations.updated, "invitation must remain acceptable for retry")
+}
+
 func TestSignupInvitationEmailInherited(t *testing.T) {
 	service, uow := newHistoryStack(0)
 	uow.users.user = nil

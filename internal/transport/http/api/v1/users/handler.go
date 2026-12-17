@@ -143,6 +143,9 @@ func (h Handler) PatchWithRevision(ctx context.Context, organizationID, id strin
 	command := request.toCommand(id)
 	command.OrganizationID = organizationID
 	command.ActorID = operatorID(ctx)
+	if session, ok := authtransport.SessionContextFromContext(ctx); ok {
+		command.ActorIsPlatformAdmin = session.PrincipalType == string(scopeauthorizer.PrincipalPlatformAdmin)
+	}
 	var revision int64
 	command.ResultRevision = &revision
 	if err := h.Service.PatchUser(ctx, command); err != nil {

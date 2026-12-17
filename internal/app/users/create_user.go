@@ -75,8 +75,16 @@ func (s *Service) CreateUser(ctx context.Context, command CreateUserWithProfileC
 		return nil, err
 	}
 
-	user.IsForbidden = command.IsForbidden
+	user.IsForbidden = command.IsForbidden || command.IsDeleted
 	user.IsDeleted = command.IsDeleted
+	if command.IsDeleted {
+		// is_deleted is generated from deleted_at on PostgreSQL. Setting only
+		// the boolean would be silently reverted there, while MySQL would keep
+		// an inconsistent visible-but-deactivated row. Persist the same soft
+		// deletion fact on both dialects.
+		now := s.Clock.Now()
+		user.DeletedAt = &now
+	}
 	user.IpWhitelist = command.IpWhitelist
 	user.Tag = command.Tag
 	user.Score = command.Score

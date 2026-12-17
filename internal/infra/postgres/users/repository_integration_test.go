@@ -205,6 +205,48 @@ func TestCreateUserPersistsIdentitiesAtomically_RealPG(t *testing.T) {
 	require.NotContains(t, appErr.Message, "uq_users_org_username_active")
 }
 
+func TestCreateSoftDeletedUserPersistsDeletedAt_RealPG(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("POSTGRES_TEST_DSN"))
+	if dsn == "" {
+		t.Skip("POSTGRES_TEST_DSN is required for real PostgreSQL soft-delete evidence")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := pgxpool.New(ctx, dsn)
+	require.NoError(t, err)
+	defer pool.Close()
+	var database string
+	require.NoError(t, pool.QueryRow(ctx, "SELECT current_database()").Scan(&database))
+	require.Contains(t, database, "verify", "refusing non-isolated database %q", database)
+
+	orgID := uuid.NewString()
+	_, err = pool.Exec(ctx, `INSERT INTO guliangiam.organizations (id, slug, display_name) VALUES ($1, $2, 'Soft Delete Verify')`, orgID, "deleted-"+orgID[:8])
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM guliangiam.users WHERE organization_id = $1`, orgID)
+		_, _ = pool.Exec(context.Background(), `DELETE FROM guliangiam.organizations WHERE id = $1`, orgID)
+	})
+	userID := uuid.NewString()
+	now := time.Now().UTC()
+	repo := NewRepository(pool)
+	require.NoError(t, repo.Create(ctx, &domain.User{
+		ID: userID, OrganizationID: orgID, Username: "deleted-" + userID[:8],
+		UserType: "normal", Status: "active", IsDeleted: true, IsForbidden: true,
+		DeletedAt: &now, CreatedAt: now, UpdatedAt: now, Revision: 1,
+		Profile: domain.UserProfile{UserID: userID},
+	}))
+	var deletedAt *time.Time
+	var isDeleted bool
+	require.NoError(t, pool.QueryRow(ctx, `SELECT deleted_at, is_deleted FROM guliangiam.users WHERE id = $1`, userID).Scan(&deletedAt, &isDeleted))
+	require.NotNil(t, deletedAt)
+	require.True(t, isDeleted)
+	_, err = repo.GetByIDForOrganization(ctx, userID, orgID)
+	require.Error(t, err)
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, apperrors.CodeNotFound, appErr.Code)
+}
+
 func TestUserRepository_Integration(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping integration test in short mode")

@@ -769,7 +769,11 @@ func (s *Service) Signup(ctx context.Context, command SignupCommand) (*SignupRes
 					groupMemberships = append(groupMemberships, userdomain.UserGroupMembership{UserID: id, GroupID: groupID})
 				}
 				if err := tx.Users().ReplaceGroupMemberships(ctx, id, groupMemberships); err != nil {
-					slog.WarnContext(ctx, "failed to apply invitation group memberships", "error", err, "user_id", id)
+					// As with roles, accepting the invitation after dropping group
+					// memberships would consume the one-time code and commit an
+					// incomplete identity. Roll back the user and invitation so the
+					// caller can retry after the directory failure is resolved.
+					return apperrors.WrapInternal(err, "apply invitation group memberships")
 				}
 			}
 			// Mark the invitation as accepted. 失败必须回滚注册：否则邀请码可被无限复用。
