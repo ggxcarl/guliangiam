@@ -332,6 +332,11 @@ func verifyOIDCIDToken(ctx context.Context, rawToken, expectedIssuer, clientID, 
 	if clientID != "" && !containsString(oidcAudiences(claims["aud"]), clientID) {
 		return nil, apperrors.NewUnauthorized("id_token audience does not match the client id")
 	}
+	// OIDC Core §3.1.3.7: azp is optional for single-audience tokens, but when
+	// present it identifies the authorized party and must be this client.
+	if azp := stringClaim(claims, "azp"); azp != "" && clientID != "" && azp != clientID {
+		return nil, apperrors.NewUnauthorized("id_token azp does not match the client id")
+	}
 	expiresAt, ok := claims["exp"].(float64)
 	if !ok {
 		return nil, apperrors.NewUnauthorized("id_token is missing exp")

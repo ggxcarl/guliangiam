@@ -474,6 +474,31 @@ func TestCASTicketValidationAndProxyRecheckUser(t *testing.T) {
 	})
 }
 
+func TestCASServiceValidate_ServiceMustMatchExactly(t *testing.T) {
+	now := time.Date(2026, 5, 15, 10, 0, 0, 0, time.UTC)
+	for _, presented := range []string{
+		"https://app.example.com/callback.evil.test/",
+		"https://app.example.com.evil.test/callback",
+		"https://app.example.com/callback?extra=1",
+	} {
+		t.Run(presented, func(t *testing.T) {
+			ticket := &castickets.Ticket{
+				ID: "row-ST-exact", TicketID: "ST-exact", TicketType: "service",
+				UserID: testUserID, Username: testUsername,
+				Service: "https://app.example.com/callback", ExpiresAt: now.Add(5 * time.Minute),
+			}
+			svc, tickets := newCASAdmissionService(t, newTestUser(), map[string]*castickets.Ticket{"ST-exact": ticket})
+			result, err := svc.CASServiceValidate(context.Background(), CASServiceValidateCommand{
+				Ticket: "ST-exact", Service: presented,
+			})
+			require.Error(t, err)
+			assert.Nil(t, result)
+			assert.Contains(t, err.Error(), "INVALID_SERVICE")
+			assert.NotContains(t, tickets.tickets, "ST-exact", "a rejected service binding still consumes the ticket")
+		})
+	}
+}
+
 func TestCASServiceValidate_MissingTicket(t *testing.T) {
 	svc := Service{
 		Clock:         fakeClock{fixedTime: time.Date(2026, 5, 15, 10, 0, 0, 0, time.UTC)},

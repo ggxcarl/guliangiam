@@ -222,7 +222,10 @@ func (s Service) casValidateTicket(ctx context.Context, command CASServiceValida
 	if now.After(ticket.ExpiresAt) {
 		return nil, apperrors.NewInvalidArgument("INVALID_TICKET: ticket has expired")
 	}
-	if !strings.HasPrefix(command.Service, ticket.Service) {
+	// CAS binds a ticket to the exact service URL presented at issuance.
+	// Prefix matching would let https://app.example.com.evil/ reuse a ticket
+	// issued for https://app.example.com/callback (设计 §6).
+	if command.Service != ticket.Service {
 		return nil, apperrors.NewInvalidArgument("INVALID_SERVICE")
 	}
 	if err := s.validateCASTicketUserActive(ctx, ticket); err != nil {

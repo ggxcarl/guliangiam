@@ -214,6 +214,10 @@ func (r ExchangeAuthorizationCodeRequest) toCommand(httpRequest *http.Request) a
 		ClientAuthMethod:    r.ClientAuthMethod,
 		ClientAssertion:     r.ClientAssertion,
 		ClientAssertionType: r.ClientAssertionType,
+		// RFC 9449: the proof travels in the DPoP request header for every grant
+		// that supports sender-constrained tokens. Reading it only in the
+		// standalone /dpop/validate endpoint left this command field empty.
+		DPoPProof: strings.TrimSpace(httpRequest.Header.Get("DPoP")),
 		// The DPoP proof's `htu` must be the URL the client POSTed to, so the
 		// server derives the same absolute URL here rather than letting the
 		// service compare against an empty string.

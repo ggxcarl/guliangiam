@@ -260,7 +260,11 @@ func TestExchangeAuthorizationCodeRequest_ToCommand(t *testing.T) {
 			CodeVerifier: "verifier-001",
 			Resource:     "https://api.example.com",
 		}
-		cmd := r.toCommand(httptest.NewRequest(http.MethodPost, "/api/v1/auth/tokens/exchange", nil))
+		httpRequest := httptest.NewRequest(http.MethodPost, "https://iam.example.test/api/v1/auth/token", nil)
+		httpRequest.Header.Set("DPoP", "  proof-jwt  ")
+		cmd := r.toCommand(httpRequest)
+		assert.Equal(t, "proof-jwt", cmd.DPoPProof)
+		assert.Equal(t, "https://iam.example.test/api/v1/auth/token", cmd.DPoPURL)
 		assert.Equal(t, "authorization_code", cmd.GrantType)
 		assert.Equal(t, "client-001", cmd.ClientID)
 		assert.Equal(t, "secret-001", cmd.ClientSecret)
