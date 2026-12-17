@@ -273,11 +273,15 @@ func (s *Service) ResetPassword(ctx context.Context, command ResetPasswordComman
 		// A concurrent request cannot consume the same code between validation and consumption.
 		// The unknown-user/no-contact dummy path is handled before the real
 		// transaction. Here recipient always belongs to a resolved account.
+		if !verificationIPAllowed(command.ClientIP) || !verificationAttemptAllowed(organization.ID, vType, recipient) {
+			return apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
+		}
 		uniqueContact, uniqueErr := loginContactIsUnique(ctx, tx.Users(), organization.ID, vType, recipient, user)
 		if uniqueErr != nil {
 			return uniqueErr
 		}
 		if !uniqueContact {
+			recordVerificationMatchFailure(organization.ID, vType, recipient, command.ClientIP)
 			return classifyResetVerificationError(errResetCodeMismatch)
 		}
 		verification, err := matchVerificationCodeForPurpose(

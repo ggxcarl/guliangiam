@@ -199,11 +199,18 @@ func verifyLoginOtp(ctx context.Context, users userdomain.Repository, organizati
 	if err != nil {
 		return genericLoginFailureError()
 	}
+	if !verificationIPAllowed(command.IPAddress) || !verificationAttemptAllowed(organizationID, tableType, recipient) {
+		return apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
+	}
 	unique, err := loginContactIsUnique(ctx, users, organizationID, tableType, recipient, user)
 	if err != nil {
 		return err
 	}
 	if !unique {
+		// Ambiguous contacts never reach code matching, so account-level failure
+		// accounting must happen here as well. Otherwise repeated attempts only
+		// consume the coarser IP budget and organization contact locks.
+		recordVerificationMatchFailure(organizationID, tableType, recipient, command.IPAddress)
 		return genericLoginFailureError()
 	}
 	if len(verificationRepos) > 0 && verificationRepos[0] != nil {

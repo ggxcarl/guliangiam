@@ -174,11 +174,11 @@ func verifyLoginMfaInternal(ctx context.Context, tx appuow.UnitOfWork, command L
 			return rejectMfaAttempt(challenge, mfaTypeTotp, now, apperrors.NewUnauthorized("invalid mfa passcode"))
 		}
 	case mfaTypeEmail:
-		if err := verifyEmailPasscode(ctx, tx.Users(), organization, user, passcode, applicationID, tx.Verifications()); err != nil {
+		if err := verifyEmailPasscodeWithIP(ctx, tx.Users(), organization, user, passcode, applicationID, command.IPAddress, tx.Verifications()); err != nil {
 			return rejectMfaAttempt(challenge, mfaTypeEmail, now, err)
 		}
 	case mfaTypeSms:
-		if err := verifySmsPasscode(ctx, tx.Users(), organization, user, passcode, applicationID, tx.Verifications()); err != nil {
+		if err := verifySmsPasscodeWithIP(ctx, tx.Users(), organization, user, passcode, applicationID, command.IPAddress, tx.Verifications()); err != nil {
 			return rejectMfaAttempt(challenge, mfaTypeSms, now, err)
 		}
 	case mfaTypeRadius:
@@ -211,6 +211,10 @@ func verifyLoginMfaInternal(ctx context.Context, tx appuow.UnitOfWork, command L
 }
 
 func verifyEmailPasscode(ctx context.Context, users userdomain.Repository, organization *orgdomain.Organization, user *userdomain.User, passcode string, applicationID string, verificationRepos ...verificationsdomain.Repository) error {
+	return verifyEmailPasscodeWithIP(ctx, users, organization, user, passcode, applicationID, "", verificationRepos...)
+}
+
+func verifyEmailPasscodeWithIP(ctx context.Context, users userdomain.Repository, organization *orgdomain.Organization, user *userdomain.User, passcode, applicationID, clientIP string, verificationRepos ...verificationsdomain.Repository) error {
 	dest := strings.TrimSpace(user.Profile.Email)
 	if dest == "" {
 		return apperrors.NewUnauthorized("email mfa is not configured for the user")
@@ -219,11 +223,15 @@ func verifyEmailPasscode(ctx context.Context, users userdomain.Repository, organ
 	if organization != nil {
 		organizationID = organization.ID
 	}
+	if !verificationIPAllowed(clientIP) || !verificationAttemptAllowed(organizationID, verificationTypeEmail, dest) {
+		return apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
+	}
 	unique, err := loginContactIsUnique(ctx, users, organizationID, verificationTypeEmail, dest, user)
 	if err != nil {
 		return err
 	}
 	if !unique {
+		recordVerificationMatchFailure(organizationID, verificationTypeEmail, dest, clientIP)
 		return apperrors.NewUnauthorized("invalid mfa passcode")
 	}
 	if len(verificationRepos) > 0 && verificationRepos[0] != nil {
@@ -233,6 +241,10 @@ func verifyEmailPasscode(ctx context.Context, users userdomain.Repository, organ
 }
 
 func verifySmsPasscode(ctx context.Context, users userdomain.Repository, organization *orgdomain.Organization, user *userdomain.User, passcode string, applicationID string, verificationRepos ...verificationsdomain.Repository) error {
+	return verifySmsPasscodeWithIP(ctx, users, organization, user, passcode, applicationID, "", verificationRepos...)
+}
+
+func verifySmsPasscodeWithIP(ctx context.Context, users userdomain.Repository, organization *orgdomain.Organization, user *userdomain.User, passcode, applicationID, clientIP string, verificationRepos ...verificationsdomain.Repository) error {
 	phone := strings.TrimSpace(user.Profile.Phone)
 	if phone == "" {
 		return apperrors.NewUnauthorized("sms mfa is not configured for the user")
@@ -241,11 +253,15 @@ func verifySmsPasscode(ctx context.Context, users userdomain.Repository, organiz
 	if organization != nil {
 		organizationID = organization.ID
 	}
+	if !verificationIPAllowed(clientIP) || !verificationAttemptAllowed(organizationID, verificationTypePhone, phone) {
+		return apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
+	}
 	unique, err := loginContactIsUnique(ctx, users, organizationID, verificationTypePhone, phone, user)
 	if err != nil {
 		return err
 	}
 	if !unique {
+		recordVerificationMatchFailure(organizationID, verificationTypePhone, phone, clientIP)
 		return apperrors.NewUnauthorized("invalid mfa passcode")
 	}
 	if len(verificationRepos) > 0 && verificationRepos[0] != nil {

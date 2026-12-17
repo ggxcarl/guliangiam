@@ -110,6 +110,60 @@ func TestResetPasswordRejectsAmbiguousContactBeforePasswordWrite(t *testing.T) {
 	require.Zero(t, uow.verifications.statusUpdates)
 }
 
+func TestAmbiguousContactRejectionsShareVerificationFailureBudget(t *testing.T) {
+	t.Run("OTP records recipient and IP failure", func(t *testing.T) {
+		limiter := &stubAttemptLimiter{allowed: true, ipAllowed: true}
+		useStubLimiter(t, limiter)
+		repo := &loginTestUserRepository{contactCount: 2}
+		user := newTestUser(func(u *userdomain.User) { u.Profile.Email = "shared@example.com" })
+		err := verifyLoginOtp(context.Background(), repo, testOrgID, testAppID, user, LoginCommand{
+			Username: "shared@example.com", VerificationType: "email", VerificationCode: "123456", IPAddress: "203.0.113.10",
+		}, nil)
+		require.Equal(t, apperrors.CodeUnauthorized, apperrors.FromError(err).Code)
+		require.Equal(t, []string{"email:shared@example.com"}, limiter.recorded)
+		require.Equal(t, []string{"203.0.113.10"}, limiter.recordedIPs)
+	})
+
+	t.Run("MFA email records recipient failure without adapter", func(t *testing.T) {
+		limiter := &stubAttemptLimiter{allowed: true, ipAllowed: true}
+		useStubLimiter(t, limiter)
+		repo := &loginTestUserRepository{contactCount: 2}
+		user := newTestUser(func(u *userdomain.User) { u.Profile.Email = "shared-mfa@example.com" })
+		err := verifyEmailPasscodeWithIP(context.Background(), repo, newTestOrg(), user, "123456", "", "203.0.113.11")
+		require.Equal(t, apperrors.CodeUnauthorized, apperrors.FromError(err).Code)
+		require.Equal(t, []string{"email:shared-mfa@example.com"}, limiter.recorded)
+		require.Equal(t, []string{"203.0.113.11"}, limiter.recordedIPs)
+	})
+
+	t.Run("exhausted budget refuses before contact lookup", func(t *testing.T) {
+		limiter := &stubAttemptLimiter{allowed: false, ipAllowed: true}
+		useStubLimiter(t, limiter)
+		repo := &loginTestUserRepository{contactCountErr: errors.New("must not be queried")}
+		user := newTestUser(func(u *userdomain.User) { u.Profile.Email = "shared@example.com" })
+		err := verifyLoginOtp(context.Background(), repo, testOrgID, testAppID, user, LoginCommand{
+			Username: "shared@example.com", VerificationType: "email", VerificationCode: "123456",
+		}, nil)
+		require.Equal(t, apperrors.CodeTooManyRequests, apperrors.FromError(err).Code)
+		require.Empty(t, limiter.recorded)
+	})
+}
+
+func TestResetPasswordAmbiguousContactRecordsFailureBudget(t *testing.T) {
+	limiter := &stubAttemptLimiter{allowed: true, ipAllowed: true}
+	useStubLimiter(t, limiter)
+	service, uow := newHistoryStack(0)
+	uow.verifications.verification.Purpose = "password_reset"
+	uow.users.contactCount = 2
+
+	_, _, err := service.ResetPassword(context.Background(), ResetPasswordCommand{
+		OrganizationSlug: testOrgSlug, Username: testUsername,
+		VerificationCode: "123456", NewPassword: "Reset!A2026Lp4$Q", ClientIP: "203.0.113.12",
+	})
+	require.NoError(t, err, "credential-level reset rejection keeps the generic success response")
+	require.Equal(t, []string{"email:" + uow.users.user.Profile.Email}, limiter.recorded)
+	require.Equal(t, []string{"203.0.113.12"}, limiter.recordedIPs)
+}
+
 func TestVerifyEmailPasscodeRejectsAmbiguousContactBeforeAdapter(t *testing.T) {
 	original := verifyEmailCode
 	t.Cleanup(func() { verifyEmailCode = original })
