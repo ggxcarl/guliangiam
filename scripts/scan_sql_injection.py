@@ -10,10 +10,9 @@
   concat_risk       `+` 运算符拼 SQL 片段（过滤掉编译期常量 + 内部常量）
   variable_arg      Exec/Query 首参是变量名（不是 const queryXxx）
 
-P1 检测子模块会：
-  1. 跑这个扫描器拿到所有点
-  2. 和 contracts/security/sql-injection-registry.json 对比
-  3. 不一致 → FATAL（有人加了新动态 SQL 没登记）
+独立 registry 对比仅用于人工复核报告：差异按文件计数，不等于 SQL 注入数量。
+强制门禁由 check-schema-evolution-audit.py 与 ast-sql-scanner 的 AST/E-5 检查承担；
+本脚本不以文件级 registry 差异作为退出条件，也不输出误导性的 FATAL。
 """
 import os, re, json, sys
 
@@ -100,7 +99,7 @@ if os.path.exists(registry_path):
     new_points = scan_files - reg_files
     missing_from_reg = reg_files - scan_files
     print(f"\n=== vs registry ===")
-    print(f"  new scan points not in registry: {len(new_points)} → FATAL")
+    print(f"  unregistered scan files: {len(new_points)} → REVIEW (report-only; not a vulnerability count)")
     for f in sorted(new_points):
         print(f"    + {f}")
     print(f"  registry entries with no scan hit: {len(missing_from_reg)}")

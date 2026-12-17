@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -404,6 +405,24 @@ class ScannerWiringTests(unittest.TestCase):
         )
         self.assertEqual(1, len(hits), hits)
         self.assertIn("SELECT * FROM", hits[0]["snippet"])
+
+
+class AuxiliarySqlGateTests(unittest.TestCase):
+    def test_registry_collector_is_explicitly_report_only(self) -> None:
+        source = (ROOT / "scripts" / "scan_sql_injection.py").read_text(encoding="utf-8")
+        self.assertIn("REVIEW (report-only", source)
+        self.assertNotIn("new scan points not in registry", source)
+        self.assertNotIn("→ FATAL", source)
+
+    def test_negative_control_anchor_matches_current_user_repository(self) -> None:
+        verifier = (ROOT / "scripts" / "verify-sqlguard-gate.py").read_text(encoding="utf-8")
+        repository = (
+            ROOT / "internal" / "infra" / "postgres" / "users" / "repository_list.go"
+        ).read_text(encoding="utf-8")
+        match = re.search(r'inject_after = "([^"]+)"', verifier)
+        self.assertIsNotNone(match)
+        assert match is not None
+        self.assertIn(match.group(1), repository)
 
 
 if __name__ == "__main__":

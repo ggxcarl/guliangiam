@@ -68,7 +68,7 @@ def step2_inject_and_verify() -> bool:
         content = target.read_text()
 
     # 在 buildColumnSearch 调用后面注入
-    inject_after = "columnSearchClause, columnSearchValue := buildColumnSearch(query.SearchField, query.SearchValue)"
+    inject_after = "columnSearchClause, columnSearchValue := buildColumnSearchAt(query.SearchField, query.SearchValue, 6+len(filterArgs))"
     if inject_after not in content:
         print(f"  {RED}FAIL{RESET}: injection anchor not found in target file")
         return False
