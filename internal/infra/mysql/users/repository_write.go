@@ -480,6 +480,37 @@ func (r Repository) ReplaceIdentities(ctx context.Context, userID string, identi
 	})
 }
 
+func (r Repository) UpdateIdentity(ctx context.Context, identity *domain.UserIdentity) error {
+	if identity == nil || identity.ID == "" || identity.UserID == "" || identity.ProviderID == "" {
+		return apperrors.NewInternal("identity id, user id and provider id are required")
+	}
+	profileSnapshot, err := mysqlshared.MarshalJSON(identity.ProfileSnapshot)
+	if err != nil {
+		return err
+	}
+	result, err := r.db.ExecContext(ctx, queryUpdateUserIdentity, identity.ProviderAccount, profileSnapshot, identity.ID, identity.UserID, identity.ProviderID)
+	if err != nil {
+		return mapUserWriteConflict(err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		// MySQL reports 0 for a row whose values did not change as well as for
+		// a missing row. Confirm existence before returning NotFound so an
+		// idempotent profile refresh remains successful.
+		var exists int
+		if queryErr := r.db.QueryRowContext(ctx, `SELECT 1 FROM `+"`user_identities`"+` WHERE id = ? AND user_id = ? AND provider_id = ?`, identity.ID, identity.UserID, identity.ProviderID).Scan(&exists); queryErr != nil {
+			if errors.Is(queryErr, sql.ErrNoRows) {
+				return apperrors.NewNotFound("user identity not found")
+			}
+			return queryErr
+		}
+	}
+	return nil
+}
+
 func (r Repository) CreateIdentity(ctx context.Context, identity *domain.UserIdentity) error {
 	return r.createIdentityTx(ctx, r.db, identity)
 }

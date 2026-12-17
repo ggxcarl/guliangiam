@@ -337,6 +337,9 @@ ON CONFLICT (user_id) DO UPDATE SET
     need_update_password = EXCLUDED.need_update_password`
 
 	queryDeleteUserIdentities = `DELETE FROM guliangiam.user_identities WHERE user_id = $1::uuid`
+	queryUpdateUserIdentity   = `UPDATE guliangiam.user_identities
+SET provider_account = $4, profile_snapshot = $5::jsonb
+WHERE id = $1::uuid AND user_id = $2::uuid AND provider_id = $3`
 	queryInsertUserIdentity   = `INSERT INTO guliangiam.user_identities (id, user_id, provider_id, identity_type, subject, provider_account, profile_snapshot, linked_at) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8)`
 	queryDeleteSingleIdentity = `DELETE FROM guliangiam.user_identities WHERE user_id = $1::uuid AND id = $2`
 

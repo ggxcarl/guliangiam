@@ -752,6 +752,35 @@ func TestRepository_ReplaceIdentities(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestRepository_UpdateIdentityZeroAffectedRows(t *testing.T) {
+	identity := &domain.UserIdentity{ID: "identity-1", UserID: "user-1", ProviderID: "provider-1", ProfileSnapshot: map[string]any{}}
+	t.Run("unchanged values remain successful", func(t *testing.T) {
+		db, mock := newMockDB(t)
+		defer db.Close()
+		mock.ExpectExec(regexp.QuoteMeta(queryUpdateUserIdentity)).
+			WithArgs("provider-account", []byte(`{}`), identity.ID, identity.UserID, identity.ProviderID).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `user_identities`")).
+			WithArgs(identity.ID, identity.UserID, identity.ProviderID).
+			WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+		identity.ProviderAccount = "provider-account"
+		require.NoError(t, NewRepository(db).UpdateIdentity(context.Background(), identity))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+	t.Run("missing row is not found", func(t *testing.T) {
+		db, mock := newMockDB(t)
+		defer db.Close()
+		mock.ExpectExec(regexp.QuoteMeta(queryUpdateUserIdentity)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `user_identities`")).
+			WillReturnError(sql.ErrNoRows)
+		err := NewRepository(db).UpdateIdentity(context.Background(), identity)
+		require.Error(t, err)
+		assert.Equal(t, apperrors.CodeNotFound, apperrors.FromError(err).Code)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+}
+
 // ─── ListRoleBindingsByUserIDs ────────────────────────────────────────
 
 func TestRepository_ListRoleBindingsByUserIDs(t *testing.T) {

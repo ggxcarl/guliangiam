@@ -417,6 +417,24 @@ func (r Repository) ReplaceIdentities(ctx context.Context, userID string, identi
 	})
 }
 
+func (r Repository) UpdateIdentity(ctx context.Context, identity *domain.UserIdentity) error {
+	if identity == nil || identity.ID == "" || identity.UserID == "" || identity.ProviderID == "" {
+		return apperrors.NewInternal("identity id, user id and provider id are required")
+	}
+	profileSnapshot, err := shared.MarshalJSON(identity.ProfileSnapshot)
+	if err != nil {
+		return err
+	}
+	tag, err := r.db.Exec(ctx, queryUpdateUserIdentity, identity.ID, identity.UserID, identity.ProviderID, identity.ProviderAccount, profileSnapshot)
+	if err != nil {
+		return mapUserWriteConflict(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return apperrors.NewNotFound("user identity not found")
+	}
+	return nil
+}
+
 func (r Repository) CreateIdentity(ctx context.Context, identity *domain.UserIdentity) error {
 	return r.createIdentityTx(ctx, r.db, identity)
 }

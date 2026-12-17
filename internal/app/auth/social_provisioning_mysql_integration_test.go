@@ -15,6 +15,7 @@ import (
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	mysqluow "github.com/guliangiam/guliangiam/internal/infra/mysql/uow"
 	platformdb "github.com/guliangiam/guliangiam/internal/platform/db"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
@@ -140,4 +141,103 @@ func TestSocialAutoRegisterIdentityAndConflict_RealMySQL(t *testing.T) {
 	require.Equal(t, usersBefore+1, usersAfter, "only one concurrent winner may be added")
 	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_profiles p JOIN users u ON u.id = p.user_id WHERE u.organization_id = ?`, orgID).Scan(&profilesAfter))
 	require.Equal(t, profilesBefore+1, profilesAfter)
+
+	t.Run("explicitly unverified email cannot auto-link or create shared contact", func(t *testing.T) {
+		unverified := false
+		info := &SocialUserInfo{
+			ID: "social-unverified-" + suffix, Username: "unverified-" + suffix,
+			Email: duplicateEmail, EmailVerified: &unverified,
+		}
+		var matched *userdomain.User
+		require.NoError(t, uow.WithinTransaction(tenantCtx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+			var matchErr error
+			matched, matchErr = svc.matchExistingSocialUser(txCtx, tx, orgID, info, nil)
+			return matchErr
+		}))
+		require.Nil(t, matched)
+
+		var created *userdomain.User
+		require.NoError(t, uow.WithinTransaction(tenantCtx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+			var createErr error
+			created, createErr = svc.autoRegisterSocialUser(txCtx, tx, org, providerID, "oidc", info, time.Now().UTC(), nil)
+			return createErr
+		}))
+		require.NotNil(t, created)
+		require.Empty(t, created.Profile.Email)
+		var storedEmail string
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT COALESCE(email, '') FROM user_profiles WHERE user_id = ?`, created.ID).Scan(&storedEmail))
+		require.Empty(t, storedEmail)
+	})
+
+	t.Run("concurrent subject links commit exactly one identity", func(t *testing.T) {
+		subject := "social-link-race-" + suffix
+		linkStart := make(chan struct{})
+		errs := make(chan error, 2)
+		for i := 0; i < 2; i++ {
+			go func() {
+				<-linkStart
+				errs <- uow.WithinTransaction(tenantCtx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+					identity := &userdomain.UserIdentity{
+						ID: uuid.NewString(), UserID: existingID, ProviderID: providerID,
+						IdentityType: "social", Subject: subject, LinkedAt: time.Now().UTC(),
+					}
+					return tx.Users().CreateIdentity(txCtx, identity)
+				})
+			}()
+		}
+		close(linkStart)
+		linkSuccess, linkConflicts := 0, 0
+		for i := 0; i < 2; i++ {
+			linkErr := <-errs
+			if linkErr == nil {
+				linkSuccess++
+				continue
+			}
+			var linkAppErr *apperrors.Error
+			require.ErrorAs(t, linkErr, &linkAppErr)
+			require.Equal(t, "identity_conflict", linkAppErr.Meta["reason"])
+			linkConflicts++
+		}
+		require.Equal(t, 1, linkSuccess)
+		require.Equal(t, 1, linkConflicts)
+		var links int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_identities WHERE provider_id = ? AND subject = ?`, providerID, subject).Scan(&links))
+		require.Equal(t, 1, links)
+	})
+
+	t.Run("stale social profile updates preserve other provider identities", func(t *testing.T) {
+		identityA := &userdomain.UserIdentity{ID: uuid.NewString(), UserID: existingID, ProviderID: providerID, IdentityType: "social", Subject: "stale-a-" + suffix, LinkedAt: time.Now().UTC()}
+		identityB := &userdomain.UserIdentity{ID: uuid.NewString(), UserID: existingID, ProviderID: providerID, IdentityType: "social", Subject: "stale-b-" + suffix, LinkedAt: time.Now().UTC()}
+		for _, identity := range []*userdomain.UserIdentity{identityA, identityB} {
+			require.NoError(t, uow.WithinTransaction(tenantCtx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+				return tx.Users().CreateIdentity(txCtx, identity)
+			}))
+		}
+		start := make(chan struct{})
+		errs := make(chan error, 2)
+		for _, identity := range []*userdomain.UserIdentity{identityA, identityB} {
+			identity := identity
+			go func() {
+				<-start
+				errs <- uow.WithinTransaction(tenantCtx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+					staleUser := &userdomain.User{ID: existingID, Identities: []userdomain.UserIdentity{*identity}}
+					info := &SocialUserInfo{ID: identity.Subject, Username: "updated-" + identity.ID[:8]}
+					return svc.updateSocialIdentity(txCtx, tx, staleUser, providerID, info, time.Now().UTC())
+				})
+			}()
+		}
+		close(start)
+		for i := 0; i < 2; i++ {
+			require.NoError(t, <-errs)
+		}
+		var links int
+		require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_identities WHERE id IN (?, ?)`, identityA.ID, identityB.ID).Scan(&links))
+		require.Equal(t, 2, links, "updating one social profile must not delete the other binding")
+
+		// MySQL reports 0 affected rows when values are unchanged. A repeated
+		// idempotent profile refresh must distinguish that from a missing row.
+		require.NoError(t, uow.WithinTransaction(tenantCtx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+			return tx.Users().UpdateIdentity(txCtx, identityA)
+		}))
+	})
 }

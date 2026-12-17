@@ -280,6 +280,9 @@ ON DUPLICATE KEY UPDATE
     custom10 = VALUES(custom10)`
 
 	queryDeleteUserIdentities = `DELETE FROM ` + "`user_identities`" + ` WHERE user_id = ?`
+	queryUpdateUserIdentity   = `UPDATE ` + "`user_identities`" + `
+SET provider_account = ?, profile_snapshot = ?
+WHERE id = ? AND user_id = ? AND provider_id = ?`
 	queryInsertUserIdentity   = `INSERT INTO ` + "`user_identities`" + ` (id, user_id, provider_id, identity_type, subject, provider_account, profile_snapshot, linked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
 	queryDeleteSingleIdentity = `DELETE FROM ` + "`user_identities`" + ` WHERE user_id = ? AND id = ?`
 

@@ -106,6 +106,57 @@ func TestAutoRegisterSocialUserReturnsClassifiedConflictAndAggregateIdentity(t *
 	})
 }
 
+func TestMatchExistingSocialUserSkipsExplicitlyUnverifiedContacts(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	uow := appuowmock.NewAuditUnitOfWork(ctrl)
+	users := usersmock.NewMockRepository(ctrl)
+	uow.EXPECT().Users().Return(users).AnyTimes()
+	svc := &Service{}
+	verified := false
+
+	user, err := svc.matchExistingSocialUser(context.Background(), uow, "org-1", &SocialUserInfo{
+		Email:         "alice@example.test",
+		EmailVerified: &verified,
+		Phone:         "+8613800138000",
+		PhoneVerified: &verified,
+	}, &applicationdomain.ProviderItem{BindingRule: []string{"Email", "Phone"}})
+	require.NoError(t, err)
+	assert.Nil(t, user)
+	// No Count/List expectation is registered: contacting the repository for
+	// either explicitly unverified identifier would fail this test.
+}
+
+func TestSocialContactCanAutoLinkTriState(t *testing.T) {
+	verified, unverified := true, false
+	assert.True(t, socialContactCanAutoLink(nil), "unknown claims retain the explicitly documented legacy compatibility path")
+	assert.True(t, socialContactCanAutoLink(&verified))
+	assert.False(t, socialContactCanAutoLink(&unverified))
+}
+
+func TestAutoRegisterSocialUserPersistsExplicitContactVerification(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	uow := appuowmock.NewAuditUnitOfWork(ctrl)
+	users := usersmock.NewMockRepository(ctrl)
+	uow.EXPECT().Users().Return(users).AnyTimes()
+	svc := &Service{UUIDGenerator: fakeUUIDGenerator{fixedID: "01900000-0000-7000-8000-000000000043"}}
+	emailVerified, phoneVerified := true, false
+	info := &SocialUserInfo{
+		ID: "external-subject", Email: "alice@example.test", EmailVerified: &emailVerified,
+		Phone: "+8613800138000", PhoneVerified: &phoneVerified,
+	}
+	users.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, user *userdomain.User) error {
+			assert.Equal(t, "alice@example.test", user.Profile.Email)
+			assert.True(t, user.Profile.EmailVerified)
+			assert.Empty(t, user.Profile.Phone, "explicitly unverified phone must not create a shared-contact DoS")
+			assert.False(t, user.Profile.PhoneVerified)
+			return nil
+		})
+	_, err := svc.autoRegisterSocialUser(context.Background(), uow, &orgdomain.Organization{ID: "org-1"},
+		"provider-1", "oidc", info, time.Now().UTC(), nil)
+	require.NoError(t, err)
+}
+
 func TestMatchUserByEmailFailsClosedOnLegacyDuplicates(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	uow := appuowmock.NewAuditUnitOfWork(ctrl)

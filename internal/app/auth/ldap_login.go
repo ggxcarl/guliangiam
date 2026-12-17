@@ -162,10 +162,20 @@ func (s *Service) LoginWithLDAP(ctx context.Context, command LdapLoginCommand) (
 
 		// Try matching by LDAP identity (provider_id = ldap config ID, subject = ldapUser.UID).
 		user, err = tx.Users().GetByProviderIdentity(ctx, ldapConfig.ID, ldapUser.UID)
+		if err == nil && user != nil && user.OrganizationID != organization.ID {
+			return apperrors.NewUnauthorized("LDAP identity does not belong to this organization")
+		}
 		if err != nil {
-			// Try matching by username in the organization.
+			if !isNotFoundError(err) {
+				return err
+			}
+			// Only a true miss may fall back to the username. A database/RLS
+			// error must not be mistaken for absence and trigger provisioning.
 			user, err = tx.Users().GetByUsername(ctx, organization.ID, command.Username)
 			if err != nil {
+				if !isNotFoundError(err) {
+					return err
+				}
 				user = nil
 			}
 		}
@@ -188,9 +198,12 @@ func (s *Service) LoginWithLDAP(ctx context.Context, command LdapLoginCommand) (
 			}
 			registeredUser = user
 		} else {
-			// Update the LDAP identity link if the user doesn't have one.
+			// A local username match must gain the verified directory-subject
+			// binding before a session is issued. Link failure rolls back the
+			// login/session instead of silently leaving future logins on the
+			// weaker username fallback.
 			if err := s.ensureLdapIdentity(ctx, tx, user, ldapConfig, ldapUser, now); err != nil {
-				slog.WarnContext(ctx, "failed to link LDAP identity", "error", err, "user_id", user.ID)
+				return err
 			}
 		}
 

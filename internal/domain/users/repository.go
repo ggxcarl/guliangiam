@@ -107,6 +107,9 @@ type Repository interface {
 	// cannot overwrite each other and a stale code cannot verify a new address.
 	MarkContactVerifiedForOrganization(ctx context.Context, userID, organizationID, channel, recipient string) error
 	ReplaceIdentities(ctx context.Context, userID string, identities []UserIdentity) error
+	// UpdateIdentity refreshes one existing provider binding without deleting
+	// the user's other identities. It is scoped by id, user_id and provider_id.
+	UpdateIdentity(ctx context.Context, identity *UserIdentity) error
 	CreateIdentity(ctx context.Context, identity *UserIdentity) error
 	DeleteIdentity(ctx context.Context, userID string, identityID string) error
 	ReplaceMfaMethods(ctx context.Context, userID string, methods []UserMfaMethod) error

@@ -390,6 +390,20 @@ func (mr *MockRepositoryMockRecorder) Update(ctx, user any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockRepository)(nil).Update), ctx, user)
 }
 
+// UpdateIdentity mocks base method.
+func (m *MockRepository) UpdateIdentity(ctx context.Context, identity *users.UserIdentity) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateIdentity", ctx, identity)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpdateIdentity indicates an expected call of UpdateIdentity.
+func (mr *MockRepositoryMockRecorder) UpdateIdentity(ctx, identity any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateIdentity", reflect.TypeOf((*MockRepository)(nil).UpdateIdentity), ctx, identity)
+}
+
 // UpdateCredentials mocks base method.
 func (m *MockRepository) UpdateCredentials(ctx context.Context, credentials *users.UserCredentials) error {
 	m.ctrl.T.Helper()

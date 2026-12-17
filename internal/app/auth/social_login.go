@@ -24,12 +24,14 @@ import (
 // SocialUserInfo contains the normalized user information returned by an IdP.
 // This mirrors idp.UserInfo to avoid importing the infra layer from the app layer.
 type SocialUserInfo struct {
-	ID          string
-	Username    string
-	DisplayName string
-	Email       string
-	Phone       string
-	AvatarURL   string
+	ID            string
+	Username      string
+	DisplayName   string
+	Email         string
+	EmailVerified *bool
+	Phone         string
+	PhoneVerified *bool
+	AvatarURL     string
 	// AuthnContext is the SAML AuthnContextClassRef asserted by the IdP. Other
 	// adapters leave it empty; the social login path maps it onto the session
 	// authentication level (and keeps the raw value as acr for audit).
@@ -266,6 +268,11 @@ func (s *Service) loginWithProviderInTx(ctx context.Context, tx appuow.UnitOfWor
 	isNewUser := false
 
 	user, err = tx.Users().GetByProviderIdentity(ctx, provider.ID, userInfo.ID)
+	if err == nil && user != nil && user.OrganizationID != organization.ID {
+		// Provider IDs are globally unique, but a stale/misconfigured identity
+		// row must never pull a subject into a different trusted tenant scope.
+		return nil, apperrors.NewUnauthorized("external identity does not belong to this organization")
+	}
 	if err != nil {
 		if !isNotFoundError(err) {
 			return nil, err
@@ -292,9 +299,12 @@ func (s *Service) loginWithProviderInTx(ctx context.Context, tx appuow.UnitOfWor
 		}
 		isNewUser = true
 	} else {
-		// Update existing identity if needed.
+		// The provider subject is the durable login binding. A failed link or
+		// identity update must roll back the session too; warning and continuing
+		// would repeatedly rely on weaker email/name matching and could issue a
+		// session without the expected identity ownership record.
 		if err := s.updateSocialIdentity(ctx, tx, user, provider.ID, userInfo, now); err != nil {
-			slog.WarnContext(ctx, "failed to update social identity", "error", err, "user_id", user.ID)
+			return nil, err
 		}
 	}
 
@@ -680,10 +690,12 @@ func (s *Service) autoRegisterSocialUser(ctx context.Context, tx appuow.UnitOfWo
 		IsAdmin:        false,
 		IsForbidden:    false,
 		Profile: userdomain.UserProfile{
-			DisplayName: firstNonEmpty(userInfo.DisplayName, userInfo.Username, username),
-			Email:       userInfo.Email,
-			Phone:       userInfo.Phone,
-			AvatarURL:   userInfo.AvatarURL,
+			DisplayName:   firstNonEmpty(userInfo.DisplayName, userInfo.Username, username),
+			Email:         socialProfileContact(userInfo.Email, userInfo.EmailVerified),
+			EmailVerified: strings.TrimSpace(userInfo.Email) != "" && userInfo.EmailVerified != nil && *userInfo.EmailVerified,
+			Phone:         socialProfileContact(userInfo.Phone, userInfo.PhoneVerified),
+			PhoneVerified: strings.TrimSpace(userInfo.Phone) != "" && userInfo.PhoneVerified != nil && *userInfo.PhoneVerified,
+			AvatarURL:     userInfo.AvatarURL,
 		},
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -724,15 +736,19 @@ func (s *Service) updateSocialIdentity(ctx context.Context, tx appuow.UnitOfWork
 	for i := range user.Identities {
 		identity := &user.Identities[i]
 		if identity.ProviderID == providerID && identity.Subject == userInfo.ID {
-			// Update profile snapshot and provider account.
-			user.Identities[i].ProfileSnapshot = map[string]any{
+			// Update only this provider binding. ReplaceIdentities deletes and
+			// reinserts the whole per-user set, so two concurrent logins from
+			// different providers could otherwise erase each other's link.
+			identity.ProfileSnapshot = map[string]any{
 				contactEmail:     userInfo.Email,
 				fieldDisplayName: userInfo.DisplayName,
 				fieldAvatarURL:   userInfo.AvatarURL,
 			}
-			user.Identities[i].ProviderAccount = firstNonEmpty(userInfo.Username, userInfo.DisplayName, userInfo.Email)
-
-			return tx.Users().ReplaceIdentities(ctx, user.ID, user.Identities)
+			identity.ProviderAccount = firstNonEmpty(userInfo.Username, userInfo.DisplayName, userInfo.Email)
+			if identity.UserID == "" {
+				identity.UserID = user.ID
+			}
+			return tx.Users().UpdateIdentity(ctx, identity)
 		}
 	}
 

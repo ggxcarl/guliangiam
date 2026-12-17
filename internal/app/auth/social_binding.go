@@ -85,9 +85,10 @@ func socialBindingRules(item *applicationdomain.ProviderItem) []string {
 }
 
 // matchExistingSocialUser applies the provider item's binding rules in order.
-// Email is the historical default; Phone and Name are opt-in. The IdP adapters
-// do not expose verification flags today, so a match only requires the value to
-// be present — the same trust level the email binding already had.
+// Email is the historical default; Phone and Name are opt-in. An explicit
+// false verification claim skips that contact rule instead of linking to a
+// local account merely because the identifier matches. Unknown claims retain
+// the legacy trust level pending a separate security-default decision.
 func (s *Service) matchExistingSocialUser(ctx context.Context, tx appuow.UnitOfWork, organizationID string, userInfo *SocialUserInfo, item *applicationdomain.ProviderItem) (*userdomain.User, error) {
 	for _, rule := range socialBindingRules(item) {
 		var (
@@ -96,12 +97,12 @@ func (s *Service) matchExistingSocialUser(ctx context.Context, tx appuow.UnitOfW
 		)
 		switch rule {
 		case "email":
-			if strings.TrimSpace(userInfo.Email) == "" {
+			if strings.TrimSpace(userInfo.Email) == "" || !socialContactCanAutoLink(userInfo.EmailVerified) {
 				continue
 			}
 			user, err = s.matchUserByEmail(ctx, tx, organizationID, userInfo.Email)
 		case "phone":
-			if strings.TrimSpace(userInfo.Phone) == "" {
+			if strings.TrimSpace(userInfo.Phone) == "" || !socialContactCanAutoLink(userInfo.PhoneVerified) {
 				continue
 			}
 			user, err = s.matchUserByPhone(ctx, tx, organizationID, userInfo.Phone)

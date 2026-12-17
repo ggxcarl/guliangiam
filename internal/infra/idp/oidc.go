@@ -356,13 +356,23 @@ func userInfoFromOIDCClaims(claims map[string]interface{}) (*UserInfo, error) {
 	if subject == "" {
 		return nil, apperrors.NewUnauthorized("id_token is missing sub")
 	}
+	emailVerified, err := optionalBooleanClaim(claims, "email_verified")
+	if err != nil {
+		return nil, err
+	}
+	phoneVerified, err := optionalBooleanClaim(claims, "phone_number_verified")
+	if err != nil {
+		return nil, err
+	}
 	return &UserInfo{
-		ID:          subject,
-		Username:    stringClaim(claims, "preferred_username"),
-		DisplayName: stringClaim(claims, "name"),
-		Email:       stringClaim(claims, "email"),
-		Phone:       stringClaim(claims, "phone_number"),
-		AvatarURL:   stringClaim(claims, "picture"),
+		ID:            subject,
+		Username:      stringClaim(claims, "preferred_username"),
+		DisplayName:   stringClaim(claims, "name"),
+		Email:         stringClaim(claims, "email"),
+		EmailVerified: emailVerified,
+		Phone:         stringClaim(claims, "phone_number"),
+		PhoneVerified: phoneVerified,
+		AvatarURL:     stringClaim(claims, "picture"),
 	}, nil
 }
 

@@ -63,14 +63,16 @@ func exchangeSocialCodeWithIDP(replayStore saml.ReplayStore) appauth.ExchangeSoc
 		}
 
 		return &appauth.SocialUserInfo{
-			ID:           userInfo.ID,
-			Username:     userInfo.Username,
-			DisplayName:  userInfo.DisplayName,
-			Email:        userInfo.Email,
-			Phone:        userInfo.Phone,
-			AvatarURL:    userInfo.AvatarURL,
-			AuthnContext: userInfo.AuthnContext,
-			AccessToken:  oauthToken.AccessToken,
+			ID:            userInfo.ID,
+			Username:      userInfo.Username,
+			DisplayName:   userInfo.DisplayName,
+			Email:         userInfo.Email,
+			EmailVerified: userInfo.EmailVerified,
+			Phone:         userInfo.Phone,
+			PhoneVerified: userInfo.PhoneVerified,
+			AvatarURL:     userInfo.AvatarURL,
+			AuthnContext:  userInfo.AuthnContext,
+			AccessToken:   oauthToken.AccessToken,
 		}, nil
 	}
 }

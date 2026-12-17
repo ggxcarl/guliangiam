@@ -309,6 +309,24 @@ func (p *BaseOAuthProvider) parseUserInfo(body []byte) (*UserInfo, error) {
 	if v, ok := raw["email"].(string); ok {
 		info.Email = v
 	}
+	emailVerified, err := optionalBooleanClaim(raw, "email_verified")
+	if err != nil {
+		return nil, err
+	}
+	info.EmailVerified = emailVerified
+	phoneVerified, err := optionalBooleanClaim(raw, "phone_number_verified")
+	if err != nil {
+		return nil, err
+	}
+	if phoneVerified == nil {
+		// Casdoor and several enterprise userinfo endpoints expose this shorter
+		// claim name. Keep it distinct from an absent verification claim.
+		phoneVerified, err = optionalBooleanClaim(raw, "phone_verified")
+		if err != nil {
+			return nil, err
+		}
+	}
+	info.PhoneVerified = phoneVerified
 	if v, ok := raw["avatar_url"].(string); ok {
 		info.AvatarURL = v
 	} else if v, ok := raw["picture"].(string); ok {
@@ -321,6 +339,34 @@ func (p *BaseOAuthProvider) parseUserInfo(body []byte) (*UserInfo, error) {
 	}
 
 	return info, nil
+}
+
+// optionalBooleanClaim preserves the tri-state meaning of an OIDC verification
+// claim: absent/unsupported is nil, while an explicit false remains false. Some
+// providers serialize booleans as strings; malformed present values reject the
+// assertion instead of being silently treated as "unknown" and allowed to link.
+func optionalBooleanClaim(claims map[string]interface{}, key string) (*bool, error) {
+	value, ok := claims[key]
+	if !ok || value == nil {
+		return nil, nil
+	}
+	var result bool
+	switch typed := value.(type) {
+	case bool:
+		result = typed
+	case string:
+		switch strings.ToLower(strings.TrimSpace(typed)) {
+		case "true":
+			result = true
+		case "false":
+			result = false
+		default:
+			return nil, apperrors.NewUnauthorizedf("IdP claim %s is not a boolean", key)
+		}
+	default:
+		return nil, apperrors.NewUnauthorizedf("IdP claim %s is not a boolean", key)
+	}
+	return &result, nil
 }
 
 func firstNonEmptyString(values ...string) string {

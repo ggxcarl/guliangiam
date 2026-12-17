@@ -8,9 +8,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/users"
 	"github.com/guliangiam/guliangiam/internal/infra/postgres/shared"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
 func TestRepository_GetByID_QueryRowError(t *testing.T) {
@@ -94,6 +96,16 @@ func TestRepository_ReplaceIdentities_ExecError(t *testing.T) {
 	repo := NewRepository(db)
 	err := repo.ReplaceIdentities(context.Background(), "user1", []domain.UserIdentity{})
 	assert.Error(t, err)
+}
+
+func TestRepository_UpdateIdentityMissingRow(t *testing.T) {
+	db := &shared.MockDBTX{ExecFn: func(context.Context, string, ...any) (pgconn.CommandTag, error) {
+		return pgconn.NewCommandTag("UPDATE 0"), nil
+	}}
+	repo := NewRepository(db)
+	err := repo.UpdateIdentity(context.Background(), &domain.UserIdentity{ID: "id1", UserID: "user1", ProviderID: "provider1", ProfileSnapshot: map[string]any{}})
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeNotFound, apperrors.FromError(err).Code)
 }
 
 func TestRepository_CreateIdentity_ExecError(t *testing.T) {

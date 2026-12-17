@@ -8,10 +8,16 @@ type UserInfo struct {
 	Username    string `json:"username,omitempty"`
 	DisplayName string `json:"displayName,omitempty"`
 	Email       string `json:"email,omitempty"`
-	Phone       string `json:"phone,omitempty"`
-	AvatarURL   string `json:"avatarUrl,omitempty"`
-	OpenID      string `json:"openId,omitempty"`
-	UnionID     string `json:"unionId,omitempty"`
+	// EmailVerified/PhoneVerified preserve an explicit IdP verification claim.
+	// Nil means the adapter did not receive a trustworthy claim; legacy matching
+	// keeps its previous behaviour for that case. False must never be treated as
+	// "verified" or as absent by the account-linking policy.
+	EmailVerified *bool  `json:"emailVerified,omitempty"`
+	Phone         string `json:"phone,omitempty"`
+	PhoneVerified *bool  `json:"phoneVerified,omitempty"`
+	AvatarURL     string `json:"avatarUrl,omitempty"`
+	OpenID        string `json:"openId,omitempty"`
+	UnionID       string `json:"unionId,omitempty"`
 	// AuthnContext is the SAML AuthnContextClassRef (acr) of a verified assertion.
 	AuthnContext string `json:"authnContext,omitempty"`
 }

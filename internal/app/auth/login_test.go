@@ -331,6 +331,10 @@ type loginTestUserRepository struct {
 	loadedRevisions          map[string]int64
 	updateForOrganizationErr error
 	createErr                error
+	createIdentityErr        error
+	getByProviderIdentityErr error
+	providerIdentityUser     *userdomain.User
+	getByUsernameErr         error
 	contactCount             int64
 	contactCountErr          error
 }
@@ -373,6 +377,9 @@ func (r *loginTestUserRepository) GetByIDForOrganization(ctx context.Context, id
 }
 
 func (r *loginTestUserRepository) GetByUsername(ctx context.Context, organizationID, username string) (*userdomain.User, error) {
+	if r.getByUsernameErr != nil {
+		return nil, r.getByUsernameErr
+	}
 	orgUsers, ok := r.usersByOrg[organizationID]
 	if !ok {
 		return nil, apperrors.NewNotFound("user not found")
@@ -579,7 +586,16 @@ func (r *loginTestUserRepository) UpdatePasswordCredential(ctx context.Context, 
 func (r *loginTestUserRepository) ReplaceIdentities(ctx context.Context, userID string, identities []userdomain.UserIdentity) error {
 	return nil
 }
+func (r *loginTestUserRepository) UpdateIdentity(ctx context.Context, identity *userdomain.UserIdentity) error {
+	if r.createIdentityErr != nil {
+		return r.createIdentityErr
+	}
+	return nil
+}
 func (r *loginTestUserRepository) CreateIdentity(ctx context.Context, identity *userdomain.UserIdentity) error {
+	if r.createIdentityErr != nil {
+		return r.createIdentityErr
+	}
 	r.createdIdentities = append(r.createdIdentities, identity)
 	return nil
 }
@@ -615,6 +631,12 @@ func (r *loginTestUserRepository) Count(ctx context.Context, organizationID stri
 }
 
 func (r *loginTestUserRepository) GetByProviderIdentity(ctx context.Context, providerID, subject string) (*userdomain.User, error) {
+	if r.getByProviderIdentityErr != nil {
+		return nil, r.getByProviderIdentityErr
+	}
+	if r.providerIdentityUser != nil {
+		return r.providerIdentityUser, nil
+	}
 	return nil, apperrors.NewNotFound("user not found")
 }
 

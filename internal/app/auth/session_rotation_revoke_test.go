@@ -16,6 +16,8 @@ import (
 	sessiondomain "github.com/guliangiam/guliangiam/internal/domain/sessions"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
 
@@ -563,6 +565,119 @@ func TestLoginWithProvider_RevokePreviousSessionFails_RollsBackRotation(t *testi
 	if len(repo.sessions) != 0 {
 		t.Fatalf("sessions = %d, want 0 after rollback", len(repo.sessions))
 	}
+}
+
+func TestLoginWithProviderIdentityLinkFailureDoesNotIssueSession(t *testing.T) {
+	originalExchange := exchangeSocialCode
+	exchangeSocialCode = func(context.Context, SocialProviderConfig, string) (*SocialUserInfo, error) {
+		return &SocialUserInfo{ID: "new-subject", Username: testUsername, Email: "testuser@example.com"}, nil
+	}
+	t.Cleanup(func() { exchangeSocialCode = originalExchange })
+
+	uow, sessions := newRotationTestUow(t, nil)
+	uow.providerRepo = rotationTestProviderRepository{provider: &providerdomain.Provider{
+		ID: rotationTestSocialProviderID, OrganizationID: testOrgID, Name: "corp-github",
+		Category: providerdomain.CategoryOAuth, ProviderType: providerdomain.ProviderGitHub, Enabled: true,
+	}}
+	// The subject resolves to a local account and already carries this identity;
+	// the subsequent targeted profile update must fail the login.
+	providerUser := newTestUser()
+	providerUser.Identities = []userdomain.UserIdentity{{
+		ID: "identity-1", UserID: testUserID, ProviderID: rotationTestSocialProviderID, Subject: "new-subject",
+	}}
+	uow.userRepo.providerIdentityUser = providerUser
+	uow.userRepo.createIdentityErr = errors.New("identity storage unavailable")
+	svc := newRotationTestService(uow)
+
+	result, err := svc.LoginWithProvider(context.Background(), SocialLoginCommand{
+		OrganizationSlug: testOrgSlug, ProviderID: rotationTestSocialProviderID,
+		Code: "authorization-code", ApplicationID: testAppID,
+	})
+	require.Error(t, err)
+	assert.Nil(t, result)
+	assert.Empty(t, sessions.sessions, "no session may survive a failed identity link")
+}
+
+func TestLoginWithProviderUnverifiedEmailDoesNotUseLocalAccount(t *testing.T) {
+	originalExchange := exchangeSocialCode
+	verified := false
+	exchangeSocialCode = func(context.Context, SocialProviderConfig, string) (*SocialUserInfo, error) {
+		return &SocialUserInfo{
+			ID: "unverified-subject", Username: "unverified-user",
+			Email: "testuser@example.com", EmailVerified: &verified,
+		}, nil
+	}
+	t.Cleanup(func() { exchangeSocialCode = originalExchange })
+
+	uow, _ := newRotationTestUow(t, nil)
+	uow.providerRepo = rotationTestProviderRepository{provider: &providerdomain.Provider{
+		ID: rotationTestSocialProviderID, OrganizationID: testOrgID, Name: "corp-oidc",
+		Category: providerdomain.CategoryOAuth, ProviderType: providerdomain.ProviderGitHub, Enabled: true,
+	}}
+	svc := newRotationTestService(uow)
+	result, err := svc.LoginWithProvider(context.Background(), SocialLoginCommand{
+		OrganizationSlug: testOrgSlug, ProviderID: rotationTestSocialProviderID,
+		Code: "authorization-code", ApplicationID: testAppID,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Len(t, uow.userRepo.created, 1, "must provision a separate identity rather than link by unverified email")
+	created := uow.userRepo.created[0]
+	assert.NotEqual(t, testUserID, created.ID)
+	assert.Empty(t, created.Profile.Email)
+	assert.False(t, created.Profile.EmailVerified)
+	require.NotNil(t, result.Response.Account)
+	assert.Equal(t, created.ID, result.Response.Account.ID)
+}
+
+func TestLoginWithLDAPIdentityFailuresAreNotTreatedAsMissing(t *testing.T) {
+	newLDAPFixture := func(t *testing.T) (rotationTestUnitOfWork, *recordingSessionRepository) {
+		t.Helper()
+		uow, sessions := newRotationTestUow(t, nil)
+		uow.ldapRepo = &staticLdapRepository{ldap: &ldapdomain.Ldap{
+			ID: rotationTestLdapID, OrganizationID: testOrgID, Host: "ldap.example.com",
+			Port: 389, BaseDN: "dc=example,dc=com", IsEnabled: true,
+		}}
+		return uow, sessions
+	}
+	originalBind := ldapBindAndSearchFunc
+	ldapBindAndSearchFunc = func(context.Context, string, int, string, string, string, bool, string, string, string, string) (*LdapUserInfo, error) {
+		return &LdapUserInfo{UID: testUsername, CommonName: testUsername}, nil
+	}
+	t.Cleanup(func() { ldapBindAndSearchFunc = originalBind })
+	command := LdapLoginCommand{
+		OrganizationSlug: testOrgSlug, Username: testUsername, Password: "ldap-secret",
+		LdapID: rotationTestLdapID, ApplicationID: testAppID,
+	}
+
+	t.Run("provider identity lookup database error stops login", func(t *testing.T) {
+		uow, sessions := newLDAPFixture(t)
+		uow.userRepo.getByProviderIdentityErr = errors.New("database unavailable")
+		svc := newRotationTestService(uow)
+		_, err := svc.LoginWithLDAP(context.Background(), command)
+		require.Error(t, err)
+		assert.Empty(t, uow.userRepo.created)
+		assert.Empty(t, sessions.sessions)
+	})
+
+	t.Run("username lookup database error stops provisioning", func(t *testing.T) {
+		uow, sessions := newLDAPFixture(t)
+		uow.userRepo.getByUsernameErr = errors.New("database unavailable")
+		svc := newRotationTestService(uow)
+		_, err := svc.LoginWithLDAP(context.Background(), command)
+		require.Error(t, err)
+		assert.Empty(t, uow.userRepo.created, "a failed lookup must not trigger auto-registration")
+		assert.Empty(t, sessions.sessions)
+	})
+
+	t.Run("identity link write error rolls back session", func(t *testing.T) {
+		uow, sessions := newLDAPFixture(t)
+		uow.userRepo.createIdentityErr = errors.New("identity storage unavailable")
+		svc := newRotationTestService(uow)
+		_, err := svc.LoginWithLDAP(context.Background(), command)
+		require.Error(t, err)
+		assert.Empty(t, sessions.sessions)
+	})
 }
 
 func TestEnablePushMfa_LookupPreviousSessionDatabaseErrorIsNotIgnored(t *testing.T) {
