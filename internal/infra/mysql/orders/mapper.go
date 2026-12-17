@@ -1,6 +1,7 @@
 package orders
 
 import (
+	"database/sql"
 	"encoding/json"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
@@ -15,8 +16,9 @@ func scanOrder(sc interface{ Scan(...interface{}) error }) (*domain.Order, error
 	var o domain.Order
 	var productsJSON, productInfosJSON []byte
 	var idempotencyKey *string
+	var user sql.NullString
 	err := sc.Scan(
-		&o.ID, &o.OrganizationID, &o.Name, &o.DisplayName, &o.User,
+		&o.ID, &o.OrganizationID, &o.Name, &o.DisplayName, &user,
 		&productsJSON, &productInfosJSON,
 		&o.Payment, &o.Price, &o.Currency, &o.State, &o.Message,
 		&o.PaymentURL, &o.TradeNo, &o.CouponName, &o.CouponDiscount,
@@ -25,6 +27,9 @@ func scanOrder(sc interface{ Scan(...interface{}) error }) (*domain.Order, error
 	)
 	if err != nil {
 		return nil, err
+	}
+	if user.Valid {
+		o.User = user.String
 	}
 	if idempotencyKey != nil {
 		o.IdempotencyKey = *idempotencyKey

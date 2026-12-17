@@ -125,6 +125,25 @@ func TestRepository_GetByID_NotFound(t *testing.T) {
 
 // ── GetByTradeNo ────────────────────────────────────────────────
 
+func TestRepository_GetByTradeNo_NullUser(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+	row := newOrderRow(false, true)
+	row[4] = nil
+	mock.ExpectQuery(regexp.QuoteMeta(queryGetOrderByTradeNo)).
+		WithArgs("trade-no-001").
+		WillReturnRows(sqlmock.NewRows(orderCols()).AddRow(row...))
+	o, err := NewRepository(db).GetByTradeNo(context.Background(), "trade-no-001")
+	require.NoError(t, err)
+	assert.Empty(t, o.User)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestNullableOrderUser(t *testing.T) {
+	assert.Nil(t, nullableOrderUser(""))
+	assert.Equal(t, testUser, nullableOrderUser(testUser))
+}
+
 func TestRepository_GetByTradeNo(t *testing.T) {
 	db, mock := newMockDB(t)
 	defer db.Close()
