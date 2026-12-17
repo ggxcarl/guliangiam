@@ -1,9 +1,18 @@
 package syncer
 
 import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestOktaSyncer_OktaBaseURL(t *testing.T) {
@@ -130,6 +139,66 @@ func TestOktaSyncer_MapGroup_CustomMapping(t *testing.T) {
 	result := s.mapGroup(item, attributeMap)
 	assert.Equal(t, "group-1", result["groupId"])
 	assert.Equal(t, "Admins", result["groupName"])
+}
+
+func TestReadOktaResponseLimitsAndErrors(t *testing.T) {
+	t.Run("accepts body exactly at limit", func(t *testing.T) {
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(strings.Repeat("a", 32)))}
+		body, err := readOktaResponse(resp, 32)
+		require.NoError(t, err)
+		assert.Len(t, body, 32)
+	})
+
+	t.Run("rejects body over limit without returning truncated payload", func(t *testing.T) {
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(strings.Repeat("a", 33)))}
+		body, err := readOktaResponse(resp, 32)
+		require.Error(t, err)
+		assert.Nil(t, body)
+		assert.Equal(t, apperrors.CodeUnavailable, apperrors.FromError(err).Code)
+	})
+
+	t.Run("propagates stream read error", func(t *testing.T) {
+		resp := &http.Response{Body: io.NopCloser(&errorReader{})}
+		_, err := readOktaResponse(resp, 32)
+		require.Error(t, err)
+		assert.ErrorIs(t, err, errResponseRead)
+	})
+}
+
+var errResponseRead = errors.New("upstream stream failed")
+
+type errorReader struct{}
+
+func (*errorReader) Read([]byte) (int, error) { return 0, errResponseRead }
+
+func TestFetchOktaPagesRejectsOversizedErrorBodyAndDoesNotFollowNext(t *testing.T) {
+	var requests int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Link", `<`+serverURL(r)+`/next>; rel="next"`)
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(strings.Repeat("e", int(oktaErrorResponseLimit)+1)))
+	}))
+	defer server.Close()
+
+	originalClient := oktaHTTPClient
+	oktaHTTPClient = func(time.Duration) *http.Client { return server.Client() }
+	t.Cleanup(func() { oktaHTTPClient = originalClient })
+
+	items, errs := fetchOktaPages[oktaUserResponse](context.Background(), "token", server.URL, "user")
+	assert.Empty(t, items)
+	require.Len(t, errs, 1)
+	assert.Contains(t, errs[0], "read user list response")
+	assert.Contains(t, errs[0], "exceeds")
+	assert.Equal(t, 1, requests, "an oversized page must stop pagination")
+}
+
+func serverURL(r *http.Request) string {
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	return scheme + "://" + r.Host
 }
 
 func TestIndexByte(t *testing.T) {
