@@ -385,6 +385,9 @@ func (s *refundsTracker) GetByIDForOrganization(ctx context.Context, id, organiz
 func (s *refundsTracker) GetByOutRefundNo(ctx context.Context, ch, no string) (*domain.Refund, error) {
 	return nil, nil
 }
+func (s *refundsTracker) GetByOutRefundNoForOrganization(context.Context, string, string, string) (*domain.Refund, error) {
+	return nil, apperrors.NewNotFound("refund not found")
+}
 func (s *refundsTracker) ListByPayment(ctx context.Context, pid string) ([]*domain.Refund, error) {
 	return nil, nil
 }

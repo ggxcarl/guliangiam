@@ -319,6 +319,9 @@ func (r *scopeRefundsRepo) GetByIDForOrganization(_ context.Context, id, organiz
 func (r *scopeRefundsRepo) GetByOutRefundNo(context.Context, string, string) (*domain.Refund, error) {
 	return nil, apperrors.NewNotFound("refund not found")
 }
+func (r *scopeRefundsRepo) GetByOutRefundNoForOrganization(context.Context, string, string, string) (*domain.Refund, error) {
+	return nil, apperrors.NewNotFound("refund not found")
+}
 func (r *scopeRefundsRepo) ListByPayment(context.Context, string) ([]*domain.Refund, error) {
 	return nil, nil
 }

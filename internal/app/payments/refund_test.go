@@ -42,6 +42,12 @@ func (s *stubRefundsRepo) GetByIDForOrganization(ctx context.Context, id, organi
 func (s *stubRefundsRepo) GetByOutRefundNo(ctx context.Context, channel, outRefundNo string) (*domain.Refund, error) {
 	return nil, errors.New("not found")
 }
+func (s *stubRefundsRepo) GetByOutRefundNoForOrganization(_ context.Context, _, _, _ string) (*domain.Refund, error) {
+	if s.current != nil {
+		return s.current, nil
+	}
+	return nil, apperrors.NewNotFound("not found")
+}
 func (s *stubRefundsRepo) ListByPayment(ctx context.Context, paymentID string) ([]*domain.Refund, error) {
 	return nil, nil
 }
@@ -271,7 +277,7 @@ func TestRefundOrchestrator_ChannelFailureMarksRefundFailed(t *testing.T) {
 	reg := NewGatewayRegistry()
 	reg.Register("stripe", &stubGateway{
 		refundFunc: func(ctx context.Context, req domain.RefundRequest) (*domain.RefundResult, *domain.ChannelError) {
-			return nil, &domain.ChannelError{Code: "INSUFFICIENT_FUNDS", Message: "balance too low"}
+			return nil, &domain.ChannelError{Code: "INSUFFICIENT_FUNDS", Message: "balance too low", Category: domain.ErrorCategoryPermanent}
 		},
 	})
 	o := &RefundOrchestrator{

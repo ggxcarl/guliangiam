@@ -18,6 +18,20 @@ import (
 
 var fixedReceiptTime = time.Date(2026, 10, 27, 10, 0, 0, 0, time.UTC)
 
+func TestRefundsRepository_GetByOutRefundNoForOrganizationBindsTenant(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	columns := []string{"id", "organization_id", "payment_id", "out_refund_no", "channel", "amount", "currency", "reason", "state", "channel_refund_no", "error_code", "error_message", "requested_at", "completed_at", "created_at", "updated_at", "revision"}
+	mock.ExpectQuery(regexp.QuoteMeta(refundGetByOutRefundNoForOrganization)).
+		WithArgs("org-1", "stripe", "idem-1").
+		WillReturnRows(sqlmock.NewRows(columns))
+	_, err = NewRefundsRepository(db).GetByOutRefundNoForOrganization(t.Context(), "org-1", "stripe", "idem-1")
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeNotFound, apperrors.FromError(err).Code)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestCallbackReceiptsRepository_OrganizationLookupAndCAS(t *testing.T) {
 	t.Run("organization lookup binds trusted tenant", func(t *testing.T) {
 		db, mock, err := sqlmock.New()

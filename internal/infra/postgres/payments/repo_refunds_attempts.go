@@ -101,6 +101,17 @@ func (r RefundsRepository) GetByOutRefundNo(ctx context.Context, channel, outRef
 	return ref, nil
 }
 
+func (r RefundsRepository) GetByOutRefundNoForOrganization(ctx context.Context, organizationID, channel, outRefundNo string) (*domain.Refund, error) {
+	ref, err := r.scanRefund(r.db.QueryRow(ctx, RefundGetByOutRefundNoForOrganization, organizationID, channel, outRefundNo))
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return nil, apperrors.NewNotFound("refund not found by channel refund no for organization")
+		}
+		return nil, err
+	}
+	return ref, nil
+}
+
 func (r RefundsRepository) Update(ctx context.Context, ref *domain.Refund) error {
 	_, err := r.db.Exec(ctx, RefundUpdate,
 		ref.ChannelRefundNo, ref.State,

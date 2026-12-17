@@ -152,6 +152,15 @@ const (
 		  FROM "guliangiam".pay_refunds
 		 WHERE channel = $1 AND out_refund_no = $2
 	`
+	RefundGetByOutRefundNoForOrganization = `
+		SELECT id, organization_id, payment_id, out_refund_no,
+		       channel, amount, currency, reason, state,
+		       channel_refund_no, error_code, error_message,
+		       requested_at, completed_at, created_at, updated_at, revision
+		  FROM "guliangiam".pay_refunds
+		 WHERE organization_id = guliangiam.resolve_org_id($1)
+		   AND channel = $2 AND out_refund_no = $3
+	`
 	RefundUpdate = `
 		UPDATE "guliangiam".pay_refunds
 		   SET channel_refund_no=$1, state=$2,

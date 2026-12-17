@@ -219,6 +219,10 @@ func (r *tenantRefundsRepo) GetByOutRefundNo(_ context.Context, _, _ string) (*d
 	return nil, apperrors.NewNotFound("refund not found")
 }
 
+func (r *tenantRefundsRepo) GetByOutRefundNoForOrganization(_ context.Context, _, _, _ string) (*domain.Refund, error) {
+	return nil, apperrors.NewNotFound("refund not found")
+}
+
 func (r *tenantRefundsRepo) ListByPayment(_ context.Context, paymentID string) ([]*domain.Refund, error) {
 	var out []*domain.Refund
 	for _, ref := range r.items {

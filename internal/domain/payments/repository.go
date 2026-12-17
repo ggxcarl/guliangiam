@@ -84,6 +84,9 @@ type RefundsRepo interface {
 	GetByID(ctx context.Context, id string) (*Refund, error)
 	GetByIDForOrganization(ctx context.Context, id, organizationID string) (*Refund, error)
 	GetByOutRefundNo(ctx context.Context, channel, outRefundNo string) (*Refund, error)
+	// GetByOutRefundNoForOrganization is the tenant-bound replay lookup used
+	// before invoking a provider refund with the same out_refund_no.
+	GetByOutRefundNoForOrganization(ctx context.Context, organizationID, channel, outRefundNo string) (*Refund, error)
 	ListByPayment(ctx context.Context, paymentID string) ([]*Refund, error)
 	ListByPaymentForOrganization(ctx context.Context, paymentID, organizationID string) ([]*Refund, error)
 	List(ctx context.Context, organizationID string, limit, offset int) ([]*Refund, int64, error)

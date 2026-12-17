@@ -512,6 +512,21 @@ func (mr *MockRefundsRepoMockRecorder) GetByOutRefundNo(ctx, channel, outRefundN
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByOutRefundNo", reflect.TypeOf((*MockRefundsRepo)(nil).GetByOutRefundNo), ctx, channel, outRefundNo)
 }
 
+// GetByOutRefundNoForOrganization mocks base method.
+func (m *MockRefundsRepo) GetByOutRefundNoForOrganization(ctx context.Context, organizationID, channel, outRefundNo string) (*payments.Refund, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetByOutRefundNoForOrganization", ctx, organizationID, channel, outRefundNo)
+	ret0, _ := ret[0].(*payments.Refund)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetByOutRefundNoForOrganization indicates an expected call of GetByOutRefundNoForOrganization.
+func (mr *MockRefundsRepoMockRecorder) GetByOutRefundNoForOrganization(ctx, organizationID, channel, outRefundNo any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByOutRefundNoForOrganization", reflect.TypeOf((*MockRefundsRepo)(nil).GetByOutRefundNoForOrganization), ctx, organizationID, channel, outRefundNo)
+}
+
 // List mocks base method.
 func (m *MockRefundsRepo) List(ctx context.Context, organizationID string, limit, offset int) ([]*payments.Refund, int64, error) {
 	m.ctrl.T.Helper()
