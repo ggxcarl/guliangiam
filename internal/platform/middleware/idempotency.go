@@ -49,9 +49,17 @@ const idempotencyCompleteTimeout = 5 * time.Second
 // is not exempt: its downstream side effects need the same replay protection.
 // identity must resolve the trusted organization ID and authenticated user or
 // client ID from verified context, never from request parameters.
-func IdempotencyMiddleware(repo idempotency.Repository, identity func(ctx context.Context) (organizationID, subject string)) func(http.Handler) http.Handler {
+func IdempotencyMiddleware(repo idempotency.Repository, identity func(ctx context.Context) (organizationID, subject string), exempt ...func(*http.Request) bool) func(http.Handler) http.Handler {
+	var exemptRequest func(*http.Request) bool
+	if len(exempt) > 0 {
+		exemptRequest = exempt[0]
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if exemptRequest != nil && exemptRequest(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			switch r.Method {
 			case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 			default:

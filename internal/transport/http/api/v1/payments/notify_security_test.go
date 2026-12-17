@@ -86,7 +86,7 @@ func stripeSigHeader(t *testing.T, secret string, payload []byte, ts time.Time) 
 func stripeEventBody(t *testing.T, outTradeNo string, amountCents int64, currency, paymentStatus string) []byte {
 	t.Helper()
 	body := fmt.Sprintf(
-		`{"id":"evt_test","object":"event","type":"checkout.session.completed","api_version":"2025-01-01.base","data":{"object":{"object":"checkout.session","metadata":{"out_trade_no":%q},"amount_total":%d,"currency":%q,"payment_status":%q,"status":"complete"}}}`,
+		`{"id":"evt_test","object":"event","type":"checkout.session.completed","api_version":"2025-01-01.base","data":{"object":{"object":"checkout.session","id":"cs_test","payment_intent":"pi_test","metadata":{"out_trade_no":%q},"amount_total":%d,"currency":%q,"payment_status":%q,"status":"complete"}}}`,
 		outTradeNo, amountCents, currency, paymentStatus)
 	return []byte(body)
 }
@@ -217,7 +217,7 @@ func TestNotify_StripeAcceptsValidSignature(t *testing.T) {
 	h.Notify(w, r)
 	assert.Equal(t, http.StatusOK, w.Code)
 	require.Len(t, notifier.calls, 1)
-	assert.Equal(t, "order-1", notifier.calls[0].TradeNo)
+	assert.Equal(t, "pi_test", notifier.calls[0].TradeNo)
 	assert.Equal(t, "stripe", notifier.calls[0].ProviderType)
 	assert.Equal(t, "PAID", notifier.calls[0].TradeStatus)
 	assert.InDelta(t, 10.0, notifier.calls[0].Amount, 0.001)
@@ -268,7 +268,7 @@ func TestNotify_IgnoresQueryStringInjection(t *testing.T) {
 	h.Notify(w, r)
 	assert.Equal(t, http.StatusOK, w.Code)
 	require.Len(t, notifier.calls, 1)
-	assert.Equal(t, "order-real", notifier.calls[0].TradeNo, "business fields must come from the verified payload, not the query string")
+	assert.Equal(t, "pi_test", notifier.calls[0].TradeNo, "business fields must come from the verified payload, not the query string")
 	assert.Equal(t, "PAID", notifier.calls[0].TradeStatus)
 }
 

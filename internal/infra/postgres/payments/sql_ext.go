@@ -60,6 +60,15 @@ const (
 		  FROM "guliangiam".pay_callback_receipts
 		 WHERE channel = $1 AND payload_sha256 = $2
 	`
+	ReceiptGetByPayloadSHA256ForOrganization = `
+		SELECT id, organization_id, channel, payload_sha256, payload,
+		       headers, received_at, client_ip, process_state,
+		       event_key, out_trade_no, raw_event, error_message,
+		       created_at, updated_at, revision
+		  FROM "guliangiam".pay_callback_receipts
+		 WHERE organization_id = guliangiam.resolve_org_id($1)
+		   AND channel = $2 AND payload_sha256 = $3
+	`
 	ReceiptGetByEventKey = `
 		SELECT id, organization_id, channel, payload_sha256, payload,
 		       headers, received_at, client_ip, process_state,
@@ -74,6 +83,15 @@ const (
 		       raw_event=$4::jsonb, error_message=$5,
 		       updated_at=$6, revision=revision+1
 		 WHERE id=$7
+	`
+	ReceiptUpdateExpectedRevision = `
+		UPDATE "guliangiam".pay_callback_receipts
+		   SET process_state=$1, event_key=$2, out_trade_no=$3,
+		       raw_event=$4::jsonb, error_message=$5,
+		       updated_at=$6, revision=revision+1
+		 WHERE id=$7
+		   AND organization_id = guliangiam.resolve_org_id($8)
+		   AND revision=$9
 	`
 	ReceiptList = `
 		SELECT id, organization_id, channel, payload_sha256, payload,

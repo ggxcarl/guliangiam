@@ -51,9 +51,18 @@ type Repository interface {
 // CallbackReceiptsRepo persists raw callback receipts (五阶段管线 stage 2).
 type CallbackReceiptsRepo interface {
 	GetByPayloadHash(ctx context.Context, channel, sha256 string) (*CallbackReceipt, error)
+	// GetByPayloadHashForOrganization is the tenant-bound lookup used by the
+	// anonymous callback order path. Implementations must constrain both the
+	// payload hash and the trusted organization.
+	GetByPayloadHashForOrganization(ctx context.Context, organizationID, channel, sha256 string) (*CallbackReceipt, error)
 	GetByEventKey(ctx context.Context, channel, eventKey string) (*CallbackReceipt, error)
 	Create(ctx context.Context, r *CallbackReceipt) error
 	Update(ctx context.Context, r *CallbackReceipt) error
+	// UpdateExpectedRevision persists r only when its organization and current
+	// revision match. It returns false after a concurrent writer changed the
+	// receipt, allowing the caller to re-read and converge instead of
+	// overwriting accepted state with an older delivery.
+	UpdateExpectedRevision(ctx context.Context, r *CallbackReceipt) (bool, error)
 	List(ctx context.Context, organizationID string, limit, offset int) ([]*CallbackReceipt, int64, error)
 }
 

@@ -26,12 +26,14 @@ const queryGetByOutTradeNo = `SELECT id, organization_id, name, display_name, pr
 // error_message, created_at, updated_at, revision（共 16 列）。
 
 const (
-	receiptInsert             = `INSERT INTO ` + btPayCallbackReceipts + ` (id, organization_id, channel, payload_sha256, payload, headers, received_at, client_ip, process_state, event_key, out_trade_no, raw_event, error_message, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	receiptGetByPayloadSHA256 = `SELECT id, organization_id, channel, payload_sha256, payload, headers, received_at, client_ip, process_state, event_key, out_trade_no, raw_event, error_message, created_at, updated_at, revision FROM ` + btPayCallbackReceipts + ` WHERE channel = ? AND payload_sha256 = ?`
-	receiptGetByEventKey      = `SELECT id, organization_id, channel, payload_sha256, payload, headers, received_at, client_ip, process_state, event_key, out_trade_no, raw_event, error_message, created_at, updated_at, revision FROM ` + btPayCallbackReceipts + ` WHERE channel = ? AND event_key = ?`
-	receiptUpdate             = `UPDATE ` + btPayCallbackReceipts + ` SET process_state=?, event_key=?, out_trade_no=?, raw_event=?, error_message=?, updated_at=?, revision=revision+1 WHERE id=?`
-	receiptList               = `SELECT id, organization_id, channel, payload_sha256, payload, headers, received_at, client_ip, process_state, event_key, out_trade_no, raw_event, error_message, created_at, updated_at, revision FROM ` + btPayCallbackReceipts + ` WHERE (CASE WHEN ? = '' THEN TRUE ELSE organization_id = ? END) ORDER BY received_at DESC LIMIT ? OFFSET ?`
-	receiptCount              = `SELECT COUNT(*) FROM ` + btPayCallbackReceipts + ` WHERE (CASE WHEN ? = '' THEN TRUE ELSE organization_id = ? END)`
+	receiptInsert                            = `INSERT INTO ` + btPayCallbackReceipts + ` (id, organization_id, channel, payload_sha256, payload, headers, received_at, client_ip, process_state, event_key, out_trade_no, raw_event, error_message, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	receiptGetByPayloadSHA256                = `SELECT id, organization_id, channel, payload_sha256, payload, headers, received_at, client_ip, process_state, event_key, out_trade_no, raw_event, error_message, created_at, updated_at, revision FROM ` + btPayCallbackReceipts + ` WHERE channel = ? AND payload_sha256 = ?`
+	receiptGetByPayloadSHA256ForOrganization = `SELECT id, organization_id, channel, payload_sha256, payload, headers, received_at, client_ip, process_state, event_key, out_trade_no, raw_event, error_message, created_at, updated_at, revision FROM ` + btPayCallbackReceipts + ` WHERE organization_id = ? AND channel = ? AND payload_sha256 = ?`
+	receiptGetByEventKey                     = `SELECT id, organization_id, channel, payload_sha256, payload, headers, received_at, client_ip, process_state, event_key, out_trade_no, raw_event, error_message, created_at, updated_at, revision FROM ` + btPayCallbackReceipts + ` WHERE channel = ? AND event_key = ?`
+	receiptUpdate                            = `UPDATE ` + btPayCallbackReceipts + ` SET process_state=?, event_key=?, out_trade_no=?, raw_event=?, error_message=?, updated_at=?, revision=revision+1 WHERE id=?`
+	receiptUpdateExpectedRevision            = `UPDATE ` + btPayCallbackReceipts + ` SET process_state=?, event_key=?, out_trade_no=?, raw_event=?, error_message=?, updated_at=?, revision=revision+1 WHERE id=? AND organization_id=? AND revision=?`
+	receiptList                              = `SELECT id, organization_id, channel, payload_sha256, payload, headers, received_at, client_ip, process_state, event_key, out_trade_no, raw_event, error_message, created_at, updated_at, revision FROM ` + btPayCallbackReceipts + ` WHERE (CASE WHEN ? = '' THEN TRUE ELSE organization_id = ? END) ORDER BY received_at DESC LIMIT ? OFFSET ?`
+	receiptCount                             = `SELECT COUNT(*) FROM ` + btPayCallbackReceipts + ` WHERE (CASE WHEN ? = '' THEN TRUE ELSE organization_id = ? END)`
 )
 
 // ─── pay_refunds ────────────────────────────────────────────────────────

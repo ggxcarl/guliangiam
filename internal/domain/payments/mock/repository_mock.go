@@ -226,6 +226,21 @@ func (mr *MockCallbackReceiptsRepoMockRecorder) Create(ctx, r any) *gomock.Call 
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Create", reflect.TypeOf((*MockCallbackReceiptsRepo)(nil).Create), ctx, r)
 }
 
+// GetByPayloadHashForOrganization mocks base method.
+func (m *MockCallbackReceiptsRepo) GetByPayloadHashForOrganization(ctx context.Context, organizationID, channel, sha256 string) (*payments.CallbackReceipt, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetByPayloadHashForOrganization", ctx, organizationID, channel, sha256)
+	ret0, _ := ret[0].(*payments.CallbackReceipt)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetByPayloadHashForOrganization indicates an expected call of GetByPayloadHashForOrganization.
+func (mr *MockCallbackReceiptsRepoMockRecorder) GetByPayloadHashForOrganization(ctx, organizationID, channel, sha256 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByPayloadHashForOrganization", reflect.TypeOf((*MockCallbackReceiptsRepo)(nil).GetByPayloadHashForOrganization), ctx, organizationID, channel, sha256)
+}
+
 // GetByEventKey mocks base method.
 func (m *MockCallbackReceiptsRepo) GetByEventKey(ctx context.Context, channel, eventKey string) (*payments.CallbackReceipt, error) {
 	m.ctrl.T.Helper()
@@ -284,6 +299,21 @@ func (m *MockCallbackReceiptsRepo) Update(ctx context.Context, r *payments.Callb
 func (mr *MockCallbackReceiptsRepoMockRecorder) Update(ctx, r any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockCallbackReceiptsRepo)(nil).Update), ctx, r)
+}
+
+// UpdateExpectedRevision mocks base method.
+func (m *MockCallbackReceiptsRepo) UpdateExpectedRevision(ctx context.Context, r *payments.CallbackReceipt) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateExpectedRevision", ctx, r)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UpdateExpectedRevision indicates an expected call of UpdateExpectedRevision.
+func (mr *MockCallbackReceiptsRepoMockRecorder) UpdateExpectedRevision(ctx, r any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateExpectedRevision", reflect.TypeOf((*MockCallbackReceiptsRepo)(nil).UpdateExpectedRevision), ctx, r)
 }
 
 // MockAttemptsRepo is a mock of AttemptsRepo interface.

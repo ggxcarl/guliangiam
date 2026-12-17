@@ -104,6 +104,10 @@ type Service struct {
 	// PaymentPort 是支付域结论翻译/金额等价的最小依赖；未注入时
 	// 回调路径 fail-closed（unavailable）。
 	PaymentPort PaymentPort
+	// CallbackReceipts persists verified provider callbacks. Nil is allowed
+	// only for the legacy in-process notification entry point; the transport
+	// callback path requires it.
+	CallbackReceipts CallbackReceiptStore
 }
 
 func NewService(clk clock.Clock, uuidGenerator platformuuid.Generator, unitOfWork appuow.UnitOfWork) Service {
@@ -813,10 +817,26 @@ func authorizeCrossUserRead(ctx context.Context, organizationID, targetUserID, a
 // deliveries of the same event are no-ops — the state machine only moves an
 // order that is still awaiting payment.
 func (s Service) NotifyOrderPayment(ctx context.Context, tradeNo, providerType, tradeStatus string, amount float64, currency string) error {
+	return s.notifyOrderPayment(ctx, tradeNo, providerType, tradeStatus, amount, currency, nil)
+}
+
+// NotifyVerifiedPayment processes a signature-verified gateway callback and
+// persists its receipt around the idempotent order transition. Receipt failure
+// is returned to the transport so the gateway retries. An accepted receipt is
+// the idempotency key for repeated deliveries; legacy receipts that advanced
+// only the payment aggregate require reconciliation, not blind replay.
+func (s Service) NotifyVerifiedPayment(ctx context.Context, tradeNo, providerType, tradeStatus string, amount float64, currency string, callback PaymentCallback) error {
+	return s.notifyOrderPayment(ctx, tradeNo, providerType, tradeStatus, amount, currency, &callback)
+}
+
+func (s Service) notifyOrderPayment(ctx context.Context, tradeNo, providerType, tradeStatus string, amount float64, currency string, callback *PaymentCallback) error {
 	callerScope := tenantctx.TenantScopeFromContext(ctx)
 	lookupCtx := ctx
-	if callerScope.Mode == "" || (callerScope.Mode == tenantctx.TenantFilterOptional &&
+	if callback != nil || callerScope.Mode == "" || (callerScope.Mode == tenantctx.TenantFilterOptional &&
 		strings.TrimSpace(callerScope.OrganizationID) == "" && strings.TrimSpace(callerScope.OrganizationName) == "") {
+		// Verified provider callbacks carry no trusted browser tenant. The
+		// public-route middleware may inject the built-in discovery fallback;
+		// it must not hide an order belonging to another tenant.
 		lookupCtx = tenantctx.System(ctx)
 	}
 	var o *domain.Order
@@ -827,15 +847,29 @@ func (s Service) NotifyOrderPayment(ctx context.Context, tradeNo, providerType, 
 	if err := s.UOW.WithinTransaction(lookupCtx, func(txCtx context.Context, tx commerceuow.CommerceAccessors) error {
 		found, err := tx.Orders().GetByTradeNo(txCtx, tradeNo)
 		if err != nil {
-			return err
+			if callback == nil || apperrors.FromError(err).Code != apperrors.CodeNotFound || strings.TrimSpace(callback.OrderID) == "" {
+				return err
+			}
+			if _, parseErr := uuid.Parse(callback.OrderID); parseErr != nil {
+				return err
+			}
+			found, err = tx.Orders().GetByID(txCtx, callback.OrderID)
+			if err != nil {
+				return err
+			}
+			// Metadata alone must not rebind a signed event to an unrelated
+			// order: the order must currently point at this channel trade.
+			if found.TradeNo != tradeNo {
+				return apperrors.NewNotFound("order not found by channel trade and order reference")
+			}
 		}
 		o = found
 		return nil
 	}); err != nil {
 		return err
 	}
-	if callerScope.Mode == tenantctx.TenantFilterStrict || callerScope.Mode == tenantctx.TenantFilterCross ||
-		(callerScope.Mode == tenantctx.TenantFilterOptional && strings.TrimSpace(callerScope.OrganizationID) != "") {
+	if callback == nil && (callerScope.Mode == tenantctx.TenantFilterStrict || callerScope.Mode == tenantctx.TenantFilterCross ||
+		(callerScope.Mode == tenantctx.TenantFilterOptional && strings.TrimSpace(callerScope.OrganizationID) != "")) {
 		if err := ensureOrderTenantScope(o, callerScope.OrganizationID); err != nil {
 			return err
 		}
@@ -844,6 +878,17 @@ func (s Service) NotifyOrderPayment(ctx context.Context, tradeNo, providerType, 
 		return apperrors.NewInternal("payment callback order has no trusted organization")
 	}
 	ctx = tenantctx.WithTenantScope(ctx, o.OrganizationID, "", tenantctx.TenantFilterStrict)
+	var receipt *CallbackReceipt
+	if callback != nil {
+		var err error
+		receipt, err = s.preparePaymentCallbackReceipt(ctx, o, *callback)
+		if err != nil {
+			return err
+		}
+		if receipt.ProcessState == callbackReceiptAccepted {
+			return nil
+		}
+	}
 	port := s.paymentPort()
 	if port == nil {
 		return apperrors.NewUnavailable("payment port is not configured")
@@ -853,7 +898,7 @@ func (s Service) NotifyOrderPayment(ctx context.Context, tradeNo, providerType, 
 		slog.WarnContext(ctx, "ignoring payment notify with unrecognized trade status",
 			"order_id", o.ID, "trade_no", tradeNo,
 			"provider_type", providerType, "trade_status", tradeStatus)
-		return nil
+		return s.acceptPaymentCallbackReceipt(ctx, receipt)
 	}
 	if outcome != PaymentOutcomeRefunded && !domain.IsAwaitingPayment(o.State) {
 		// A duplicate callback for an order that already moved on must not
@@ -862,13 +907,130 @@ func (s Service) NotifyOrderPayment(ctx context.Context, tradeNo, providerType, 
 		// domain transition table remains the authority for every other state.
 		slog.InfoContext(ctx, "ignoring payment notify for order that is no longer awaiting payment",
 			"order_id", o.ID, "trade_no", tradeNo, "current_state", o.State)
-		return nil
+		return s.acceptPaymentCallbackReceipt(ctx, receipt)
 	}
 	if err := verifyCallbackBinding(ctx, o, port, outcome, amount, currency); err != nil {
 		return err
 	}
-	return s.applyGatewayOutcome(ctx, o, outcome, tradeStatus, providerType)
+	if err := s.applyGatewayOutcome(ctx, o, outcome, tradeStatus, providerType); err != nil {
+		return err
+	}
+	return s.acceptPaymentCallbackReceipt(ctx, receipt)
 }
+
+func (s Service) preparePaymentCallbackReceipt(ctx context.Context, o *domain.Order, callback PaymentCallback) (*CallbackReceipt, error) {
+	store := s.CallbackReceipts
+	if store == nil {
+		return nil, apperrors.NewUnavailable("payment callback receipt store is not configured")
+	}
+	if len(callback.Payload) == 0 || strings.TrimSpace(callback.PayloadSHA256) == "" {
+		return nil, apperrors.NewInvalidArgument("verified callback payload and sha256 are required")
+	}
+	existing, err := store.GetByPayloadHashForOrganization(ctx, o.OrganizationID, callback.Channel, callback.PayloadSHA256)
+	if err == nil && existing != nil {
+		if existing.OrganizationID != o.OrganizationID {
+			return nil, apperrors.NewForbidden("callback receipt belongs to another organization")
+		}
+		switch existing.ProcessState {
+		case callbackReceiptAccepted, callbackReceiptDuplicated:
+			return existing, nil
+		case callbackReceiptNormalized:
+			return existing, nil
+		case callbackReceiptReceived, "verified":
+			expectedRevision := existing.Revision
+			existing.ProcessState = callbackReceiptNormalized
+			existing.OutTradeNo = stringPtr(o.TradeNo)
+			existing.UpdatedAt = s.Clock.Now()
+			changed, updateErr := store.UpdateExpectedRevision(ctx, existing)
+			if updateErr != nil {
+				return nil, apperrors.WrapInternalf(updateErr, "recover callback receipt")
+			}
+			if !changed {
+				current, readErr := store.GetByPayloadHashForOrganization(ctx, o.OrganizationID, callback.Channel, callback.PayloadSHA256)
+				if readErr != nil {
+					return nil, apperrors.WrapInternalf(readErr, "reload contended callback receipt")
+				}
+				if current == nil {
+					return nil, apperrors.NewInternal("reload contended callback receipt returned no record")
+				}
+				if current.ProcessState == callbackReceiptAccepted || current.ProcessState == callbackReceiptDuplicated || current.ProcessState == callbackReceiptNormalized {
+					return current, nil
+				}
+				return nil, apperrors.NewRevisionMismatch("callback_receipt", current.Revision)
+			}
+			// Keep the post-update revision for the final accepted CAS.
+			existing.Revision = expectedRevision + 1
+			return existing, nil
+		default:
+			return nil, apperrors.NewWithMeta(apperrors.CodePaymentInvalidTransition,
+				"callback receipt cannot be recovered from its terminal state",
+				map[string]any{"field": "processState", "value": existing.ProcessState})
+		}
+	}
+	if err != nil && apperrors.FromError(err).Code != apperrors.CodeNotFound {
+		return nil, apperrors.WrapInternalf(err, "lookup callback receipt")
+	}
+	if s.UUID == nil {
+		return nil, apperrors.NewUnavailable("UUID generator is not configured")
+	}
+	id, err := s.UUID.NewString()
+	if err != nil {
+		return nil, apperrors.WrapInternalf(err, "generate callback receipt id")
+	}
+	now := s.Clock.Now()
+	receipt := &CallbackReceipt{
+		ID:             id,
+		OrganizationID: o.OrganizationID,
+		Channel:        callback.Channel,
+		PayloadSHA256:  callback.PayloadSHA256,
+		Payload:        callback.Payload,
+		Headers:        CallbackAuditHeaders(callback.Headers),
+		ProcessState:   callbackReceiptNormalized,
+		OutTradeNo:     stringPtr(o.TradeNo),
+		ReceivedAt:     now,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		Revision:       1,
+	}
+	if callback.ClientIP != "" {
+		receipt.ClientIP = stringPtr(callback.ClientIP)
+	}
+	if callback.EventKey != "" {
+		receipt.EventKey = stringPtr(callback.EventKey)
+	}
+	if err := store.Create(ctx, receipt); err != nil {
+		return nil, apperrors.Wrap(apperrors.CodePaymentReceiptStorageFailed, err, "create callback receipt")
+	}
+	return receipt, nil
+}
+
+func (s Service) acceptPaymentCallbackReceipt(ctx context.Context, receipt *CallbackReceipt) error {
+	if receipt == nil || receipt.ProcessState == callbackReceiptAccepted || receipt.ProcessState == callbackReceiptDuplicated {
+		return nil
+	}
+	receipt.ProcessState = callbackReceiptAccepted
+	receipt.UpdatedAt = s.Clock.Now()
+	changed, err := s.CallbackReceipts.UpdateExpectedRevision(ctx, receipt)
+	if err != nil {
+		return apperrors.WrapInternalf(err, "accept callback receipt")
+	}
+	if changed {
+		return nil
+	}
+	current, readErr := s.CallbackReceipts.GetByPayloadHashForOrganization(ctx, receipt.OrganizationID, receipt.Channel, receipt.PayloadSHA256)
+	if readErr != nil {
+		return apperrors.WrapInternalf(readErr, "reload accepted callback receipt")
+	}
+	if current == nil {
+		return apperrors.NewInternal("reload accepted callback receipt returned no record")
+	}
+	if current.ProcessState == callbackReceiptAccepted || current.ProcessState == callbackReceiptDuplicated {
+		return nil
+	}
+	return apperrors.NewRevisionMismatch("callback_receipt", current.Revision)
+}
+
+func stringPtr(value string) *string { return &value }
 
 // verifyCallbackBinding binds the verified amount/currency of a callback to the
 // local order. A mismatch is a warning plus a rejected state transition — the

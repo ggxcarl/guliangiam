@@ -122,6 +122,17 @@ func (r CallbackReceiptsRepository) GetByPayloadHash(ctx context.Context, channe
 	return rec, nil
 }
 
+func (r CallbackReceiptsRepository) GetByPayloadHashForOrganization(ctx context.Context, organizationID, channel, sha256 string) (*domain.CallbackReceipt, error) {
+	rec, err := r.scan(r.db.QueryRow(ctx, ReceiptGetByPayloadSHA256ForOrganization, organizationID, channel, sha256))
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return nil, apperrors.NewNotFound("callback receipt not found by payload hash for organization")
+		}
+		return nil, err
+	}
+	return rec, nil
+}
+
 func (r CallbackReceiptsRepository) GetByEventKey(ctx context.Context, channel, eventKey string) (*domain.CallbackReceipt, error) {
 	rec, err := r.scan(r.db.QueryRow(ctx, ReceiptGetByEventKey, channel, eventKey))
 	if err != nil {
@@ -134,9 +145,43 @@ func (r CallbackReceiptsRepository) GetByEventKey(ctx context.Context, channel, 
 }
 
 func (r CallbackReceiptsRepository) Update(ctx context.Context, rec *domain.CallbackReceipt) error {
+	eventKey, outTradeNo, rawEventBytes, err := receiptUpdateFields(rec)
+	if err != nil {
+		return err
+	}
+	_, err = r.db.Exec(ctx, ReceiptUpdate,
+		rec.ProcessState, eventKey, outTradeNo, rawEventBytes,
+		rec.ErrorMessage, rec.UpdatedAt, rec.ID,
+	)
+	return err
+}
+
+func (r CallbackReceiptsRepository) UpdateExpectedRevision(ctx context.Context, rec *domain.CallbackReceipt) (bool, error) {
+	eventKey, outTradeNo, rawEventBytes, err := receiptUpdateFields(rec)
+	if err != nil {
+		return false, err
+	}
+	tag, err := r.db.Exec(ctx, ReceiptUpdateExpectedRevision,
+		rec.ProcessState, eventKey, outTradeNo, rawEventBytes,
+		rec.ErrorMessage, rec.UpdatedAt, rec.ID, rec.OrganizationID, rec.Revision,
+	)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() == 0 {
+		return false, nil
+	}
+	rec.Revision++
+	return true, nil
+}
+
+func receiptUpdateFields(rec *domain.CallbackReceipt) (*string, *string, *[]byte, error) {
 	var rawEventBytes *[]byte
 	if rec.RawEvent != nil {
-		b, _ := json.Marshal(rec.RawEvent)
+		b, err := json.Marshal(rec.RawEvent)
+		if err != nil {
+			return nil, nil, nil, apperrors.WrapInternalf(err, "marshal callback raw event")
+		}
 		rawEventBytes = &b
 	}
 	var eventKey, outTradeNo *string
@@ -148,11 +193,7 @@ func (r CallbackReceiptsRepository) Update(ctx context.Context, rec *domain.Call
 		s := *rec.OutTradeNo
 		outTradeNo = &s
 	}
-	_, err := r.db.Exec(ctx, ReceiptUpdate,
-		rec.ProcessState, eventKey, outTradeNo, rawEventBytes,
-		rec.ErrorMessage, rec.UpdatedAt, rec.ID,
-	)
-	return err
+	return eventKey, outTradeNo, rawEventBytes, nil
 }
 
 func (r CallbackReceiptsRepository) List(ctx context.Context, organizationID string, limit, offset int) ([]*domain.CallbackReceipt, int64, error) {

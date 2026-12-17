@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"net/http"
@@ -13,9 +15,12 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
+	apporders "github.com/guliangiam/guliangiam/internal/app/orders"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // mockOrderNotifier records the calls the notify handler makes to the order
@@ -39,6 +44,69 @@ func (m *mockOrderNotifier) NotifyOrderPayment(_ context.Context, tradeNo, provi
 		Amount: amount, Currency: currency,
 	})
 	return m.err
+}
+
+type verifiedMockOrderNotifier struct {
+	mockOrderNotifier
+	verifiedCalls []apporders.PaymentCallback
+	verifiedErr   error
+}
+
+func (m *verifiedMockOrderNotifier) NotifyVerifiedPayment(_ context.Context, _, _, _ string, _ float64, _ string, callback apporders.PaymentCallback) error {
+	m.verifiedCalls = append(m.verifiedCalls, callback)
+	return m.verifiedErr
+}
+
+func TestNotify_VerifiedNotifierReceivesRawReceiptEnvelope(t *testing.T) {
+	notifier := &verifiedMockOrderNotifier{}
+	h := NewNotifyHandler(notifier, NotifyConfig{StripeWebhookSecret: "whsec_test"})
+	body := stripeEventBody(t, "order-1", 1000, "usd", "paid")
+	r := newNotifyRequest("stripe", "/api/v1/payments/notify/stripe", body)
+	r.Header.Set("Stripe-Signature", stripeSigHeader(t, "whsec_test", body, time.Now()))
+	r.Header.Set("Authorization", "Bearer must-not-persist")
+	r.Header.Set("Cookie", "session=must-not-persist")
+	w := httptest.NewRecorder()
+
+	h.Notify(w, r)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Len(t, notifier.verifiedCalls, 1)
+	callback := notifier.verifiedCalls[0]
+	digest := sha256.Sum256(body)
+	assert.Equal(t, hex.EncodeToString(digest[:]), callback.PayloadSHA256)
+	assert.Equal(t, body, callback.Payload)
+	assert.Equal(t, "stripe", callback.Channel)
+	assert.Equal(t, "pi_test", callback.OutTradeNo)
+	assert.Equal(t, "order-1", callback.OrderID)
+	assert.Equal(t, "evt_test", callback.EventKey)
+	assert.Equal(t, []string{"Bearer must-not-persist"}, callback.Headers["Authorization"])
+	assert.Equal(t, []string{"session=must-not-persist"}, callback.Headers["Cookie"])
+	assert.Empty(t, notifier.calls, "legacy method must not run alongside verified method")
+}
+
+func TestNotify_VerifiedNotifierErrorReturnsNon2xx(t *testing.T) {
+	notifier := &verifiedMockOrderNotifier{verifiedErr: errors.New("receipt storage unavailable")}
+	h := NewNotifyHandler(notifier, NotifyConfig{StripeWebhookSecret: "whsec_test"})
+	body := stripeEventBody(t, "order-1", 1000, "usd", "paid")
+	r := newNotifyRequest("stripe", "/api/v1/payments/notify/stripe", body)
+	r.Header.Set("Stripe-Signature", stripeSigHeader(t, "whsec_test", body, time.Now()))
+	w := httptest.NewRecorder()
+
+	h.Notify(w, r)
+	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Len(t, notifier.verifiedCalls, 1)
+}
+
+func TestNotify_LegacyNotifierFallbackRemainsCompatible(t *testing.T) {
+	notifier := &mockOrderNotifier{}
+	h := NewNotifyHandler(notifier, NotifyConfig{StripeWebhookSecret: "whsec_test"})
+	body := stripeEventBody(t, "order-1", 1000, "usd", "paid")
+	r := newNotifyRequest("stripe", "/api/v1/payments/notify/stripe", body)
+	r.Header.Set("Stripe-Signature", stripeSigHeader(t, "whsec_test", body, time.Now()))
+	w := httptest.NewRecorder()
+
+	h.Notify(w, r)
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Len(t, notifier.calls, 1)
 }
 
 func TestWriteNotifySuccess_Alipay(t *testing.T) {

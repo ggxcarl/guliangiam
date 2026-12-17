@@ -173,7 +173,12 @@ func mountIdempotency(face chi.Router, repo domainidem.Repository) {
 	if repo == nil {
 		return
 	}
-	face.Use(mw.IdempotencyMiddleware(repo, idempotencyIdentity))
+	face.Use(mw.IdempotencyMiddleware(repo, idempotencyIdentity, func(r *http.Request) bool {
+		// Payment providers do not send our Idempotency-Key header. Their
+		// verified payload hash/event key and the order/receipt state machines
+		// provide replay protection; all other writes keep the standard gate.
+		return auth.IsSignatureVerifiedServerCallback(r.Method, r.URL.Path)
+	}))
 }
 
 func requestBodyLimitMiddleware(next http.Handler) http.Handler {
@@ -328,7 +333,8 @@ func NewChiRouter(runtime *Runtime) chi.Router {
 	// client has no session cookie, so it can never present a double-submit
 	// token. The predicate is the same one the PEP uses (single source of truth).
 	protected.Use(mw.CSRFTokenMiddlewareWithExemption(func(r *http.Request) bool {
-		return auth.IsClientAuthenticatedProtocolEndpoint(r.Method, r.URL.Path)
+		return auth.IsClientAuthenticatedProtocolEndpoint(r.Method, r.URL.Path) ||
+			auth.IsSignatureVerifiedServerCallback(r.Method, r.URL.Path)
 	}, auth.HasValidatedBearerSession))
 	// Phase B-D4: TenantResolutionMiddleware — 解析显式 target_tenant（跨租户操作时）
 	// 必须在 SessionContextMiddleware 之后（依赖 session），在 APIAuthorizationMiddleware 之前

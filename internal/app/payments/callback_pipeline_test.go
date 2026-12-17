@@ -41,6 +41,9 @@ func (s *stubReceiptsRepo) GetByPayloadHash(ctx context.Context, channel, payloa
 	cp := *s.existing
 	return &cp, nil
 }
+func (s *stubReceiptsRepo) GetByPayloadHashForOrganization(_ context.Context, _, channel, payloadHash string) (*domain.CallbackReceipt, error) {
+	return s.GetByPayloadHash(context.Background(), channel, payloadHash)
+}
 func (s *stubReceiptsRepo) GetByEventKey(ctx context.Context, channel, eventKey string) (*domain.CallbackReceipt, error) {
 	return nil, nil
 }
@@ -48,6 +51,13 @@ func (s *stubReceiptsRepo) Update(ctx context.Context, r *domain.CallbackReceipt
 	cp := *r
 	s.updatedRecs = append(s.updatedRecs, &cp)
 	return s.updateErr
+}
+func (s *stubReceiptsRepo) UpdateExpectedRevision(_ context.Context, r *domain.CallbackReceipt) (bool, error) {
+	if err := s.Update(context.Background(), r); err != nil {
+		return false, err
+	}
+	r.Revision++
+	return true, nil
 }
 func (s *stubReceiptsRepo) List(ctx context.Context, orgID string, limit, offset int) ([]*domain.CallbackReceipt, int64, error) {
 	return nil, 0, nil

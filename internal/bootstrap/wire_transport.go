@@ -220,14 +220,18 @@ func wireTransport(
 		PermissionHandler:           permissiontransport.NewHandler(services.PermissionService),
 		OrderHandler:                ordertransport.NewHandler(services.OrderService),
 		PaymentHandler:              paymentHandler,
-		PaymentNotifyHandler:        paymenttransport.NewNotifyHandler(services.OrderService, loadPaymentNotifyConfig()),
-		ReconHandler:                paymenttransport.NewReconHandler(paymentsReconService),
-		ChannelConfigHandler:        paymenttransport.NewChannelConfigHandler(paymentsChannelConfigService),
-		ChannelCatalogHandler:       paymenttransport.NewChannelCatalogHandler(apppayments.NewChannelCatalogService(infrapayment.ChannelCatalog{})),
-		AttemptsHandler:             paymenttransport.NewAttemptsHandler(apppayments.NewHistoryService(paymentsAttemptsRepo, paymentsRefundsRepo)),
-		RefundsHandler:              paymenttransport.NewRefundsHandler(apppayments.NewHistoryService(paymentsAttemptsRepo, paymentsRefundsRepo)),
-		CallbackReceiptsHandler:     paymenttransport.NewCallbackReceiptsHandler(apppayments.NewPaymentAuditService(paymentsCallbackReceiptsRepo)),
-		PlanHandler:                 plantransport.NewHandler(services.PlanService),
+		PaymentNotifyHandler: func() paymenttransport.NotifyHandler {
+			orderService := services.OrderService
+			orderService.CallbackReceipts = orderCallbackReceiptStore{repo: paymentsCallbackReceiptsRepo}
+			return paymenttransport.NewNotifyHandler(orderService, loadPaymentNotifyConfig())
+		}(),
+		ReconHandler:            paymenttransport.NewReconHandler(paymentsReconService),
+		ChannelConfigHandler:    paymenttransport.NewChannelConfigHandler(paymentsChannelConfigService),
+		ChannelCatalogHandler:   paymenttransport.NewChannelCatalogHandler(apppayments.NewChannelCatalogService(infrapayment.ChannelCatalog{})),
+		AttemptsHandler:         paymenttransport.NewAttemptsHandler(apppayments.NewHistoryService(paymentsAttemptsRepo, paymentsRefundsRepo)),
+		RefundsHandler:          paymenttransport.NewRefundsHandler(apppayments.NewHistoryService(paymentsAttemptsRepo, paymentsRefundsRepo)),
+		CallbackReceiptsHandler: paymenttransport.NewCallbackReceiptsHandler(apppayments.NewPaymentAuditService(paymentsCallbackReceiptsRepo)),
+		PlanHandler:             plantransport.NewHandler(services.PlanService),
 		// BE-A-05：平台管理员管理面接线。DTOAdapter 把 domain 实体投影为 app DTO，
 		// transport 窄接口不 import domain；审计身份由 handler 从可信会话解析。
 		PlatformAdminHandler:    platformadmintransport.NewHandler(appplatformadmins.NewDTOAdapter(services.PlatformAdminService)),

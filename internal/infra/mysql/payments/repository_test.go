@@ -16,6 +16,56 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+var fixedReceiptTime = time.Date(2026, 10, 27, 10, 0, 0, 0, time.UTC)
+
+func TestCallbackReceiptsRepository_OrganizationLookupAndCAS(t *testing.T) {
+	t.Run("organization lookup binds trusted tenant", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer db.Close()
+		mock.ExpectQuery(regexp.QuoteMeta(receiptGetByPayloadSHA256ForOrganization)).
+			WithArgs("org-1", "alipay", "sha-256").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		repo := NewCallbackReceiptsRepository(db)
+		_, err = repo.GetByPayloadHashForOrganization(t.Context(), "org-1", "alipay", "sha-256")
+		require.Error(t, err)
+		assert.Equal(t, apperrors.CodeNotFound, apperrors.FromError(err).Code)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	for _, tc := range []struct {
+		name        string
+		rows        int64
+		wantChanged bool
+	}{
+		{name: "revision matches", rows: 1, wantChanged: true},
+		{name: "concurrent writer won", rows: 0, wantChanged: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			mock.ExpectExec(regexp.QuoteMeta(receiptUpdateExpectedRevision)).
+				WithArgs(domain.ReceiptStateAccepted, sql.NullString{}, sql.NullString{}, sql.NullString{}, sql.NullString{}, fixedReceiptTime, "receipt-1", "org-1", int64(3)).
+				WillReturnResult(sqlmock.NewResult(0, tc.rows))
+			repo := NewCallbackReceiptsRepository(db)
+			rec := &domain.CallbackReceipt{
+				ID: "receipt-1", OrganizationID: "org-1", ProcessState: domain.ReceiptStateAccepted,
+				UpdatedAt: fixedReceiptTime, Revision: 3,
+			}
+			changed, err := repo.UpdateExpectedRevision(t.Context(), rec)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantChanged, changed)
+			wantRevision := int64(3)
+			if tc.wantChanged {
+				wantRevision = 4
+			}
+			assert.Equal(t, wantRevision, rec.Revision)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
 func TestRefundsRepository_TransitionStateFrom_ZeroRowsClassification(t *testing.T) {
 	columns := []string{"id", "organization_id", "payment_id", "out_refund_no", "channel", "amount", "currency", "reason", "state", "channel_refund_no", "error_code", "error_message", "requested_at", "completed_at", "created_at", "updated_at", "revision"}
 	now := time.Now()

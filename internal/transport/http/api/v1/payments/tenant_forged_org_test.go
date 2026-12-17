@@ -78,6 +78,10 @@ func (r *forgedOrgReceiptsRepo) GetByPayloadHash(context.Context, string, string
 	return nil, nil
 }
 
+func (r *forgedOrgReceiptsRepo) GetByPayloadHashForOrganization(context.Context, string, string, string) (*domain.CallbackReceipt, error) {
+	return nil, nil
+}
+
 func (r *forgedOrgReceiptsRepo) GetByEventKey(context.Context, string, string) (*domain.CallbackReceipt, error) {
 	return nil, nil
 }
@@ -85,6 +89,10 @@ func (r *forgedOrgReceiptsRepo) GetByEventKey(context.Context, string, string) (
 func (r *forgedOrgReceiptsRepo) Create(context.Context, *domain.CallbackReceipt) error { return nil }
 
 func (r *forgedOrgReceiptsRepo) Update(context.Context, *domain.CallbackReceipt) error { return nil }
+
+func (r *forgedOrgReceiptsRepo) UpdateExpectedRevision(context.Context, *domain.CallbackReceipt) (bool, error) {
+	return true, nil
+}
 
 func (r *forgedOrgReceiptsRepo) List(_ context.Context, organizationID string, _, _ int) ([]*domain.CallbackReceipt, int64, error) {
 	r.listOrg = organizationID

@@ -170,6 +170,8 @@ func TestIsTrulyPublicEndpoint(t *testing.T) {
 		{"invitation_verify", "/api/v1/invitations/verify", true},
 		{"system_health", "/api/v1/system/health", true},
 		{"payment_notify", "/api/v1/payments/notify/wechat", true},
+		{"payment_notify_route_pattern", "/api/v1/payments/notify/{providerType}", true},
+		{"payment_notify_deep_path_not_public", "/api/v1/payments/notify/stripe/extra", false},
 		// Auth 会话端点 — **不是** truly public，走 isAuthRequiringSession
 		{"auth_account_not_public", "/api/v1/auth/account", false},
 		{"auth_logout_not_public", "/api/v1/auth/logout", false},

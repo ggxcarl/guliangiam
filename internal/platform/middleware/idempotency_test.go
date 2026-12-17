@@ -56,6 +56,30 @@ func serveIdempotency(repo idempotency.Repository, body io.Reader, requestID str
 	return serveMiddlewareWithRequestID(handler, request, requestID)
 }
 
+func TestIdempotencyMiddleware_ExemptCallbackSkipsClientKeyGate(t *testing.T) {
+	repo := &stubIdempotencyRepository{}
+	var nextCalls int
+	handler := IdempotencyMiddleware(repo, func(context.Context) (string, string) { return "", "" },
+		func(r *http.Request) bool { return r.URL.Path == "/api/v1/payments/notify/stripe" })(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			nextCalls++
+			w.WriteHeader(http.StatusOK)
+		}))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/payments/notify/stripe", strings.NewReader("provider-body"))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || nextCalls != 1 || repo.acquireCalls != 0 {
+		t.Fatalf("exempt callback status/next/acquire = %d/%d/%d", rec.Code, nextCalls, repo.acquireCalls)
+	}
+
+	protected := httptest.NewRequest(http.MethodPost, "/api/v1/payments/stripe/refund", http.NoBody)
+	protectedRec := httptest.NewRecorder()
+	handler.ServeHTTP(protectedRec, protected)
+	if protectedRec.Code != http.StatusPreconditionRequired || nextCalls != 1 {
+		t.Fatalf("sibling write must keep idempotency gate: status=%d next=%d", protectedRec.Code, nextCalls)
+	}
+}
+
 func TestIdempotencyMiddleware_UnreadableBodyCanonicalEnvelope(t *testing.T) {
 	repo := &stubIdempotencyRepository{}
 	recorder := serveIdempotency(repo, errReader{err: errors.New("body read failed")}, "req-e1b3-idem-400")

@@ -196,6 +196,79 @@ func TestPayments_Delete_Error(t *testing.T) {
 	assert.Error(t, err)
 }
 
+func TestCallbackReceiptsRepository_OrganizationLookupAndCAS(t *testing.T) {
+	t.Run("organization lookup binds trusted tenant", func(t *testing.T) {
+		var gotSQL string
+		var gotArgs []any
+		db := &shared.MockDBTX{QueryRowFn: func(_ context.Context, query string, args ...any) pgx.Row {
+			gotSQL, gotArgs = query, args
+			return shared.NewMockRow(nil, pgx.ErrNoRows)
+		}}
+		repo := NewCallbackReceiptsRepository(db)
+		_, err := repo.GetByPayloadHashForOrganization(t.Context(), "org-1", "alipay", "sha-256")
+		require.Error(t, err)
+		assert.Equal(t, apperrors.CodeNotFound, apperrors.FromError(err).Code)
+		assert.Equal(t, ReceiptGetByPayloadSHA256ForOrganization, gotSQL)
+		assert.Equal(t, []any{"org-1", "alipay", "sha-256"}, gotArgs)
+	})
+
+	for _, tc := range []struct {
+		name        string
+		rows        int64
+		wantChanged bool
+	}{
+		{name: "revision matches", rows: 1, wantChanged: true},
+		{name: "concurrent writer won", rows: 0, wantChanged: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotArgs []any
+			db := &shared.MockDBTX{ExecFn: func(_ context.Context, query string, args ...any) (pgconn.CommandTag, error) {
+				assert.Equal(t, ReceiptUpdateExpectedRevision, query)
+				gotArgs = args
+				return pgconn.NewCommandTag("UPDATE 1"), nil
+			}}
+			if tc.rows == 0 {
+				db.ExecFn = func(_ context.Context, query string, args ...any) (pgconn.CommandTag, error) {
+					assert.Equal(t, ReceiptUpdateExpectedRevision, query)
+					gotArgs = args
+					return pgconn.NewCommandTag("UPDATE 0"), nil
+				}
+			}
+			repo := NewCallbackReceiptsRepository(db)
+			rec := &domain.CallbackReceipt{
+				ID: "receipt-1", OrganizationID: "org-1", ProcessState: domain.ReceiptStateAccepted,
+				UpdatedAt: fixedReceiptTime, Revision: 3,
+			}
+			changed, err := repo.UpdateExpectedRevision(t.Context(), rec)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantChanged, changed)
+			assert.Equal(t, []any{domain.ReceiptStateAccepted, (*string)(nil), (*string)(nil), (*[]byte)(nil), (*string)(nil), fixedReceiptTime, "receipt-1", "org-1", int64(3)}, gotArgs)
+			wantRevision := int64(3)
+			if tc.wantChanged {
+				wantRevision = 4
+			}
+			assert.Equal(t, wantRevision, rec.Revision)
+		})
+	}
+}
+
+func TestCallbackReceiptsRepository_UpdateExpectedRevisionErrors(t *testing.T) {
+	rec := &domain.CallbackReceipt{ID: "receipt-1", OrganizationID: "org-1", Revision: 1}
+	t.Run("raw event marshal", func(t *testing.T) {
+		rec.RawEvent = map[string]any{"bad": make(chan int)}
+		_, err := NewCallbackReceiptsRepository(&shared.MockDBTX{}).UpdateExpectedRevision(t.Context(), rec)
+		require.Error(t, err)
+	})
+	t.Run("exec", func(t *testing.T) {
+		rec.RawEvent = nil
+		db := &shared.MockDBTX{ExecFn: func(context.Context, string, ...any) (pgconn.CommandTag, error) {
+			return pgconn.CommandTag{}, assert.AnError
+		}}
+		_, err := NewCallbackReceiptsRepository(db).UpdateExpectedRevision(t.Context(), rec)
+		require.ErrorIs(t, err, assert.AnError)
+	})
+}
+
 func TestCallbackReceiptsRepository_CreateUsesAuditFields(t *testing.T) {
 	var capturedArgs []any
 	db := &shared.MockDBTX{
