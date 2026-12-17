@@ -45,7 +45,7 @@ func orderCols() []string {
 	return []string{
 		"id", "organization_id", "name", "display_name", "user_id",
 		"products", "product_infos",
-		"payment", "price", "currency", "state", "message",
+		"payment", "price", "currency", "status", "message",
 		"payment_url", "trade_no", "coupon_name", "coupon_discount",
 		"idempotency_key",
 		"created_at", "updated_at", "paid_at", "revision",

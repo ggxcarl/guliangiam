@@ -14,21 +14,21 @@ const btOrders = "`orders`"
 // queryGetOrderByID 按主键取订单（系统作用域；HTTP 管理路由必须用 queryGetOrderByIDForOrganization）。
 // 参数：1 个 ? = order id
 const queryGetOrderByID = `
-SELECT id, organization_id, name, display_name, user_id, products, product_infos, payment, price, currency, state, message, payment_url, trade_no, coupon_name, coupon_discount, idempotency_key, created_at, updated_at, paid_at, revision
+SELECT id, organization_id, name, display_name, user_id, products, product_infos, payment, price, currency, status, message, payment_url, trade_no, coupon_name, coupon_discount, idempotency_key, created_at, updated_at, paid_at, revision
 FROM ` + btOrders + `
 WHERE id = ?`
 
 // queryGetOrderByIDForOrganization 按 id + organization_id 取订单；跨租户与不存在统一 NotFound。
 // 参数：2 个 ? = order id, organization_id
 const queryGetOrderByIDForOrganization = `
-SELECT id, organization_id, name, display_name, user_id, products, product_infos, payment, price, currency, state, message, payment_url, trade_no, coupon_name, coupon_discount, idempotency_key, created_at, updated_at, paid_at, revision
+SELECT id, organization_id, name, display_name, user_id, products, product_infos, payment, price, currency, status, message, payment_url, trade_no, coupon_name, coupon_discount, idempotency_key, created_at, updated_at, paid_at, revision
 FROM ` + btOrders + `
 WHERE id = ? AND organization_id = ?`
 
 // queryGetOrderByTradeNo 按 trade_no 取订单。
 // 参数：1 个 ? = trade_no
 const queryGetOrderByTradeNo = `
-SELECT id, organization_id, name, display_name, user_id, products, product_infos, payment, price, currency, state, message, payment_url, trade_no, coupon_name, coupon_discount, idempotency_key, created_at, updated_at, paid_at, revision
+SELECT id, organization_id, name, display_name, user_id, products, product_infos, payment, price, currency, status, message, payment_url, trade_no, coupon_name, coupon_discount, idempotency_key, created_at, updated_at, paid_at, revision
 FROM ` + btOrders + `
 WHERE trade_no = ?`
 
@@ -41,12 +41,12 @@ WHERE trade_no = ?`
 //	- user: CASE WHEN + 实际比较
 //	- state: IS NULL OR state = state
 const queryListOrders = `
-SELECT id, organization_id, name, display_name, user_id, products, product_infos, payment, price, currency, state, message, payment_url, trade_no, coupon_name, coupon_discount, idempotency_key, created_at, updated_at, paid_at, revision
+SELECT id, organization_id, name, display_name, user_id, products, product_infos, payment, price, currency, status, message, payment_url, trade_no, coupon_name, coupon_discount, idempotency_key, created_at, updated_at, paid_at, revision
 FROM ` + btOrders + `
 WHERE (CASE WHEN ? = '' THEN TRUE ELSE organization_id = ? END)
   AND (? = '' OR name LIKE CONCAT('%', ?, '%') OR display_name LIKE CONCAT('%', ?, '%'))
   AND (CASE WHEN ? = '' THEN TRUE ELSE user_id = ? END)
-  AND (? IS NULL OR state = ?)
+  AND (? IS NULL OR status = ?)
 ORDER BY created_at DESC
 LIMIT ? OFFSET ?`
 
@@ -58,12 +58,12 @@ FROM ` + btOrders + `
 WHERE (CASE WHEN ? = '' THEN TRUE ELSE organization_id = ? END)
   AND (? = '' OR name LIKE CONCAT('%', ?, '%') OR display_name LIKE CONCAT('%', ?, '%'))
   AND (CASE WHEN ? = '' THEN TRUE ELSE user_id = ? END)
-  AND (? IS NULL OR state = ?)`
+  AND (? IS NULL OR status = ?)`
 
 // queryInsertOrder 插入订单。
 // 参数顺序：与 INSERT 列严格对齐，21 个 ?。
 const queryInsertOrder = `
-INSERT INTO ` + btOrders + ` (id, organization_id, name, display_name, user_id, products, product_infos, payment, price, currency, state, message, payment_url, trade_no, coupon_name, coupon_discount, idempotency_key, created_at, updated_at, paid_at, revision)
+INSERT INTO ` + btOrders + ` (id, organization_id, name, display_name, user_id, products, product_infos, payment, price, currency, status, message, payment_url, trade_no, coupon_name, coupon_discount, idempotency_key, created_at, updated_at, paid_at, revision)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 // queryUpdateOrder 更新订单（带乐观锁 revision + 租户谓词）。
@@ -75,7 +75,7 @@ SET display_name = ?,
     payment = ?,
     price = ?,
     currency = ?,
-    state = ?,
+    status = ?,
     message = ?,
     payment_url = ?,
     trade_no = ?,
