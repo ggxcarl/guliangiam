@@ -219,7 +219,7 @@ func (s *GatewayService) streamTee(
 				s.logHealthPersistError(acctCtx, resolution.Provider, err)
 			}
 			if ledgerErr == nil {
-				if err := s.incrementCounters(acctCtx, key, resolution, resp); err != nil {
+				if err := s.incrementCounters(acctCtx, key, req.ModelAlias, resolution, resp); err != nil {
 					// 流通道已返回，最终配额计数失败只能显式告警，不能伪装成未调用。
 					slog.ErrorContext(acctCtx, "aigateway stream post-call quota accounting failed",
 						metaOrganizationID, key.OrganizationID, "error_class", string(apperrors.FromError(err).Code), "error", err)
@@ -264,7 +264,7 @@ func (s *GatewayService) streamTee(
 			// exactly once through the same post-call path as successful streams;
 			// otherwise a caller could truncate after usage metadata and evade
 			// API-key TPM/monthly-budget enforcement.
-			if err := s.incrementCounters(acctCtx, key, resolution, resp); err != nil {
+			if err := s.incrementCounters(acctCtx, key, req.ModelAlias, resolution, resp); err != nil {
 				slog.ErrorContext(acctCtx, "aigateway interrupted stream post-call quota accounting failed",
 					metaOrganizationID, key.OrganizationID, "error_class", string(apperrors.FromError(err).Code), "error", err)
 			}
@@ -396,7 +396,7 @@ func (s *GatewayService) execute(ctx context.Context, key *domain.LlmApiKey, ali
 	}
 
 	// ── 成功后递增配额计数器（RPM + 实际 token + 月度成本）──
-	if err := s.incrementCounters(acctCtx, key, resolution, resp); err != nil {
+	if err := s.incrementCounters(acctCtx, key, req.ModelAlias, resolution, resp); err != nil {
 		slog.ErrorContext(acctCtx, "aigateway post-call quota accounting failed",
 			metaOrganizationID, key.OrganizationID, "error_class", string(apperrors.FromError(err).Code), "error", err)
 		return nil, apperrors.WrapUnavailable(err, "upstream completed but quota accounting unavailable")
