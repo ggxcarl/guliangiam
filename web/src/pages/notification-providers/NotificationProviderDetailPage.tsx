@@ -211,7 +211,7 @@ function NotificationProviderDetailContent() {
       }}
       extra={
         <PermissionGuard
-          action="notification-provider:write"
+          action="notification-provider:delete"
           resource="notification-providers"
           fallback={null}
         >

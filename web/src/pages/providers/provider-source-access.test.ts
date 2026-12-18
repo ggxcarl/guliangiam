@@ -38,19 +38,25 @@ describe("provider source permission matrix", () => {
 
   it.each([
     ["unified", "provider:delete"],
-    ["captcha", "captcha-provider:write"],
-    ["notification", "notification-provider:write"],
-    ["face-id", "face-id-provider:write"],
+    ["captcha", "captcha-provider:delete"],
+    ["notification", "notification-provider:delete"],
+    ["face-id", "face-id-provider:delete"],
   ] as const)("maps %s delete to %s", (source, action) => {
     expect(canDeleteProviderSource(checkerFor([action], ALL_RESOURCES), source)).toBe(true);
     expect(canDeleteProviderSource(checkerFor([], ALL_RESOURCES), source)).toBe(false);
   });
 
-  it("requires provider:delete rather than provider:write for unified deletion", () => {
-    expect(canDeleteProviderSource(checkerFor(["provider:write"], ALL_RESOURCES), "unified")).toBe(
-      false,
-    );
-  });
+  it.each([
+    ["unified", "provider:write"],
+    ["captcha", "captcha-provider:write"],
+    ["notification", "notification-provider:write"],
+    ["face-id", "face-id-provider:write"],
+  ] as const)(
+    "requires the delete action for %s: write alone must not reveal delete (UI-016)",
+    (source, action) => {
+      expect(canDeleteProviderSource(checkerFor([action], ALL_RESOURCES), source)).toBe(false);
+    },
+  );
 
   it("uses the dedicated create guard unless Notification explicitly targets unified Push MFA", () => {
     expect(resolveProviderCreatePermission("Captcha")).toMatchObject({

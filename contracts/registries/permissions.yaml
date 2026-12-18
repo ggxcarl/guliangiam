@@ -149,20 +149,20 @@ iam:
     frontend_prefix: "permission"
     scenario: "权限点与 Casbin 策略：GET=read，增删改/批量导入归 write，enforce/batch-enforce 单独登记 enforce；DELETE /permissions/{id} 归 write，无独立 delete 动作"
   captcha-providers:
-    actions: [read, write]
+    actions: [read, write, delete]
     casbin_resource: "captcha-providers"
     frontend_prefix: "captcha-provider"
-    scenario: "安全扩展：验证码供应商配置；GET=read，POST/PUT/DELETE 归 write（路由无独立 delete 动作，前端 action 前缀为单数 captcha-provider）"
+    scenario: "安全扩展：验证码供应商配置；GET=read，POST/PATCH 归 write，DELETE 归 delete（PEP 按 HTTP 方法派生 delete，路由声明 captcha-providers:delete；内置 editor 仅 read/write，operator 经 *:delete 可删，前端 action 前缀为单数 captcha-provider）"
   face-id-providers:
-    actions: [read, write]
+    actions: [read, write, delete]
     casbin_resource: "face-id-providers"
     frontend_prefix: "face-id-provider"
-    scenario: "安全扩展：人脸识别供应商配置；GET=read，POST/PUT/DELETE 归 write（路由无独立 delete 动作，前端 action 前缀为单数 face-id-provider）"
+    scenario: "安全扩展：人脸识别供应商配置；GET=read，POST/PATCH 归 write，DELETE 归 delete（PEP 按 HTTP 方法派生 delete，路由声明 face-id-providers:delete；内置 editor 仅 read/write，operator 经 *:delete 可删，前端 action 前缀为单数 face-id-provider）"
   notification-providers:
-    actions: [read, write]
+    actions: [read, write, delete]
     casbin_resource: "notification-providers"
     frontend_prefix: "notification-provider"
-    scenario: "安全扩展：通知渠道供应商配置；GET=read，POST/PUT/DELETE 归 write（路由无独立 delete 动作，前端 action 前缀为单数 notification-provider）"
+    scenario: "安全扩展：通知渠道供应商配置；GET=read，POST/PATCH 归 write，DELETE 归 delete（PEP 按 HTTP 方法派生 delete，路由声明 notification-providers:delete；内置 editor 仅 read/write，operator 经 *:delete 可删，前端 action 前缀为单数 notification-provider）"
   notifications:
     actions: [read, write]
     casbin_resource: "notifications"

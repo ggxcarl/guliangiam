@@ -81,23 +81,19 @@ func TestSystemReadRequiresExplicitGrantInPermissionProjection(t *testing.T) {
 	}
 }
 
-// 三个安全扩展 provider 的路由 DELETE 均声明为 write（无独立 delete 动作），
-// 管理员回退集不得下发无路由支撑的 :delete，否则前端多出永远无效的权限点。
-func TestAdminPermissionSet_OmitsProviderDeleteKeys(t *testing.T) {
+// UI-016（L6 证据 2026-12-19）：三个安全扩展 provider 的 DELETE 路由声明为
+// <coll>:delete，PEP 对 DELETE 派生 delete 动作；仅持 :write 的 editor 实测
+// 403，持 *:delete 的 operator 实测 DELETE 200。管理员回退集必须下发对应
+// :delete，前端删除守卫（canDeleteProviderSource / 三个详情页 PermissionGuard）
+// 才与运行期强制一致。
+func TestAdminPermissionSet_IncludesProviderDeleteKeys(t *testing.T) {
 	set := adminPermissionSet()
 	for _, key := range []string{
-		"captcha-provider:delete",
-		"notification-provider:delete",
-		"face-id-provider:delete",
+		"captcha-provider:read", "captcha-provider:write", "captcha-provider:delete",
+		"notification-provider:read", "notification-provider:write", "notification-provider:delete",
+		"face-id-provider:read", "face-id-provider:write", "face-id-provider:delete",
 	} {
-		require.NotContains(t, set.Actions, key, "无路由支撑的 key 不应下发: %s", key)
-	}
-	for _, key := range []string{
-		"captcha-provider:read", "captcha-provider:write",
-		"notification-provider:read", "notification-provider:write",
-		"face-id-provider:read", "face-id-provider:write",
-	} {
-		require.Contains(t, set.Actions, key)
+		require.Contains(t, set.Actions, key, "管理员回退集缺少已登记动作: %s", key)
 	}
 }
 

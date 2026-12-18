@@ -98,7 +98,7 @@ describe("ProvidersPage bulk delete selection", () => {
   it("reselects only the failed source:id row after a partial bulk delete", async () => {
     const user = userEvent.setup();
     mockHasAction.mockImplementation(
-      (action) => action === "provider:delete" || action === "captcha-provider:write",
+      (action) => action === "provider:delete" || action === "captcha-provider:delete",
     );
     mockGetUnifiedProviders.mockResolvedValue({
       items: [
@@ -216,9 +216,14 @@ describe("ProvidersPage source permissions", () => {
     expect(mockNavigate).toHaveBeenCalledWith("/providers/new?category=Captcha&source=dedicated");
   });
 
-  it("shows edit/delete only for sources whose write permission the operator has", async () => {
+  it("gates edit on :write and delete on :delete independently (UI-016)", async () => {
+    // Captcha: write+delete → both actions. Notification: write only → edit
+    // without delete (the exact editor-role shape proven by L6: DELETE 403).
     mockHasAction.mockImplementation(
-      (action) => action === "captcha-provider:write" || action === "notification-provider:write",
+      (action) =>
+        action === "captcha-provider:write" ||
+        action === "captcha-provider:delete" ||
+        action === "notification-provider:write",
     );
     renderPage("/providers");
 
@@ -230,6 +235,7 @@ describe("ProvidersPage source permissions", () => {
     expect(within(captchaRow).getByRole("button", { name: "Edit" })).toBeInTheDocument();
     expect(within(captchaRow).getByRole("button", { name: "Delete" })).toBeInTheDocument();
     expect(within(notificationRow).getByRole("button", { name: "Edit" })).toBeInTheDocument();
+    expect(within(notificationRow).queryByRole("button", { name: "Delete" })).toBeNull();
     expect(within(faceRow).queryByRole("button", { name: "Edit" })).toBeNull();
     expect(within(faceRow).queryByRole("button", { name: "Delete" })).toBeNull();
     expect(within(unifiedRow).queryByRole("button", { name: "Edit" })).toBeNull();
@@ -238,7 +244,7 @@ describe("ProvidersPage source permissions", () => {
 
   it("disables selection for rows the operator cannot delete and never sends filtered DELETEs", async () => {
     const user = userEvent.setup();
-    mockHasAction.mockImplementation((action) => action === "captcha-provider:write");
+    mockHasAction.mockImplementation((action) => action === "captcha-provider:delete");
     renderPage("/providers");
 
     const captchaRow = (await screen.findByRole("link", { name: "Captcha" })).closest("tr")!;

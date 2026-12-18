@@ -24,10 +24,16 @@ const SOURCE_WRITE: Record<UnifiedProviderSource, ProviderPermission> = {
 
 const SOURCE_DELETE: Record<UnifiedProviderSource, ProviderPermission> = {
   unified: { action: "provider:delete", resource: "providers" },
-  // Dedicated delete routes are guarded by the same write permission as edit.
-  captcha: SOURCE_WRITE.captcha,
-  notification: SOURCE_WRITE.notification,
-  "face-id": SOURCE_WRITE["face-id"],
+  // Dedicated DELETE routes are enforced by the PEP with the method-derived
+  // delete action (UI-016 L6): an editor holding only :write receives 403
+  // while operator (*:delete) and admin succeed. Gate the UI on :delete so
+  // users do not see a destructive action the API will reject.
+  captcha: { action: "captcha-provider:delete", resource: "captcha-providers" },
+  notification: {
+    action: "notification-provider:delete",
+    resource: "notification-providers",
+  },
+  "face-id": { action: "face-id-provider:delete", resource: "face-id-providers" },
 };
 
 export function providerSourceWritePermission(source: UnifiedProviderSource): ProviderPermission {

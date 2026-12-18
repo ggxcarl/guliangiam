@@ -432,7 +432,7 @@ function ProviderDetailContent() {
               />
             ) : null}
             {!isNew ? (
-              <PermissionGuard action="provider:write" resource="providers" fallback={null}>
+              <PermissionGuard action="provider:delete" resource="providers" fallback={null}>
                 <Popconfirm
                   title={t("deleteConfirm")}
                   description={providerId}

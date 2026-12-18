@@ -475,11 +475,12 @@ func adminPermissionSet() *UserPermissionSet {
 		"aigateway-api-key:read", "aigateway-api-key:write", "aigateway-api-key:delete",
 		"aigateway-quota:read", "aigateway-quota:write", "aigateway-quota:delete",
 		"aigateway-price:read", "aigateway-price:write", "aigateway-price:delete",
-		// Security extensions — DELETE 在每个 routes.go 中都声明为 write，
-		// 因此这里不下发无路由支撑的 :delete。
-		"captcha-provider:read", "captcha-provider:write",
-		"notification-provider:read", "notification-provider:write",
-		"face-id-provider:read", "face-id-provider:write",
+		// Security extensions — 三个专用提供商集合的 DELETE 路由声明为
+		// <coll>:delete，PEP 对 DELETE 也派生 delete 动作（UI-016 L6：
+		// editor 的 :write 被 403，operator 的 *:delete 放行）。
+		"captcha-provider:read", "captcha-provider:write", "captcha-provider:delete",
+		"notification-provider:read", "notification-provider:write", "notification-provider:delete",
+		"face-id-provider:read", "face-id-provider:write", "face-id-provider:delete",
 		"radius-config:read", "radius-config:write", "radius-config:delete",
 		// Gateway servers/sites
 		"server:read", "server:write", "server:delete",

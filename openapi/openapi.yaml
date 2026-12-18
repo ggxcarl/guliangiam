@@ -4685,7 +4685,7 @@ paths:
         - "management: captchaproviders"
       operationId: DeleteCaptchaProvider
       summary: Delete captcha provider
-      x-permission: captcha-providers:write
+      x-permission: captcha-providers:delete
       parameters:
         - name: id
           in: path
@@ -5957,7 +5957,7 @@ paths:
         - "management: faceidproviders"
       operationId: DeleteFaceIdProvider
       summary: Delete face id provider
-      x-permission: face-id-providers:write
+      x-permission: face-id-providers:delete
       parameters:
         - name: id
           in: path
@@ -9460,7 +9460,7 @@ paths:
         - "management: notificationproviders"
       operationId: DeleteNotificationProvider
       summary: Delete notification provider
-      x-permission: notification-providers:write
+      x-permission: notification-providers:delete
       parameters:
         - name: id
           in: path

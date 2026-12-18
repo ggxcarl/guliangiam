@@ -12,7 +12,10 @@ import (
 	"gopkg.in/yaml.v3"
 
 	applicationtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/applications"
+	captchaprovidertransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/captchaproviders"
+	faceidprovidertransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/faceidproviders"
 	groupstransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/groups"
+	notificationprovidertransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/notificationproviders"
 	organizationtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/organizations"
 	providertransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/providers"
 	usertransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/users"
@@ -54,11 +57,14 @@ func TestDeleteRoutePermissionsAlignWithRegistry(t *testing.T) {
 	}
 
 	suites := map[string][]route.Definition{
-		"users":         usertransport.Routes(),
-		"applications":  applicationtransport.Routes(),
-		"organizations": organizationtransport.Routes(),
-		"groups":        groupstransport.Routes(),
-		"providers":     providertransport.Routes(),
+		"users":                  usertransport.Routes(),
+		"applications":           applicationtransport.Routes(),
+		"organizations":          organizationtransport.Routes(),
+		"groups":                 groupstransport.Routes(),
+		"providers":              providertransport.Routes(),
+		"captcha-providers":      captchaprovidertransport.Routes(),
+		"face-id-providers":      faceidprovidertransport.Routes(),
+		"notification-providers": notificationprovidertransport.Routes(),
 	}
 
 	for module, defs := range suites {

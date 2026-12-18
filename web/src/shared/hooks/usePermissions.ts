@@ -228,10 +228,13 @@ export const ADMIN_FULL_PERMISSIONS: UserPermissionSet = {
     // Security extensions
     "captcha-provider:read",
     "captcha-provider:write",
+    "captcha-provider:delete",
     "notification-provider:read",
     "notification-provider:write",
+    "notification-provider:delete",
     "face-id-provider:read",
     "face-id-provider:write",
+    "face-id-provider:delete",
     "radius-config:read",
     "radius-config:write",
     "radius-config:delete",
