@@ -76,3 +76,48 @@ export function shouldPreserveLegacyValue(
 ): boolean {
   return Boolean(legacyRaw) && !touched;
 }
+
+export type ProfileOption = { label: string; value: string };
+export type ProfileOptionTranslator = (key: string, options?: Record<string, unknown>) => string;
+
+/**
+ * 自助 `/account` 与管理用户详情共用同一组资料选项，避免两处对同一存储字段
+ * 给出不同可选值（此前自助语言只有 en/zh/ja/ko，管理端写入的 zh-CN/zh-TW 等
+ * 在自助 Select 中无法匹配；性别也缺少 unknown）。
+ */
+export function getProfileGenderOptions(t: ProfileOptionTranslator): ProfileOption[] {
+  return [
+    { label: t("resource:user.genderMale"), value: "male" },
+    { label: t("resource:user.genderFemale"), value: "female" },
+    { label: t("resource:user.genderOther"), value: "other" },
+    { label: t("resource:user.genderUnknown"), value: "unknown" },
+  ];
+}
+
+export function getProfileLanguageOptions(t: ProfileOptionTranslator): ProfileOption[] {
+  return [
+    { label: t("resource:user.langEnglish"), value: "en" },
+    { label: t("resource:user.langChineseSimplified"), value: "zh-CN" },
+    { label: t("resource:user.langChineseTraditional"), value: "zh-TW" },
+    { label: t("resource:user.langJapanese"), value: "ja" },
+    { label: t("resource:user.langKorean"), value: "ko" },
+    { label: t("resource:user.langFrench"), value: "fr" },
+    { label: t("resource:user.langGerman"), value: "de" },
+    { label: t("resource:user.langSpanish"), value: "es" },
+  ];
+}
+
+/**
+ * 历史资料可能保存 `zh`（i18n 旧口径）或不在当前清单中的语言代码。Select 对
+ * 未知 value 会直接显示原始代码且无法再次选中；追加一个只读兼容选项，保证
+ * 回显完整，操作者可显式切换到规范值。
+ */
+export function withLegacyProfileOption(
+  options: ProfileOption[],
+  currentValue: unknown,
+  legacyLabel: (value: string) => string = (value) => value,
+): ProfileOption[] {
+  if (typeof currentValue !== "string" || !currentValue) return options;
+  if (options.some((option) => option.value === currentValue)) return options;
+  return [...options, { label: legacyLabel(currentValue), value: currentValue }];
+}

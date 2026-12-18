@@ -8,7 +8,12 @@ import type { AccountItem } from "@/shared/api/iam/organization";
 import type { UseMutationResult } from "@tanstack/react-query";
 import { CountryCodeSelect } from "@/shared/ui/CountryCodeSelect";
 import { normalizeIsoCountryCode, toDialCode } from "@/shared/ui/country-data";
-import { toPhoneFieldValue } from "@/features/profile/profile-values";
+import {
+  getProfileGenderOptions,
+  getProfileLanguageOptions,
+  toPhoneFieldValue,
+  withLegacyProfileOption,
+} from "@/features/profile/profile-values";
 import { clearTouchedFields } from "@/features/profile/profile-sync";
 import { FormSection } from "@/shared/ui/FormSection";
 import { isHttpError } from "@/shared/api/http";
@@ -45,9 +50,13 @@ export function AccountProfileSection({
   const { t } = useTranslation("resource");
   const { t: tc } = useTranslation("common");
   const watchedCountryCode = Form.useWatch("countryCode", profileForm) as string | undefined;
+  const watchedLanguage = Form.useWatch("language", profileForm);
+  const watchedGender = Form.useWatch("gender", profileForm);
   const legacyCountryCodeRef = useRef<string | null>(null);
   const countryChangedByUserRef = useRef(false);
   const dialCode = toDialCode(watchedCountryCode ?? "");
+  const languageOptions = withLegacyProfileOption(getProfileLanguageOptions(tc), watchedLanguage);
+  const genderOptions = withLegacyProfileOption(getProfileGenderOptions(t), watchedGender);
   const itemsMap = useAccountItems({ accountItems, viewerRole: "self" });
   const isDisabled = (fieldName: string) => isFieldDisabled(itemsMap, fieldName, accountItemsError);
 
@@ -88,6 +97,8 @@ export function AccountProfileSection({
       gender: profile.gender ?? "",
       birthday: profile.birthday ?? "",
       bio: profile.bio ?? "",
+      homepage: profile.homepage ?? profile.websiteUrl ?? "",
+      education: profile.education ?? "",
       language: profile.language ?? "",
     });
     clearTouchedFields(profileForm, [
@@ -100,6 +111,8 @@ export function AccountProfileSection({
       "gender",
       "birthday",
       "bio",
+      "homepage",
+      "education",
       "language",
     ]);
   }, [user, profileForm]);
@@ -228,12 +241,9 @@ export function AccountProfileSection({
               <Select
                 allowClear
                 placeholder={t("account.selectGender")}
+                options={genderOptions}
                 disabled={isDisabled("Gender")}
-              >
-                <Select.Option value="male">{t("user.genderMale")}</Select.Option>
-                <Select.Option value="female">{t("user.genderFemale")}</Select.Option>
-                <Select.Option value="other">{t("user.genderOther")}</Select.Option>
-              </Select>
+              />
             </Form.Item>
           )}
           {isFieldVisible(itemsMap, "Birthday") && (
@@ -250,18 +260,38 @@ export function AccountProfileSection({
               <Input.TextArea rows={3} disabled={isDisabled("Bio")} />
             </Form.Item>
           )}
+          {isFieldVisible(itemsMap, "Homepage") && (
+            <Form.Item
+              label={t("user.homepage")}
+              name="homepage"
+              rules={withPattern(
+                [{ type: "url", message: tc("form.invalidUrl", "Please enter a valid URL") }],
+                "Homepage",
+              )}
+            >
+              <Input placeholder="https://example.com" disabled={isDisabled("Homepage")} />
+            </Form.Item>
+          )}
+          {isFieldVisible(itemsMap, "Education") && (
+            <Form.Item
+              label={t("user.education")}
+              name="education"
+              rules={withPattern([], "Education")}
+            >
+              <Input
+                placeholder={t("user.placeholder.education")}
+                disabled={isDisabled("Education")}
+              />
+            </Form.Item>
+          )}
           {isFieldVisible(itemsMap, "Language") && (
             <Form.Item label={tc("language")} name="language">
               <Select
                 allowClear
                 placeholder={t("account.selectLanguage")}
+                options={languageOptions}
                 disabled={isDisabled("Language")}
-              >
-                <Select.Option value="en">English</Select.Option>
-                <Select.Option value="zh">{tc("lang.zhCN", "Chinese")}</Select.Option>
-                <Select.Option value="ja">{tc("lang.ja", "Japanese")}</Select.Option>
-                <Select.Option value="ko">한국어</Select.Option>
-              </Select>
+              />
             </Form.Item>
           )}
         </FormSection>

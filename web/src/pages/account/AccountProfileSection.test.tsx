@@ -508,6 +508,42 @@ describe("AccountProfileSection", () => {
     expect(payload).not.toHaveProperty("countryCode");
   });
 
+  it("populates and submits homepage/education shared with the admin profile", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined);
+    const profileUser = {
+      ...mockUser,
+      profile: {
+        ...mockUser.profile,
+        homepage: "https://example.com/me",
+        education: "Example University",
+        language: "zh-CN",
+      },
+    };
+    render(<TestWrapper user={profileUser} mutationOverrides={{ mutateAsync }} />, {
+      wrapper: createWrapper(),
+    });
+
+    const homepage = await screen.findByRole("textbox", { name: /user\.homepage/i });
+    const education = screen.getByRole("textbox", { name: /user\.education/i });
+    await waitFor(() => {
+      expect(homepage).toHaveValue("https://example.com/me");
+      expect(education).toHaveValue("Example University");
+    });
+
+    await user.clear(education);
+    await user.type(education, "Updated University");
+    fireEvent.click(screen.getByRole("button", { name: /account\.saveChanges/i }));
+
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+    const payload = mutateAsync.mock.calls[0][0] as UpdateUserProfilePayload;
+    expect(payload.homepage).toBe("https://example.com/me");
+    expect(payload.education).toBe("Updated University");
+    expect(payload.language).toBe("zh-CN");
+    expect(payload.email).toBeUndefined();
+    expect(payload.phone).toBeUndefined();
+  });
+
   it("preserves an unparseable legacy birthday instead of converting it to an empty value", async () => {
     const mutateAsync = vi
       .fn<(...args: unknown[]) => Promise<unknown>>()

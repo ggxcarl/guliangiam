@@ -2,10 +2,13 @@ import dayjs from "dayjs";
 import { describe, expect, it } from "vitest";
 import {
   formatBirthdayForAPI,
+  getProfileGenderOptions,
+  getProfileLanguageOptions,
   shouldPreserveLegacyValue,
   toBirthdayFieldValue,
   toCountryFieldValue,
   toPhoneFieldValue,
+  withLegacyProfileOption,
 } from "./profile-values";
 
 describe("profile value compatibility", () => {
@@ -45,5 +48,34 @@ describe("profile value compatibility", () => {
       legacyRaw: "not-a-date",
     });
     expect(formatBirthdayForAPI(undefined)).toBe("");
+  });
+});
+
+describe("shared profile select options", () => {
+  const t = (key: string) => key;
+
+  it("offers the same full language catalog for self-service and admin forms", () => {
+    const values = getProfileLanguageOptions(t).map((option) => option.value);
+    expect(values).toEqual(["en", "zh-CN", "zh-TW", "ja", "ko", "fr", "de", "es"]);
+  });
+
+  it("includes unknown gender so a stored value is never unrepresentable", () => {
+    expect(getProfileGenderOptions(t).map((option) => option.value)).toEqual([
+      "male",
+      "female",
+      "other",
+      "unknown",
+    ]);
+  });
+
+  it("appends legacy language values that are absent from the current catalog", () => {
+    const options = getProfileLanguageOptions(t);
+    const extended = withLegacyProfileOption(options, "zh");
+    expect(extended.at(-1)).toEqual({ label: "zh", value: "zh" });
+    expect(extended).toHaveLength(options.length + 1);
+    // Existing canonical values and empty values do not add duplicates.
+    expect(withLegacyProfileOption(options, "zh-CN")).toBe(options);
+    expect(withLegacyProfileOption(options, "")).toBe(options);
+    expect(withLegacyProfileOption(options, null)).toBe(options);
   });
 });

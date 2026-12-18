@@ -5,7 +5,11 @@ import { CountryCodeSelect } from "@/shared/ui/CountryCodeSelect";
 import { getGenderOptions, getLanguageOptions } from "./types";
 import type { CustomPropertyRow } from "./types";
 import type { CustomAttributeDefinition } from "@/shared/api/iam/user";
-import { toBirthdayFieldValue, toCountryFieldValue } from "@/features/profile/profile-values";
+import {
+  toBirthdayFieldValue,
+  toCountryFieldValue,
+  withLegacyProfileOption,
+} from "@/features/profile/profile-values";
 
 interface UserProfileTabProps {
   customProperties: CustomPropertyRow[];
@@ -25,6 +29,8 @@ export default function UserProfileTab({
   const { t } = useTranslation();
   const watchedCountryCode = Form.useWatch("countryCode");
   const watchedBirthday = Form.useWatch("birthday");
+  const watchedLanguage = Form.useWatch("language");
+  const watchedGender = Form.useWatch("gender");
   const storedCountryCode = typeof watchedCountryCode === "string" ? watchedCountryCode : "";
   const storedBirthday =
     typeof watchedBirthday === "string"
@@ -38,7 +44,8 @@ export default function UserProfileTab({
 
   // i18n-aware option constants
   const GENDER_OPTIONS = getGenderOptions(t);
-  const LANGUAGE_OPTIONS = getLanguageOptions(t);
+  const LANGUAGE_OPTIONS = withLegacyProfileOption(getLanguageOptions(t), watchedLanguage);
+  const genderOptions = withLegacyProfileOption(GENDER_OPTIONS, watchedGender);
 
   return (
     <>
@@ -98,7 +105,7 @@ export default function UserProfileTab({
       <Row gutter={16}>
         <Col span={12}>
           <Form.Item label={t("resource:user.gender")} name="gender">
-            <Select options={GENDER_OPTIONS} allowClear disabled={readOnly} />
+            <Select options={genderOptions} allowClear disabled={readOnly} />
           </Form.Item>
         </Col>
         <Col span={12}>
