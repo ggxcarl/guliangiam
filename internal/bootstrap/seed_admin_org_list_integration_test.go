@@ -87,7 +87,7 @@ func TestSeedAdminSeesOrganizationList_Integration(t *testing.T) {
 	csrf := primeCSRFCookie(t, client, server.URL)
 	loginAsSeedAdmin(t, client, server.URL, csrf)
 	changeReq, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/auth/password/change", bytes.NewReader(mustJSON(t, map[string]string{
-		"oldPassword": "Guliang@2026",
+		"oldPassword": "Guliang@Dev2026",
 		"newPassword": "P1-Verify-2026!",
 	})))
 	require.NoError(t, err)
@@ -152,7 +152,7 @@ func loginAsSeedAdmin(t *testing.T, client *http.Client, baseURL, csrf string) {
 		"applicationId":    "01a0ea76-0c00-7000-8000-000000000002",
 		"organizationSlug": "built-in",
 		"username":         "admin",
-		"password":         "Guliang@2026", // 开发引导哨兵口令（AGENTS.md §3）
+		"password":         "Guliang@Dev2026", // 开发引导哨兵口令（AGENTS.md §3）
 	})
 	require.NoError(t, err)
 

@@ -364,7 +364,7 @@ describe("useSignupPageController 发码与注册的弹框人机门", () => {
     act(() => {
       result.current.onFinish({
         username: "alice",
-        password: "Guliang@2026",
+        password: "Guliang@Dev2026",
         email: "user@example.com",
         verificationCode: "123456",
       });
@@ -415,7 +415,7 @@ describe("useSignupPageController 发码与注册的弹框人机门", () => {
     await waitFor(() => expect(result.current.application?.name).toBe("my-app"));
     const values = {
       username: "alice",
-      password: "Guliang@2026",
+      password: "Guliang@Dev2026",
       email: "user@example.com",
       verificationCode: "123456",
     };

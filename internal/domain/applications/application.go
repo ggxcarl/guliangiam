@@ -217,11 +217,17 @@ func (p *ProviderItem) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// SigninAllowed reports whether the application currently permits interactive
-// and delegated sign-in/token issuance. An empty status is accepted for legacy
-// rows; the console status vocabulary is active/inactive.
+// TokensAllowed reports whether the application itself is active. An empty
+// status is accepted for legacy rows; the console vocabulary is active/inactive.
+func (a Application) TokensAllowed() bool {
+	return !strings.EqualFold(strings.TrimSpace(a.Status), "inactive")
+}
+
+// SigninAllowed additionally honors the interactive sign-in kill switch.
+// Help define disableSignin as blocking new sign-ins through the app while
+// leaving existing tokens and API access to their own policies.
 func (a Application) SigninAllowed() bool {
-	return !a.DisableSignin && !strings.EqualFold(strings.TrimSpace(a.Status), "inactive")
+	return !a.DisableSignin && a.TokensAllowed()
 }
 
 func (a Application) CaptchaSigninVisible() bool {

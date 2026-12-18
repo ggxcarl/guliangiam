@@ -76,6 +76,8 @@ func TestApplicationSigninAllowed(t *testing.T) {
 	assert.True(t, (Application{}).SigninAllowed(), "legacy empty status remains accepted")
 	assert.False(t, (Application{Status: "inactive"}).SigninAllowed())
 	assert.False(t, (Application{DisableSignin: true}).SigninAllowed())
+	assert.False(t, (Application{Status: "inactive"}).TokensAllowed())
+	assert.True(t, (Application{DisableSignin: true}).TokensAllowed(), "sign-in kill switch does not deactivate machine/token grants")
 }
 
 func TestApplication_DisableSignin(t *testing.T) {

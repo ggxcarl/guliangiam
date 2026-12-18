@@ -95,6 +95,9 @@ func (s *Service) DeviceAuthorize(ctx context.Context, command DeviceAuthorizeCo
 		s.persistClientAuthMismatchAudit(ctx, authErr)
 		return nil, authErr
 	}
+	if !application.SigninAllowed() {
+		return nil, newDeviceProtocolError(deviceErrorAccessDenied, "application sign-in is disabled")
+	}
 	if !containsString(application.GrantTypes, deviceCodeGrantType) {
 		return nil, newDeviceProtocolError(deviceErrorAccessDenied, "device_code grant is not enabled for this client")
 	}
@@ -384,8 +387,8 @@ func (s *Service) authenticateDeviceClient(ctx context.Context, clientID string,
 	if application == nil {
 		return nil, invalidClientCredentials()
 	}
-	if !application.SigninAllowed() {
-		return nil, newDeviceProtocolError(deviceErrorAccessDenied, "application sign-in is disabled")
+	if !application.TokensAllowed() {
+		return nil, newDeviceProtocolError(deviceErrorAccessDenied, "application is inactive")
 	}
 	return application, nil
 }

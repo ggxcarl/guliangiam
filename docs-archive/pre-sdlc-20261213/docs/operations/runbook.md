@@ -218,7 +218,7 @@ go run ./cmd/migrate up --seed -dsn "$POSTGRES_DSN"
 
 隔离库自动化回归：按脚本头部用法同时提供 `DATABASE_URL`（维护连接）、`APP_DATABASE_URL`（非 superuser 服务连接）、`MIGRATION_DATABASE_URL`（非 superuser 迁移连接）与 `MIGRATION_DATABASE_ROLE`，并设置 `ALLOW_SCHEMA_RESET=1 bash scripts/dev/verify_startup_scenarios.sh`；`APP_DATABASE_ROLE` 可选，提供时脚本仅在该隔离库内授予测试所需权限。覆盖空库拒绝、已初始化库跳过、仅重放、重放+导入四种组合。
 
-**开发引导口令**：dev 可不注入 `BOOTSTRAP_ADMIN_PASSWORD`：导入种子（服务启动参数 `-seed`，或 `go run ./cmd/migrate up --seed`）后，首次登录使用种子写入的哨兵凭据（`admin` / `Guliang@2026`，详见 `AGENTS.md` §3），登录后必须立即改密；未导入种子时不会写入任何管理员凭据。staging/production 必须由 Secret 注入 `BOOTSTRAP_ADMIN_PASSWORD`（策略要求），其中 `APP_ENV=production` 时执行器检测到哨兵会强制拒绝迁移，staging 为策略约束、代码不拦截。
+**开发引导口令**：dev 可不注入 `BOOTSTRAP_ADMIN_PASSWORD`：导入种子（服务启动参数 `-seed`，或 `go run ./cmd/migrate up --seed`）后，首次登录使用种子写入的哨兵凭据（`admin` / `Guliang@Dev2026`，详见 `AGENTS.md` §3），登录后必须立即改密；未导入种子时不会写入任何管理员凭据。staging/production 必须由 Secret 注入 `BOOTSTRAP_ADMIN_PASSWORD`（策略要求），其中 `APP_ENV=production` 时执行器检测到哨兵会强制拒绝迁移，staging 为策略约束、代码不拦截。
 
 ## 8. 本地静态分析工具链（golangci-lint / goimports）
 

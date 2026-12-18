@@ -453,12 +453,11 @@ func TestService_RefreshAccessToken_Success(t *testing.T) {
 	}
 }
 
-func TestService_RefreshAccessToken_ApplicationSigninDisabled(t *testing.T) {
+func TestService_RefreshAccessToken_InactiveApplication(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		app  *applications.Application
 	}{
-		{name: "disable signin", app: &applications.Application{ID: "app-1", OrganizationID: "org-1", DisableSignin: true}},
 		{name: "inactive", app: &applications.Application{ID: "app-1", OrganizationID: "org-1", Status: "inactive"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

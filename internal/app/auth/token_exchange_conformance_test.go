@@ -110,25 +110,16 @@ func TestTokenExchange_RejectsForeignSubjectToken(t *testing.T) {
 	}
 }
 
-func TestTokenExchange_DisabledCallerIsRejectedBeforeSubjectValidation(t *testing.T) {
-	for _, inactive := range []bool{false, true} {
-		t.Run(map[bool]string{false: "signin disabled", true: "inactive"}[inactive], func(t *testing.T) {
-			service, _ := exchangeTestService(t)
-			uow := service.UOW.(*serviceTestUnitOfWork)
-			caller := uow.loginTestUnitOfWork.appRepo.byClientID[exchangeCallerClientID]
-			if inactive {
-				caller.Status = "inactive"
-			} else {
-				caller.DisableSignin = true
-			}
+func TestTokenExchange_InactiveCallerIsRejectedBeforeSubjectValidation(t *testing.T) {
+	service, _ := exchangeTestService(t)
+	uow := service.UOW.(*serviceTestUnitOfWork)
+	uow.loginTestUnitOfWork.appRepo.byClientID[exchangeCallerClientID].Status = "inactive"
 
-			_, err := service.GetTokenExchangeToken(context.Background(), exchangeCommand(nil))
-			require.Error(t, err)
-			var protocolErr interface{ ProtocolCode() string }
-			require.ErrorAs(t, err, &protocolErr)
-			require.Equal(t, "invalid_grant", protocolErr.ProtocolCode())
-		})
-	}
+	_, err := service.GetTokenExchangeToken(context.Background(), exchangeCommand(nil))
+	require.Error(t, err)
+	var protocolErr interface{ ProtocolCode() string }
+	require.ErrorAs(t, err, &protocolErr)
+	require.Equal(t, "invalid_grant", protocolErr.ProtocolCode())
 }
 
 func TestTokenExchange_RequiresClientAuthentication(t *testing.T) {

@@ -179,25 +179,31 @@ func deviceProtocolCode(t *testing.T, err error) string {
 	return protocolErr.ProtocolCode()
 }
 
-func TestDeviceToken_DisabledApplicationIsRejected(t *testing.T) {
-	for _, inactive := range []bool{false, true} {
-		t.Run(map[bool]string{false: "signin disabled", true: "inactive"}[inactive], func(t *testing.T) {
-			entry := deviceTestEntry(nil)
-			service, repo := newDeviceTestService(t, entry)
-			uow := service.UOW.(*serviceTestUnitOfWork)
-			app := uow.loginTestUnitOfWork.appRepo.byClientID["device-client"]
-			if inactive {
-				app.Status = "inactive"
-			} else {
-				app.DisableSignin = true
-			}
+func TestDeviceToken_InactiveApplicationIsRejected(t *testing.T) {
+	entry := deviceTestEntry(nil)
+	service, repo := newDeviceTestService(t, entry)
+	uow := service.UOW.(*serviceTestUnitOfWork)
+	uow.loginTestUnitOfWork.appRepo.byClientID["device-client"].Status = "inactive"
 
-			err := devicePoll(&service)
-			require.Equal(t, "access_denied", deviceProtocolCode(t, err))
-			assert.Zero(t, repo.consumeCalls, "rejected disabled app must not consume the device code")
-			assert.Empty(t, repo.deleted, "rejected disabled app must not delete the device code")
-		})
-	}
+	err := devicePoll(&service)
+	require.Equal(t, "access_denied", deviceProtocolCode(t, err))
+	assert.Zero(t, repo.consumeCalls, "rejected inactive app must not consume the device code")
+	assert.Empty(t, repo.deleted, "rejected inactive app must not delete the device code")
+}
+
+func TestDeviceAuthorize_DisableSigninBlocksNewFlowButNotPolling(t *testing.T) {
+	entry := deviceTestEntry(nil)
+	service, _ := newDeviceTestService(t, entry)
+	uow := service.UOW.(*serviceTestUnitOfWork)
+	uow.loginTestUnitOfWork.appRepo.byClientID["device-client"].DisableSignin = true
+
+	_, err := service.DeviceAuthorize(context.Background(), DeviceAuthorizeCommand{ClientID: "device-client"})
+	require.Equal(t, "access_denied", deviceProtocolCode(t, err))
+
+	// An already-issued device code is an existing grant; disableSignin does
+	// not revoke it, and polling remains governed by token/application state.
+	err = devicePoll(&service)
+	require.NotEqual(t, "access_denied", deviceProtocolCode(t, err))
 }
 
 func TestDeviceToken_SlowDownWhenPollingTooFast(t *testing.T) {

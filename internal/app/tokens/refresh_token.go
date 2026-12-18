@@ -107,7 +107,7 @@ func (s *Service) RefreshAccessToken(ctx context.Context, command RefreshAccessT
 		if err != nil {
 			return err
 		}
-		if application == nil || !application.SigninAllowed() {
+		if application == nil || !application.TokensAllowed() {
 			// Disabling sign-in or marking the application inactive must also
 			// stop already-issued refresh grants before any token is rotated.
 			return apperrors.NewInvalidArgument("refresh token is invalid or expired")

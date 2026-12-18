@@ -445,7 +445,7 @@ func (s *Service) resolveTokenExchangeCaller(ctx context.Context, command GetTok
 		if authErr := s.authenticateProtocolClient(ctx, tx, material, application, command.TokenEndpointURL); authErr != nil {
 			return authErr
 		}
-		if !application.SigninAllowed() {
+		if !application.TokensAllowed() {
 			return newInvalidGrantError("application is not allowed to exchange tokens")
 		}
 		caller = &tokenExchangeCaller{

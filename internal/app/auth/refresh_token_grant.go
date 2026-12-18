@@ -96,7 +96,7 @@ func (s *Service) ExchangeRefreshToken(ctx context.Context, command ExchangeRefr
 	if err != nil {
 		return nil, err
 	}
-	if !app.SigninAllowed() {
+	if !app.TokensAllowed() {
 		return nil, newInvalidGrantError("application sign-in is disabled")
 	}
 	if !containsString(app.GrantTypes, oauthRefreshToken) {

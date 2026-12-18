@@ -70,7 +70,7 @@ If the seed data and default administrator initialization are used without a cus
 | Item | Local development value |
 |---|---|
 | Username | `admin` |
-| Password | `Guliang@2026` |
+| Password | `Guliang@Dev2026` |
 | Required action | Change the password at first sign-in |
 
 The development sentinel is forbidden in staging and production. To preserve local data, stop the stack with `docker compose down`; do not add `-v` unless you intentionally delete the Compose volumes.

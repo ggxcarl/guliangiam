@@ -242,7 +242,7 @@ func (s *Service) authenticateApplicationClient(ctx context.Context, tx appuow.U
 	if application == nil {
 		return nil, invalidClientCredentials()
 	}
-	if !application.SigninAllowed() {
+	if !application.TokensAllowed() {
 		return nil, newClientCredentialsProtocolError(http.StatusBadRequest, "unauthorized_client", "application is not allowed to request tokens")
 	}
 	if !application.IsConfidential() {
