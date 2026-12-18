@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -17,6 +16,12 @@ import (
 
 // KeycloakSyncer syncs users and groups from Keycloak.
 type KeycloakSyncer struct{}
+
+// keycloakHTTPClient is replaceable in tests; production keeps SSRF/dial/redirect
+// protection and timeouts from ssrf.SafeHTTPClient.
+var keycloakHTTPClient = func(timeout time.Duration) *http.Client {
+	return ssrf.SafeHTTPClient(timeout)
+}
 
 // keycloakTokenResponse represents the response from Keycloak token endpoint.
 type keycloakTokenResponse struct {
@@ -72,16 +77,16 @@ func (s *KeycloakSyncer) getKeycloakAccessToken(ctx context.Context, config *Syn
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	client := ssrf.SafeHTTPClient(10 * time.Second)
+	client := keycloakHTTPClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", apperrors.WrapInternalf(err, "keycloak syncer get token")
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readSyncerBody(resp.Body)
 	if err != nil {
-		return "", apperrors.WrapInternalf(err, "keycloak syncer read token response")
+		return "", apperrors.Wrapf(apperrors.CodeUnavailable, err, "keycloak: read response body")
 	}
 
 	var tokenResp keycloakTokenResponse
@@ -253,14 +258,14 @@ func (s *KeycloakSyncer) listUsers(ctx context.Context, token, adminURL string, 
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
 
-		client := ssrf.SafeHTTPClient(30 * time.Second)
+		client := keycloakHTTPClient(30 * time.Second)
 		resp, err := client.Do(req)
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("keycloak user list request: %v", err))
 			break
 		}
 
-		body, err := io.ReadAll(resp.Body)
+		body, err := readSyncerBody(resp.Body)
 		resp.Body.Close()
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("keycloak read user list response: %v", err))
@@ -325,14 +330,14 @@ func (s *KeycloakSyncer) listGroups(ctx context.Context, token, adminURL string,
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
 
-		client := ssrf.SafeHTTPClient(30 * time.Second)
+		client := keycloakHTTPClient(30 * time.Second)
 		resp, err := client.Do(req)
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("keycloak group list request: %v", err))
 			break
 		}
 
-		body, err := io.ReadAll(resp.Body)
+		body, err := readSyncerBody(resp.Body)
 		resp.Body.Close()
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("keycloak read group list response: %v", err))

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -17,6 +16,12 @@ import (
 
 // GoogleSyncer syncs users and groups from Google Workspace.
 type GoogleSyncer struct{}
+
+// googleHTTPClient is replaceable in tests; production keeps SSRF/dial/redirect
+// protection and timeouts from ssrf.SafeHTTPClient.
+var googleHTTPClient = func(timeout time.Duration) *http.Client {
+	return ssrf.SafeHTTPClient(timeout)
+}
 
 // googleTokenResponse represents the response from Google OAuth2 token endpoint.
 type googleTokenResponse struct {
@@ -91,16 +96,16 @@ func (s *GoogleSyncer) getGoogleAccessToken(ctx context.Context, config *SyncerC
 	}
 	req.Header.Set("Content-Type", "application/json")
 
-	client := ssrf.SafeHTTPClient(10 * time.Second)
+	client := googleHTTPClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", apperrors.WrapInternalf(err, "google syncer get token")
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readSyncerBody(resp.Body)
 	if err != nil {
-		return "", apperrors.WrapInternalf(err, "google syncer read token response")
+		return "", apperrors.Wrapf(apperrors.CodeUnavailable, err, "google: read response body")
 	}
 
 	var tokenResp googleTokenResponse
@@ -313,14 +318,14 @@ func fetchGooglePages[T any](
 		}
 		req.Header.Set("Authorization", "Bearer "+token)
 
-		client := ssrf.SafeHTTPClient(30 * time.Second)
+		client := googleHTTPClient(30 * time.Second)
 		resp, err := client.Do(req)
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("google %s list request: %v", kind, err))
 			break
 		}
 
-		body, err := io.ReadAll(resp.Body)
+		body, err := readSyncerBody(resp.Body)
 		resp.Body.Close()
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("google read %s list response: %v", kind, err))

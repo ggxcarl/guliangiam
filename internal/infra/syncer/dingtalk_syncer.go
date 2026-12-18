@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -152,9 +151,9 @@ func (s *DingTalkSyncer) getDingTalkOAuthToken(ctx context.Context, config *Sync
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readSyncerBody(resp.Body)
 	if err != nil {
-		return "", true, apperrors.WrapInternalf(err, "dingtalk syncer read oauth token response")
+		return "", true, apperrors.Wrapf(apperrors.CodeUnavailable, err, "dingtalk: read response body")
 	}
 
 	var tokenResp dingTalkOAuthTokenResponse
@@ -201,9 +200,9 @@ func (s *DingTalkSyncer) getDingTalkLegacyToken(ctx context.Context, config *Syn
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readSyncerBody(resp.Body)
 	if err != nil {
-		return "", apperrors.WrapInternalf(err, "dingtalk syncer read token response")
+		return "", apperrors.Wrapf(apperrors.CodeUnavailable, err, "dingtalk: read response body")
 	}
 
 	var tokenResp dingTalkTokenResponse
@@ -447,7 +446,7 @@ func (s *DingTalkSyncer) listDepartments(ctx context.Context, token string, conf
 			break
 		}
 
-		body, err := io.ReadAll(resp.Body)
+		body, err := readSyncerBody(resp.Body)
 		resp.Body.Close()
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("dingtalk read dept list response: %v", err))
@@ -552,7 +551,7 @@ func (s *DingTalkSyncer) listDepartmentUsers(ctx context.Context, token string, 
 			break
 		}
 
-		body, err := io.ReadAll(resp.Body)
+		body, err := readSyncerBody(resp.Body)
 		resp.Body.Close()
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("dingtalk read user list response: %v", err))

@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -17,6 +16,12 @@ import (
 
 // AzureADSyncer syncs users and groups from Azure Active Directory (Microsoft Entra ID).
 type AzureADSyncer struct{}
+
+// azureADHTTPClient is replaceable in tests; production keeps SSRF/dial/redirect
+// protection and timeouts from ssrf.SafeHTTPClient.
+var azureADHTTPClient = func(timeout time.Duration) *http.Client {
+	return ssrf.SafeHTTPClient(timeout)
+}
 
 // azureADTokenResponse represents the response from Microsoft OAuth2 token endpoint.
 type azureADTokenResponse struct {
@@ -57,16 +62,16 @@ func (s *AzureADSyncer) getAzureADAccessToken(ctx context.Context, config *Synce
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	client := ssrf.SafeHTTPClient(10 * time.Second)
+	client := azureADHTTPClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", apperrors.WrapInternalf(err, "azuread syncer get token")
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readSyncerBody(resp.Body)
 	if err != nil {
-		return "", apperrors.WrapInternalf(err, "azuread syncer read token response")
+		return "", apperrors.Wrapf(apperrors.CodeUnavailable, err, "azuread: read response body")
 	}
 
 	var tokenResp azureADTokenResponse
@@ -259,14 +264,14 @@ func fetchAzureADPages[T any](ctx context.Context, token, nextURL, kind string) 
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
 
-		client := ssrf.SafeHTTPClient(30 * time.Second)
+		client := azureADHTTPClient(30 * time.Second)
 		resp, err := client.Do(req)
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("azuread %s list request: %v", kind, err))
 			break
 		}
 
-		body, err := io.ReadAll(resp.Body)
+		body, err := readSyncerBody(resp.Body)
 		resp.Body.Close()
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("azuread read %s list response: %v", kind, err))

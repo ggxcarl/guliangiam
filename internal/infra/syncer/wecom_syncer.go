@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"time"
@@ -16,6 +15,12 @@ import (
 
 // WeComSyncer syncs users and groups from WeCom (WeChat Work).
 type WeComSyncer struct{}
+
+// wecomHTTPClient is replaceable in tests; production keeps SSRF/dial/redirect
+// protection and timeouts from ssrf.SafeHTTPClient.
+var wecomHTTPClient = func(timeout time.Duration) *http.Client {
+	return ssrf.SafeHTTPClient(timeout)
+}
 
 // weComTokenResponse represents the response from WeCom gettoken API.
 type weComTokenResponse struct {
@@ -77,16 +82,16 @@ func (s *WeComSyncer) getWeComAccessToken(ctx context.Context, config *SyncerCon
 		return "", apperrors.WrapInternalf(err, "wecom syncer create token request")
 	}
 
-	client := ssrf.SafeHTTPClient(10 * time.Second)
+	client := wecomHTTPClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", apperrors.WrapInternalf(err, "wecom syncer get token")
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readSyncerBody(resp.Body)
 	if err != nil {
-		return "", apperrors.WrapInternalf(err, "wecom syncer read token response")
+		return "", apperrors.Wrapf(apperrors.CodeUnavailable, err, "wecom: read response body")
 	}
 
 	var tokenResp weComTokenResponse
@@ -316,14 +321,14 @@ func (s *WeComSyncer) listDepartments(ctx context.Context, token string, config 
 		return allDepts, errors
 	}
 
-	client := ssrf.SafeHTTPClient(10 * time.Second)
+	client := wecomHTTPClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		errors = append(errors, fmt.Sprintf("wecom dept list request: %v", err))
 		return allDepts, errors
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readSyncerBody(resp.Body)
 	resp.Body.Close()
 	if err != nil {
 		errors = append(errors, fmt.Sprintf("wecom read dept list response: %v", err))
@@ -396,14 +401,14 @@ func (s *WeComSyncer) listDepartmentUsers(ctx context.Context, token string, con
 		return allUsers, errors
 	}
 
-	client := ssrf.SafeHTTPClient(10 * time.Second)
+	client := wecomHTTPClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		errors = append(errors, fmt.Sprintf("wecom user list request: %v", err))
 		return allUsers, errors
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readSyncerBody(resp.Body)
 	resp.Body.Close()
 	if err != nil {
 		errors = append(errors, fmt.Sprintf("wecom read user list response: %v", err))

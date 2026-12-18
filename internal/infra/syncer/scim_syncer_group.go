@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 
@@ -34,12 +33,17 @@ func (s *SCIMSyncer) CreateGroup(ctx context.Context, config *SyncerConfig, grou
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusCreated {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := readSyncerBody(resp.Body)
 		return nil, apperrors.NewInternalf("scim create group HTTP error: status=%d, body=%s", resp.StatusCode, string(respBody))
 	}
 
+	rawBody, err := readSyncerBody(resp.Body)
+	if err != nil {
+		return nil, apperrors.Wrapf(apperrors.CodeUnavailable, err, "scim: read response body")
+	}
+
 	var created scimGroup
-	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+	if err := json.Unmarshal(rawBody, &created); err != nil {
 		return nil, apperrors.WrapInternalf(err, "scim decode created group")
 	}
 
@@ -70,12 +74,17 @@ func (s *SCIMSyncer) ReplaceGroup(ctx context.Context, config *SyncerConfig, gro
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := readSyncerBody(resp.Body)
 		return nil, apperrors.NewInternalf("scim replace group HTTP error: status=%d, body=%s", resp.StatusCode, string(respBody))
 	}
 
+	rawBody, err := readSyncerBody(resp.Body)
+	if err != nil {
+		return nil, apperrors.Wrapf(apperrors.CodeUnavailable, err, "scim: read response body")
+	}
+
 	var updated scimGroup
-	if err := json.NewDecoder(resp.Body).Decode(&updated); err != nil {
+	if err := json.Unmarshal(rawBody, &updated); err != nil {
 		return nil, apperrors.WrapInternalf(err, "scim decode updated group")
 	}
 
@@ -110,7 +119,7 @@ func (s *SCIMSyncer) PatchGroup(ctx context.Context, config *SyncerConfig, group
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := readSyncerBody(resp.Body)
 		return apperrors.NewInternalf("scim patch group HTTP error: status=%d, body=%s", resp.StatusCode, string(respBody))
 	}
 

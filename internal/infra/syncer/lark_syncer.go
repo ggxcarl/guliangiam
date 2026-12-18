@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -147,9 +146,9 @@ func (s *LarkSyncer) getLarkOAuthToken(ctx context.Context, config *SyncerConfig
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readSyncerBody(resp.Body)
 	if err != nil {
-		return "", true, apperrors.WrapInternalf(err, "lark syncer read oauth token response")
+		return "", true, apperrors.Wrapf(apperrors.CodeUnavailable, err, "lark: read response body")
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", true, apperrors.NewInternalf("lark syncer oauth token endpoint status %d", resp.StatusCode)
@@ -200,9 +199,9 @@ func (s *LarkSyncer) getLarkLegacyToken(ctx context.Context, config *SyncerConfi
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readSyncerBody(resp.Body)
 	if err != nil {
-		return "", apperrors.WrapInternalf(err, "lark syncer read token response")
+		return "", apperrors.Wrapf(apperrors.CodeUnavailable, err, "lark: read response body")
 	}
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return "", apperrors.NewInternalf("lark syncer token endpoint status %d", resp.StatusCode)
@@ -452,7 +451,7 @@ func (s *LarkSyncer) listDepartments(ctx context.Context, token string, config *
 			break
 		}
 
-		body, err := io.ReadAll(resp.Body)
+		body, err := readSyncerBody(resp.Body)
 		resp.Body.Close()
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("lark read dept list response: %v", err))
@@ -551,7 +550,7 @@ func (s *LarkSyncer) listDepartmentUsers(ctx context.Context, token string, conf
 			break
 		}
 
-		body, err := io.ReadAll(resp.Body)
+		body, err := readSyncerBody(resp.Body)
 		resp.Body.Close()
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("lark read user list response: %v", err))

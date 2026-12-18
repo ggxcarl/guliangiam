@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -20,6 +19,12 @@ import (
 
 // AWSIAMSyncer syncs users and groups from AWS IAM.
 type AWSIAMSyncer struct{}
+
+// awsIAMHTTPClient is replaceable in tests; production keeps SSRF/dial/redirect
+// protection and timeouts from ssrf.SafeHTTPClient.
+var awsIAMHTTPClient = func(timeout time.Duration) *http.Client {
+	return ssrf.SafeHTTPClient(timeout)
+}
 
 // awsIAMListUsersResponse represents the response from AWS IAM ListUsers API.
 type awsIAMListUsersResponse struct {
@@ -149,7 +154,7 @@ func (s *AWSIAMSyncer) TestConnection(ctx context.Context, config *SyncerConfig)
 		return apperrors.WrapInternalf(err, "awsiam test connection sign request")
 	}
 
-	client := ssrf.SafeHTTPClient(10 * time.Second)
+	client := awsIAMHTTPClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return apperrors.WrapInternalf(err, "awsiam test connection request")
@@ -157,7 +162,7 @@ func (s *AWSIAMSyncer) TestConnection(ctx context.Context, config *SyncerConfig)
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := readSyncerBody(resp.Body)
 		return apperrors.NewInternalf("awsiam test connection HTTP error: status=%d, body=%s", resp.StatusCode, string(body))
 	}
 
@@ -258,14 +263,14 @@ func fetchAWSIAMPages[T any](
 			break
 		}
 
-		client := ssrf.SafeHTTPClient(30 * time.Second)
+		client := awsIAMHTTPClient(30 * time.Second)
 		resp, err := client.Do(req)
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("awsiam list %s request: %v", kind, err))
 			break
 		}
 
-		body, err := io.ReadAll(resp.Body)
+		body, err := readSyncerBody(resp.Body)
 		resp.Body.Close()
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("awsiam read list %s response: %v", kind, err))
