@@ -31,7 +31,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { logoutSession, ssoLogout } from "@/shared/api/iam/auth";
+import { performAppLogout } from "./logout-flow";
 import { exitImpersonationSession } from "@/shared/api/iam/user";
 import { getOrganizations, getOrganization } from "@/shared/api/iam/organization";
 import { useSessionStore } from "@/features/session/session-store";
@@ -259,43 +259,9 @@ export function AppShell() {
   }, [organization?.faviconUrl, organization?.displayName]);
 
   const logoutMutation = useMutation({
-    mutationFn: async () => {
-      await logoutSession();
-      // Perform SSO front-channel logout: open each app's logout URL in a hidden iframe.
-      try {
-        const result = await ssoLogout();
-        if (result.logoutUrls && result.logoutUrls.length > 0) {
-          await Promise.all(
-            result.logoutUrls.map(
-              (url) =>
-                new Promise<void>((resolve) => {
-                  const iframe = document.createElement("iframe");
-                  iframe.style.display = "none";
-                  iframe.src = url;
-                  iframe.onload = () => {
-                    document.body.removeChild(iframe);
-                    resolve();
-                  };
-                  iframe.onerror = () => {
-                    document.body.removeChild(iframe);
-                    resolve();
-                  };
-                  // Timeout fallback: remove iframe after 5s.
-                  setTimeout(() => {
-                    if (iframe.parentNode) {
-                      document.body.removeChild(iframe);
-                    }
-                    resolve();
-                  }, 5000);
-                  document.body.appendChild(iframe);
-                }),
-            ),
-          );
-        }
-      } catch {
-        // SSO logout is best-effort; don't block the main logout flow.
-      }
-    },
+    // FS-011：必须在会话销毁前调用需认证的 /auth/sso-logout 取 front-channel
+    // 登出 URL，再执行本地 logout；SSO 发现/广播在编排模块内 best-effort。
+    mutationFn: () => performAppLogout(),
     onSettled: () => {
       // Always forget the local session state — regardless of whether the
       // server acknowledged the logout (CSRF expiry, network error, ...).
