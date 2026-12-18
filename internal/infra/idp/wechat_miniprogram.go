@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 // WeChatMiniProgramProvider implements WeChat MiniProgram login (code2session flow).
@@ -109,7 +109,7 @@ func (p *WeChatMiniProgramProvider) GetSessionByCode(ctx context.Context, jsCode
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxOAuthResponseBodyBytes)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "read session response")
 	}
