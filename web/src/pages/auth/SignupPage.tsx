@@ -122,7 +122,13 @@ export default function SignupPage() {
                 复用同一张题必然被服务端拒绝）。 */}
 
             <CaptchaChallengeModal gate={sendGate} />
-            <CaptchaChallengeModal gate={submitGate} />
+            {/* UI-013：提交门不是发码门，确认键/说明必须表达「验证后提交注册」，
+                避免复用发码文案让用户误以为还要发送/收取验证码。 */}
+            <CaptchaChallengeModal
+              gate={submitGate}
+              okText={t("auth:signup")}
+              hint={t("auth:captchaGateSubmitHint")}
+            />
             <Form.Item>
               <Button
                 type="primary"
