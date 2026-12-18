@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import type { Rule } from "antd/es/form";
 import type { AccountItem } from "@/shared/api/iam/organization";
 
 type FieldPermission = {
@@ -77,6 +78,51 @@ export function isFieldDisabled(
 export function getFieldRegex(map: AccountItemsMap, fieldName: string): string | undefined {
   if (!map || Object.keys(map).length === 0) return undefined;
   return map[fieldName]?.regex;
+}
+
+type AccountItemRuleOptions = {
+  message?: string;
+  /** Normalize non-string form values (for example Dayjs) before regex test. */
+  normalize?: (value: unknown) => unknown;
+};
+
+/**
+ * Append the organization-provided regex rule to a field's baseline rules.
+ * Invalid historical regexes are ignored so a bad settings row cannot lock
+ * every form; empty values stay optional unless baseline rules require them.
+ */
+export function buildAccountItemRules(
+  map: AccountItemsMap,
+  fieldName: string,
+  baselineRules: Rule[] = [],
+  options: AccountItemRuleOptions = {},
+): Rule[] {
+  const source = getFieldRegex(map, fieldName);
+  if (!source) return baselineRules;
+
+  let pattern: RegExp;
+  try {
+    pattern = new RegExp(source);
+  } catch {
+    return baselineRules;
+  }
+
+  const message = options.message ?? "Value does not match the required pattern";
+  if (options.normalize) {
+    const normalize = options.normalize;
+    return [
+      ...baselineRules,
+      {
+        validator: async (_rule: unknown, value: unknown) => {
+          const normalized = normalize(value);
+          if (normalized === undefined || normalized === null || normalized === "") return;
+          if (!pattern.test(String(normalized))) throw new Error(message);
+        },
+      },
+    ] as Rule[];
+  }
+
+  return [...baselineRules, { pattern, message }];
 }
 
 // ─── Dynamic Tab helpers ────────────────────────────────────────

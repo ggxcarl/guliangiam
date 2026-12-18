@@ -1,4 +1,5 @@
 import { Alert, Card, Col, DatePicker, Form, Input, Row, Select } from "antd";
+import type { Rule } from "antd/es/form";
 import { useTranslation } from "react-i18next";
 import PropertyTable from "@/shared/ui/PropertyTable";
 import { CountryCodeSelect } from "@/shared/ui/CountryCodeSelect";
@@ -6,10 +7,17 @@ import { getGenderOptions, getLanguageOptions } from "./types";
 import type { CustomPropertyRow } from "./types";
 import type { CustomAttributeDefinition } from "@/shared/api/iam/user";
 import {
+  formatBirthdayForAPI,
   toBirthdayFieldValue,
   toCountryFieldValue,
   withLegacyProfileOption,
 } from "@/features/profile/profile-values";
+import {
+  buildAccountItemRules,
+  isFieldDisabled,
+  isFieldVisible,
+  type AccountItemsMap,
+} from "@/features/account-items/useAccountItems";
 
 interface UserProfileTabProps {
   customProperties: CustomPropertyRow[];
@@ -18,6 +26,8 @@ interface UserProfileTabProps {
   definitions?: CustomAttributeDefinition[];
   /** 无 users:write 时整页只读：控件禁用，避免「能输入但存不进去」。 */
   readOnly?: boolean;
+  /** 组织账户项的可见/禁用/正则规则；缺省配置时保持字段全开。 */
+  fieldPermissions?: AccountItemsMap;
 }
 
 export default function UserProfileTab({
@@ -25,6 +35,7 @@ export default function UserProfileTab({
   onCustomPropertiesChange,
   definitions,
   readOnly = false,
+  fieldPermissions = {},
 }: UserProfileTabProps) {
   const { t } = useTranslation();
   const watchedCountryCode = Form.useWatch("countryCode");
@@ -41,6 +52,19 @@ export default function UserProfileTab({
   const legacyCountry = toCountryFieldValue(storedCountryCode);
   const birthdayValue = toBirthdayFieldValue(storedBirthday);
   const legacyBirthday = birthdayValue.legacyRaw;
+  const fp = fieldPermissions;
+  const fieldDisabled = (fieldName: string) => readOnly || isFieldDisabled(fp, fieldName);
+  const fieldRules = (fieldName: string, baseline: Rule[] = []) =>
+    buildAccountItemRules(fp, fieldName, baseline, {
+      message: t("resource:form.invalidFormat"),
+    });
+
+  // DatePicker stores a Dayjs value; the account-item regex applies to the
+  // canonical YYYY-MM-DD string rather than the object's default coercion.
+  const birthdayRules = buildAccountItemRules(fp, "Birthday", [], {
+    message: t("resource:form.invalidFormat"),
+    normalize: (value) => formatBirthdayForAPI(value),
+  });
 
   // i18n-aware option constants
   const GENDER_OPTIONS = getGenderOptions(t);
@@ -50,41 +74,62 @@ export default function UserProfileTab({
   return (
     <>
       <Row gutter={16}>
-        <Col span={12}>
-          <Form.Item
-            label={t("resource:user.homepage")}
-            name="homepage"
-            rules={[{ type: "url", message: t("common:form.invalidUrl") }]}
-          >
-            <Input placeholder="https://example.com" disabled={readOnly} />
-          </Form.Item>
-        </Col>
-        <Col span={12}>
-          <Form.Item label={t("resource:user.education")} name="education">
-            <Input placeholder={t("resource:user.placeholder.education")} disabled={readOnly} />
-          </Form.Item>
-        </Col>
+        {isFieldVisible(fp, "Homepage") && (
+          <Col xs={24} sm={12}>
+            <Form.Item
+              label={t("resource:user.homepage")}
+              name="homepage"
+              rules={fieldRules("Homepage", [
+                { type: "url", message: t("common:form.invalidUrl") },
+              ])}
+            >
+              <Input placeholder="https://example.com" disabled={fieldDisabled("Homepage")} />
+            </Form.Item>
+          </Col>
+        )}
+        {isFieldVisible(fp, "Education") && (
+          <Col xs={24} sm={12}>
+            <Form.Item
+              label={t("resource:user.education")}
+              name="education"
+              rules={fieldRules("Education")}
+            >
+              <Input
+                placeholder={t("resource:user.placeholder.education")}
+                disabled={fieldDisabled("Education")}
+              />
+            </Form.Item>
+          </Col>
+        )}
       </Row>
       <Row gutter={16}>
-        <Col span={12}>
-          <Form.Item label={t("language")} name="language">
-            <Select options={LANGUAGE_OPTIONS} allowClear disabled={readOnly} />
-          </Form.Item>
-        </Col>
-        <Col span={12}>
-          <Form.Item label={t("resource:user.countryCode")} name="countryCode">
-            <CountryCodeSelect
-              style={{ width: "100%" }}
-              disabled={readOnly}
-              id="user-profile-country-code"
-              ariaLabel={t("resource:user.countryCode")}
-              legacyValue={legacyCountry.legacyRaw}
-            />
-          </Form.Item>
-        </Col>
+        {isFieldVisible(fp, "Language") && (
+          <Col xs={24} sm={12}>
+            <Form.Item label={t("language")} name="language" rules={fieldRules("Language")}>
+              <Select options={LANGUAGE_OPTIONS} allowClear disabled={fieldDisabled("Language")} />
+            </Form.Item>
+          </Col>
+        )}
+        {isFieldVisible(fp, "Country/Region") && (
+          <Col xs={24} sm={12}>
+            <Form.Item
+              label={t("resource:user.countryCode")}
+              name="countryCode"
+              rules={fieldRules("Country/Region")}
+            >
+              <CountryCodeSelect
+                style={{ width: "100%" }}
+                disabled={fieldDisabled("Country/Region")}
+                id="user-profile-country-code"
+                ariaLabel={t("resource:user.countryCode")}
+                legacyValue={legacyCountry.legacyRaw}
+              />
+            </Form.Item>
+          </Col>
+        )}
       </Row>
       <Row gutter={16}>
-        <Col span={12}>
+        <Col xs={24} sm={12}>
           <Form.Item
             label={t("resource:user.province", "Province / State")}
             name="region"
@@ -96,54 +141,75 @@ export default function UserProfileTab({
             <Input disabled={readOnly} />
           </Form.Item>
         </Col>
-        <Col span={12}>
-          <Form.Item label={t("resource:user.location")} name="location">
-            <Input disabled={readOnly} />
-          </Form.Item>
-        </Col>
+        {isFieldVisible(fp, "Location") && (
+          <Col xs={24} sm={12}>
+            <Form.Item
+              label={t("resource:user.location")}
+              name="location"
+              rules={fieldRules("Location")}
+            >
+              <Input disabled={fieldDisabled("Location")} />
+            </Form.Item>
+          </Col>
+        )}
       </Row>
       <Row gutter={16}>
-        <Col span={12}>
-          <Form.Item label={t("resource:user.gender")} name="gender">
-            <Select options={genderOptions} allowClear disabled={readOnly} />
-          </Form.Item>
-        </Col>
-        <Col span={12}>
-          <Form.Item
-            label={t("resource:user.birthday")}
-            name="birthday"
-            getValueProps={(v) => {
-              if (v && typeof v === "object" && typeof v.isValid === "function") {
-                return { value: v.isValid() ? v : undefined };
-              }
-              const parsed = toBirthdayFieldValue(v);
-              return { value: parsed.value };
-            }}
-          >
-            <DatePicker format="YYYY-MM-DD" style={{ width: "100%" }} disabled={readOnly} />
-          </Form.Item>
-          {legacyBirthday && (
-            <Alert
-              type="warning"
-              showIcon
-              style={{ marginTop: -8, marginBottom: 16 }}
-              title={t("resource:user.unrecognizedBirthday", "Unrecognized date value: {{value}}", {
-                value: legacyBirthday,
-              })}
-              description={t(
-                "resource:user.unrecognizedBirthdayHint",
-                "Select a valid date before saving. The birthday column is a DATE; if this value came from stored data, it also requires a data-integrity investigation.",
-              )}
-            />
-          )}
-        </Col>
+        {isFieldVisible(fp, "Gender") && (
+          <Col xs={24} sm={12}>
+            <Form.Item label={t("resource:user.gender")} name="gender" rules={fieldRules("Gender")}>
+              <Select options={genderOptions} allowClear disabled={fieldDisabled("Gender")} />
+            </Form.Item>
+          </Col>
+        )}
+        {isFieldVisible(fp, "Birthday") && (
+          <Col xs={24} sm={12}>
+            <Form.Item
+              label={t("resource:user.birthday")}
+              name="birthday"
+              rules={birthdayRules}
+              getValueProps={(v) => {
+                if (v && typeof v === "object" && typeof v.isValid === "function") {
+                  return { value: v.isValid() ? v : undefined };
+                }
+                const parsed = toBirthdayFieldValue(v);
+                return { value: parsed.value };
+              }}
+            >
+              <DatePicker
+                format="YYYY-MM-DD"
+                style={{ width: "100%" }}
+                disabled={fieldDisabled("Birthday")}
+              />
+            </Form.Item>
+            {legacyBirthday && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginTop: -8, marginBottom: 16 }}
+                title={t(
+                  "resource:user.unrecognizedBirthday",
+                  "Unrecognized date value: {{value}}",
+                  {
+                    value: legacyBirthday,
+                  },
+                )}
+                description={t(
+                  "resource:user.unrecognizedBirthdayHint",
+                  "Select a valid date before saving. The birthday column is a DATE; if this value came from stored data, it also requires a data-integrity investigation.",
+                )}
+              />
+            )}
+          </Col>
+        )}
       </Row>
       <Row gutter={16}>
-        <Col span={24}>
-          <Form.Item label={t("resource:user.bio")} name="bio">
-            <Input.TextArea rows={2} disabled={readOnly} />
-          </Form.Item>
-        </Col>
+        {isFieldVisible(fp, "Bio") && (
+          <Col span={24}>
+            <Form.Item label={t("resource:user.bio")} name="bio" rules={fieldRules("Bio")}>
+              <Input.TextArea rows={2} disabled={fieldDisabled("Bio")} />
+            </Form.Item>
+          </Col>
+        )}
       </Row>
 
       <Card

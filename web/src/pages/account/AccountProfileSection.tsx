@@ -22,7 +22,7 @@ import {
   useAccountItems,
   isFieldVisible,
   isFieldDisabled,
-  getFieldRegex,
+  buildAccountItemRules,
 } from "@/features/account-items/useAccountItems";
 
 type AccountProfileSectionProps = {
@@ -60,21 +60,11 @@ export function AccountProfileSection({
   const itemsMap = useAccountItems({ accountItems, viewerRole: "self" });
   const isDisabled = (fieldName: string) => isFieldDisabled(itemsMap, fieldName, accountItemsError);
 
-  // 组织配置的 regex 应用到表单校验；历史脏数据里的非法表达式安全忽略。
-  const withPattern = (rules: Rule[], itemName: string): Rule[] => {
-    const source = getFieldRegex(itemsMap, itemName);
-    if (!source) return rules;
-    let pattern: RegExp;
-    try {
-      pattern = new RegExp(source);
-    } catch {
-      return rules;
-    }
-    return [
-      ...rules,
-      { pattern, message: tc("form.patternInvalid", "Value does not match the required pattern") },
-    ];
-  };
+  // 组织配置的 regex 应用到表单校验；非法表达式由共享 helper 安全忽略。
+  const withPattern = (rules: Rule[], itemName: string): Rule[] =>
+    buildAccountItemRules(itemsMap, itemName, rules, {
+      message: tc("form.patternInvalid", "Value does not match the required pattern"),
+    });
 
   useEffect(() => {
     if (!user) return;
@@ -237,7 +227,7 @@ export function AccountProfileSection({
             </Form.Item>
           )}
           {isFieldVisible(itemsMap, "Gender") && (
-            <Form.Item label={t("user.gender")} name="gender">
+            <Form.Item label={t("user.gender")} name="gender" rules={withPattern([], "Gender")}>
               <Select
                 allowClear
                 placeholder={t("account.selectGender")}
@@ -285,7 +275,7 @@ export function AccountProfileSection({
             </Form.Item>
           )}
           {isFieldVisible(itemsMap, "Language") && (
-            <Form.Item label={tc("language")} name="language">
+            <Form.Item label={tc("language")} name="language" rules={withPattern([], "Language")}>
               <Select
                 allowClear
                 placeholder={t("account.selectLanguage")}
