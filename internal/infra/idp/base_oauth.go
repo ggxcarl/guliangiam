@@ -10,10 +10,15 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
+
+// maxOAuthResponseBodyBytes bounds identity-provider JSON responses. IdP
+// token/user endpoints are compact JSON; discovery/JWKS use their own limits.
+const maxOAuthResponseBodyBytes int64 = 1 << 20
 
 // BaseOAuthProvider provides a generic OAuth2 implementation that specific
 // providers can embed and customize by overriding methods.
@@ -94,7 +99,7 @@ func (p *BaseOAuthProvider) requestJSON(ctx context.Context, method, rawURL stri
 	}
 	defer resp.Body.Close()
 
-	data, err := io.ReadAll(resp.Body)
+	data, err := httpbody.ReadLimited(resp.Body, maxOAuthResponseBodyBytes)
 	if err != nil {
 		return nil, resp.StatusCode, apperrors.WrapInternalf(err, "read response")
 	}
@@ -174,7 +179,7 @@ func (p *BaseOAuthProvider) ExchangeCode(ctx context.Context, code string) (*OAu
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxOAuthResponseBodyBytes)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "read token response")
 	}
@@ -260,7 +265,7 @@ func (p *BaseOAuthProvider) GetUserInfo(ctx context.Context, token *OAuthToken) 
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxOAuthResponseBodyBytes)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "read user info response")
 	}
