@@ -8,18 +8,23 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 	platformjwks "github.com/guliangiam/guliangiam/internal/platform/jwks"
 	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
 const oidcWellKnownPath = "/.well-known/openid-configuration"
+
+// maxOIDCDiscoveryResponseBodyBytes caps the OIDC discovery document. Real
+// providers publish a few KiB; the bound prevents a compromised issuer
+// endpoint from streaming unbounded data during login.
+const maxOIDCDiscoveryResponseBodyBytes int64 = 1 << 20
 
 // oidcDiscoveryTTL bounds how long a discovered document is reused. It is a
 // variable so tests can shorten it.
@@ -238,7 +243,7 @@ func fetchOIDCDiscovery(ctx context.Context, issuer string) (*oidcDiscoveryDocum
 		return nil, apperrors.NewUnavailablef("OIDC discovery failed (status %d)", response.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	body, err := httpbody.ReadLimited(response.Body, maxOIDCDiscoveryResponseBodyBytes)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "read OIDC discovery document")
 	}
