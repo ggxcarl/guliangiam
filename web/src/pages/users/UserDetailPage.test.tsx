@@ -333,6 +333,36 @@ describe("UserDetailPage session query contract", () => {
   });
 });
 
+describe("UserDetailPage snapshot reconciliation (UI-011)", () => {
+  it("adopts a clean refetched snapshot without render-phase AntD store updates", async () => {
+    // UI-011: reconciling a fresh user object into the shared AntD form during
+    // render made React warn "Cannot update a component (InternalFormItem)
+    // while rendering a different component (UserDetailPage)". The warning
+    // only fires once fields are mounted, i.e. on a post-load refetch.
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const { queryClient } = renderPage();
+      const externalId = await screen.findByLabelText("resource:user.externalId");
+      await waitFor(() => expect(externalId).toHaveValue("ext-1"));
+
+      await act(async () => {
+        queryClient.setQueryData(["user", "path", "built-in", "alice"], {
+          ...buildUser(),
+          externalId: "ext-refetched",
+          revision: 4,
+        });
+      });
+      await waitFor(() => expect(externalId).toHaveValue("ext-refetched"));
+
+      const renderedMessages = consoleError.mock.calls.flat().map(String).join("\n");
+      expect(renderedMessages).not.toContain("Cannot update a component");
+      expect(renderedMessages).not.toContain("Cannot update during an existing state transition");
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+});
+
 describe("UserDetailPage basic/account save", () => {
   it("saves the basic tab through PATCH then PUT and invalidates user caches", async () => {
     const user = userEvent.setup();

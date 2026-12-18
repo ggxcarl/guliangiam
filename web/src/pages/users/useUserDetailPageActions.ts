@@ -7,7 +7,7 @@
  *
  * 所有分支、提示文案、失效 query key 与默认值均与原实现保持一致。
  */
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useState } from "react";
 import { App } from "antd";
 import type { FormInstance } from "antd";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -237,6 +237,16 @@ export function useUserDetailPageActions({
     NonNullable<ProfileFormValues["properties"]>
   >([]);
   const [syncedUser, setSyncedUser] = useState<typeof user>(undefined);
+  // The AntD form is an external store: the reconciliation block below only
+  // decides the snapshot to adopt and stores the command here. A layout effect
+  // replays it after commit (UI-011), so form subscribers are never updated
+  // while UserDetailPage is still rendering.
+  type PendingFormSyncValues = Parameters<FormInstance<UserDetailFormValues>["setFieldsValue"]>[0];
+  const [formSyncRequest, setFormSyncRequest] = useState<{
+    reset: boolean;
+    values: PendingFormSyncValues;
+    touchedNames: string[];
+  } | null>(null);
   // A later save stage failed after earlier stages committed. Refreshing the
   // aggregate is still necessary for revision/list caches, but replaying any
   // refresh snapshot into the form would erase the failed stage's unsaved
@@ -352,22 +362,35 @@ export function useUserDetailPageActions({
   // Sync every editable field from user data into the single page form.
   // Profile values are a subset of the user form values, so a shallow merge is
   // enough and keeps last-fetch data authoritative after each refetch.
-  // Form and non-Form snapshots are adopted together in the render-phase
-  // block below. Doing this only for a new user object avoids replaying the
-  // form when a Form-external draft changes local state.
+  // The reconciliation decision and non-Form state adoption happen in this
+  // render-phase block; the actual AntD store writes are queued and flushed by
+  // the layout effect below (UI-011). Doing this only for a new user object
+  // avoids replaying the form when a Form-external draft changes local state.
 
   // Sync sub-resource arrays, custom properties and identities from user data.
-  // These run during render (React's documented alternative to syncing external
-  // data into state from an effect), so no extra render pass is triggered.
+  // These own-state adjustments run during render (React's documented
+  // alternative to syncing external data into state from an effect), so no
+  // extra render pass is triggered.
   if (user && user !== syncedUser) {
     const userChanged = syncedUser?.id !== user.id;
     setSyncedUser(user);
+    // At most one form reconciliation command per incoming user object; the
+    // later clean-snapshot branch replaces the route-change command when it
+    // reaches the same decision.
+    let formWrite: {
+      reset: boolean;
+      values: PendingFormSyncValues;
+      touchedNames: string[];
+    } | null = null;
     if (userChanged) {
       // Route reuse must never preserve user A's touched fields or drafts for B.
-      form.resetFields();
+      // The form reset/write itself runs in the post-commit layout effect.
       const nextValues = { ...buildUserFormValues(user), ...buildProfileFormValues(user) };
-      form.setFieldsValue(nextValues);
-      clearTouchedFields(form, Object.keys(nextValues));
+      formWrite = {
+        reset: true,
+        values: nextValues,
+        touchedNames: Object.keys(nextValues),
+      };
       setFormBaselineUser(user);
       setExternalSyncUserId(undefined);
       setPreservedSubresourcesFor(undefined);
@@ -423,8 +446,11 @@ export function useUserDetailPageActions({
     }
     if (!preserveDraft && !staleSnapshot) {
       const values = { ...buildUserFormValues(user), ...buildProfileFormValues(user) };
-      form.setFieldsValue(values);
-      clearTouchedFields(form, Object.keys(values));
+      formWrite = {
+        reset: userChanged,
+        values,
+        touchedNames: Object.keys(values),
+      };
       setFormBaselineUser(user);
       setExternalSyncUserId(undefined);
       setAcceptNextSnapshotFor(undefined);
@@ -443,7 +469,19 @@ export function useUserDetailPageActions({
       setIdentities(buildIdentities(user));
       if (preserveSubresources) setPreservedSubresourcesFor(undefined);
     }
+    if (formWrite) setFormSyncRequest(formWrite);
   }
+
+  // Replay the reconciled snapshot into the AntD store only after commit.
+  // Layout timing keeps adopted values settled before paint and before
+  // discrete user events / `act()` assertions observe the form; the effect
+  // only touches the external form, so it never cascades component state.
+  useLayoutEffect(() => {
+    if (!formSyncRequest) return;
+    if (formSyncRequest.reset) form.resetFields();
+    form.setFieldsValue(formSyncRequest.values);
+    clearTouchedFields(form, formSyncRequest.touchedNames);
+  }, [form, formSyncRequest]);
 
   // ─── Mutations ─────────────────────────────────────────────
 
