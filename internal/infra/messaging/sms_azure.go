@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -13,6 +12,7 @@ import (
 	ssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 func NewAzureACSsmsSender(connectionString, fromNumber string) *AzureACSsmsSender {
@@ -84,7 +84,7 @@ func (s *AzureACSsmsSender) Send(ctx context.Context, phone, code string) error 
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := httpbody.ReadLimited(resp.Body, maxMessagingResponseBodyBytes)
 	if err != nil {
 		return apperrors.WrapInternalf(err, "azure acs sms read response")
 	}
