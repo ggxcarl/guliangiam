@@ -1840,6 +1840,121 @@ a {
   overflow-x: auto;
 }
 
+/* ── Auth journey refinement (AUTH-UI-001) ──
+   只作用于真实登录/注册与应用定制预览共用的 .login-content 壳；
+   整页自定义 HTML 在更外层提前返回，不会被这套默认样式污染。 */
+.login-content .login-panel {
+  border-color: color-mix(in srgb, var(--gl-color-primary) 14%, var(--gl-shell-border));
+  box-shadow:
+    var(--gl-shadow-lg),
+    inset 0 1px 0 rgb(255 255 255 / 6%);
+}
+
+.login-content .gl-auth-form__heading {
+  gap: var(--gl-space-2);
+  margin-bottom: var(--gl-space-1);
+}
+
+.login-content .gl-auth-form__title {
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+
+.login-content .gl-auth-form__subtitle {
+  color: var(--gl-color-text-secondary);
+  text-wrap: pretty;
+}
+
+.login-content .login-form .ant-form-item {
+  margin-bottom: 18px;
+}
+
+.login-content .login-form .ant-input,
+.login-content .login-form .ant-input-affix-wrapper,
+.login-content .login-form .ant-input-number,
+.login-content .login-form .ant-select .ant-select-selector {
+  border-radius: var(--gl-radius-md);
+}
+
+.login-content .login-form .ant-input-affix-wrapper,
+.login-content .login-form input.ant-input {
+  min-block-size: 40px;
+}
+
+.login-content .login-form .ant-input-affix-wrapper {
+  padding-block: 0;
+}
+
+.login-content .login-form .ant-input-affix-wrapper input.ant-input {
+  min-block-size: 0;
+}
+
+.login-content .login-form .ant-btn-primary {
+  min-height: 40px;
+  font-weight: var(--gl-font-weight-semibold);
+  box-shadow: 0 12px 26px color-mix(in srgb, var(--gl-color-primary) 24%, transparent);
+}
+
+.login-content .ant-tabs-tab {
+  padding-block: 10px;
+}
+
+.login-content .ant-tabs-ink-bar {
+  height: 3px;
+  border-radius: var(--gl-radius-full);
+}
+
+.login-content .ant-checkbox-wrapper {
+  border-radius: var(--gl-radius-sm);
+}
+
+.login-content .ant-checkbox-input:focus-visible ~ .ant-checkbox-inner {
+  outline: 2px solid var(--gl-color-primary);
+  outline-offset: 2px;
+}
+
+@media (max-width: 768px), (pointer: coarse) {
+  .login-content .ant-tabs-tab {
+    min-block-size: 44px;
+    padding-inline: var(--gl-space-4);
+  }
+
+  .login-content .ant-checkbox-wrapper {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gl-space-2);
+    min-block-size: 44px;
+    padding-inline: var(--gl-space-1);
+  }
+
+  .login-content .login-form .ant-btn {
+    min-block-size: 44px;
+  }
+
+  .login-content .login-form .ant-input,
+  .login-content .login-form .ant-input-affix-wrapper,
+  .login-content .login-form .ant-select .ant-select-selector {
+    min-block-size: 44px;
+  }
+
+  .login-content .login-form .ant-select .ant-select-selector {
+    align-items: center;
+    padding-block: 0;
+  }
+
+  .login-content .login-form .ant-input-affix-wrapper .ant-input {
+    min-block-size: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-content .login-panel,
+  .login-content .ant-tabs-tab,
+  .login-content .login-form .ant-btn {
+    transition: none !important;
+  }
+}
+
 /* ── Auth Pages (gl-auth-* system) ── */
 .gl-standalone-page {
   display: flex;
@@ -2481,7 +2596,10 @@ a {
   }
 
   .login-content {
-    padding: var(--gl-space-3) !important;
+    padding: max(var(--gl-space-3), env(safe-area-inset-top))
+      max(var(--gl-space-3), env(safe-area-inset-right))
+      max(var(--gl-space-3), env(safe-area-inset-bottom))
+      max(var(--gl-space-3), env(safe-area-inset-left)) !important;
     align-items: stretch !important;
     justify-content: stretch !important;
   }
