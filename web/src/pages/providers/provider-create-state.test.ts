@@ -5,6 +5,7 @@ import {
   buildProviderCategoryReset,
   CATEGORY_CONFIG_FIELDS,
   providerCreateDraftScope,
+  providerCreateTitleKey,
 } from "./provider-create-state";
 
 describe("buildProviderCategoryReset", () => {
@@ -193,5 +194,21 @@ describe("providerCreateDraftScope", () => {
     );
     expect(faceId).not.toBe(notification);
     expect(faceId).not.toBe("new");
+  });
+});
+
+describe("providerCreateTitleKey", () => {
+  it("uses the matching dedicated category title key", () => {
+    expect(providerCreateTitleKey("FaceId")).toBe("faceId.newProvider");
+    expect(providerCreateTitleKey("Captcha")).toBe("captcha.newProvider");
+    expect(providerCreateTitleKey("Notification")).toBe("notification.newProvider");
+  });
+
+  it("falls back to the generic provider title for other/empty categories", () => {
+    expect(providerCreateTitleKey("OAuth")).toBe("provider.newProvider");
+    expect(providerCreateTitleKey("SAML")).toBe("provider.newProvider");
+    expect(providerCreateTitleKey(undefined)).toBe("provider.newProvider");
+    expect(providerCreateTitleKey(null)).toBe("provider.newProvider");
+    expect(providerCreateTitleKey("")).toBe("provider.newProvider");
   });
 });

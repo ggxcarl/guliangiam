@@ -62,6 +62,25 @@ export function providerCreateDraftScope(search: URLSearchParams): string {
 }
 
 /**
+ * 统一新建页的标题必须随当前类别变化。此前固定使用 `provider.newProvider`
+ * （“新建 身份提供商”），导致 FaceId/Captcha/Notification 深链与手动切换后
+ * 标题仍称“身份提供商”。复用各专用控制台已存在且多语言齐备的标题 key；
+ * 其余类别（OAuth/SAML/Email/…）回退到通用 provider.newProvider。
+ */
+export function providerCreateTitleKey(category: string | undefined | null): string {
+  switch (category) {
+    case "FaceId":
+      return "faceId.newProvider";
+    case "Captcha":
+      return "captcha.newProvider";
+    case "Notification":
+      return "notification.newProvider";
+    default:
+      return "provider.newProvider";
+  }
+}
+
+/**
  * Cross-category fields are not unmounted consistently by every dynamic
  * provider field. Clear the complete stale-value whitelist before rendering
  * the next category so getFieldsValue(true) cannot submit another category's

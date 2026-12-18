@@ -15,7 +15,11 @@ import {
   FACE_ID_CREATE_TYPES,
   FaceIdProviderCreateFields,
 } from "@/pages/face-id-providers/FaceIdProviderCreateFields";
-import { buildProviderCategoryReset, providerCreateDraftScope } from "./provider-create-state";
+import {
+  buildProviderCategoryReset,
+  providerCreateDraftScope,
+  providerCreateTitleKey,
+} from "./provider-create-state";
 import {
   canCreateAnyProvider,
   canCreateProviderCategory,
@@ -323,7 +327,9 @@ function ProviderDetailContent() {
   return (
     <>
       <ResourceFormPage
-        title={isNew ? tr("provider.newProvider") : (data?.displayName ?? providerId)}
+        title={
+          isNew ? tr(providerCreateTitleKey(watchedCategory)) : (data?.displayName ?? providerId)
+        }
         description={tr("provider.providerDescription")}
         loading={detailQuery.isLoading || orgOptionsQuery.isLoading}
         saving={saveMutation.isPending}
