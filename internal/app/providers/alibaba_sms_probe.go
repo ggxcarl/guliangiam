@@ -9,13 +9,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/providers"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 	platformssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
@@ -28,6 +28,10 @@ const (
 	alibabaSMSEndpoint     = "https://dysmsapi.aliyuncs.com/"
 	alibabaSMSAPIVersion   = "2017-05-25"
 	alibabaSMSProbeTimeout = 10 * time.Second
+	// alibabaSMSProbeBodyLimit bounds the read-only GetSmsSign/GetSmsTemplate
+	// JSON responses; vendor payloads are a few KiB. An oversize body is treated
+	// as an unreadable probe result instead of being silently truncated.
+	alibabaSMSProbeBodyLimit int64 = 1 << 20
 )
 
 type alibabaSMSProbePayload struct {
@@ -146,7 +150,7 @@ func alibabaSMSCall(
 	defer response.Body.Close()
 
 	result := &TestConnectionResult{StatusCode: response.StatusCode}
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	body, err := httpbody.ReadLimited(response.Body, alibabaSMSProbeBodyLimit)
 	if err != nil {
 		result.Error = "alibaba sms auth probe failed: response body could not be read"
 		return nil, result

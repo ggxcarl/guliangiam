@@ -4,10 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 	ssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
@@ -65,7 +65,7 @@ func (s *PostmarkEmailSender) Send(ctx context.Context, to, subject, body string
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := httpbody.ReadLimited(resp.Body, maxMessagingResponseBodyBytes)
 	if err != nil {
 		return apperrors.WrapUnavailablef(err, "postmark read response")
 	}

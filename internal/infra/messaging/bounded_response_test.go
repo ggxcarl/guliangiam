@@ -167,3 +167,96 @@ func TestRemainingSMSProvidersBoundExternalBodies(t *testing.T) {
 		require.True(t, errors.Is(err, httpbody.ErrBodyTooLarge), "got %v", err)
 	})
 }
+
+// TestEmailAndRemainingSMSProvidersBoundExternalBodies covers the 2026-12-18
+// sweep: eight more email vendors, Submail and the three SMS adapters that
+// still used a bare io.LimitReader without +1.
+func TestEmailAndRemainingSMSProvidersBoundExternalBodies(t *testing.T) {
+	ctx := context.Background()
+	transport := func(*http.Request) *http.Response { return oversizedMessagingResponse() }
+
+	t.Run("postmark", func(t *testing.T) {
+		s := NewPostmarkEmailSender("token", "from@example.com", "")
+		s.client = newTestClient(transport)
+		err := s.Send(ctx, "to@example.com", "S", "B")
+		require.Error(t, err)
+		require.True(t, errors.Is(err, httpbody.ErrBodyTooLarge), "got %v", err)
+	})
+	t.Run("mailersend", func(t *testing.T) {
+		s := NewMailerSendEmailSender("token", "from@example.com", "From", "")
+		s.client = newTestClient(transport)
+		err := s.Send(ctx, "to@example.com", "S", "B")
+		require.Error(t, err)
+		require.True(t, errors.Is(err, httpbody.ErrBodyTooLarge), "got %v", err)
+	})
+	t.Run("brevo", func(t *testing.T) {
+		s := NewBrevoEmailSender("key", "from@example.com", "From")
+		s.client = newTestClient(transport)
+		err := s.Send(ctx, "to@example.com", "S", "B")
+		require.Error(t, err)
+		require.True(t, errors.Is(err, httpbody.ErrBodyTooLarge), "got %v", err)
+	})
+	t.Run("sendcloud", func(t *testing.T) {
+		s := NewSendCloudEmailSender("user", "key", "from@example.com", "From", "")
+		s.client = newTestClient(transport)
+		err := s.Send(ctx, "to@example.com", "S", "B")
+		require.Error(t, err)
+		require.True(t, errors.Is(err, httpbody.ErrBodyTooLarge), "got %v", err)
+	})
+	t.Run("zoho", func(t *testing.T) {
+		s := NewZohoMailEmailSender("token", "acct", "from@example.com", "")
+		s.client = newTestClient(transport)
+		err := s.Send(ctx, "to@example.com", "S", "B")
+		require.Error(t, err)
+		require.True(t, errors.Is(err, httpbody.ErrBodyTooLarge), "got %v", err)
+	})
+	t.Run("mailgun", func(t *testing.T) {
+		s := NewMailgunEmailSender("key", "mg.example.com", "from@example.com", "")
+		s.client = newTestClient(transport)
+		err := s.Send(ctx, "to@example.com", "S", "B")
+		require.Error(t, err)
+		require.True(t, errors.Is(err, httpbody.ErrBodyTooLarge), "got %v", err)
+	})
+	t.Run("tencent ses", func(t *testing.T) {
+		s := NewTencentSESEmailSender("id", "key", "from@example.com", "ap-guangzhou", "")
+		s.client = newTestClient(transport)
+		err := s.Send(ctx, "to@example.com", "S", "B")
+		require.Error(t, err)
+		require.True(t, errors.Is(err, httpbody.ErrBodyTooLarge), "got %v", err)
+	})
+	t.Run("directmail", func(t *testing.T) {
+		s := NewDirectMailEmailSender("ak", "sk", "from@example.com", "cn-hangzhou", "")
+		s.client = newTestClient(transport)
+		err := s.Send(ctx, "to@example.com", "S", "B")
+		require.Error(t, err)
+		require.True(t, errors.Is(err, httpbody.ErrBodyTooLarge), "got %v", err)
+	})
+	t.Run("submail", func(t *testing.T) {
+		s := NewSubmailEmailSender("app", "key", "from@example.com")
+		s.client = newTestClient(transport)
+		err := s.Send(ctx, "to@example.com", "S", "B")
+		require.Error(t, err)
+		require.True(t, errors.Is(err, httpbody.ErrBodyTooLarge), "got %v", err)
+	})
+	t.Run("clickatell", func(t *testing.T) {
+		s := NewClickatellSmsSender("key", "+10000000000")
+		s.client = newTestClient(transport)
+		err := s.Send(ctx, "+10000000001", "123456")
+		require.Error(t, err)
+		require.True(t, errors.Is(err, httpbody.ErrBodyTooLarge), "got %v", err)
+	})
+	t.Run("vonage", func(t *testing.T) {
+		s := NewVonageSmsSender("key", "secret", "+10000000000")
+		s.client = newTestClient(transport)
+		err := s.Send(ctx, "+10000000001", "123456")
+		require.Error(t, err)
+		require.True(t, errors.Is(err, httpbody.ErrBodyTooLarge), "got %v", err)
+	})
+	t.Run("bird", func(t *testing.T) {
+		s := NewBirdSmsSender("key", "+10000000000")
+		s.client = newTestClient(transport)
+		err := s.Send(ctx, "+10000000001", "123456")
+		require.Error(t, err)
+		require.True(t, errors.Is(err, httpbody.ErrBodyTooLarge), "got %v", err)
+	})
+}
