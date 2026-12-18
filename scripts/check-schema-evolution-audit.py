@@ -16,6 +16,7 @@ exit code: 0 = 全 PASS；1 = 任一 FAIL；2 = 脚本自身错误
 """
 from __future__ import annotations
 
+import fnmatch
 import re
 import sys
 from pathlib import Path
@@ -1050,6 +1051,41 @@ _EXPLICIT_SAFE_CONCAT_ALLOWLIST: dict[tuple[str, int, str], str] = {
         "只拼接常量 SQL 片段与占位符，无运行时输入；表/列与 "
         "contracts/schema/20_identity.yaml 的 guliangiam.webhook_events 一致"
     ),
+    (
+        "internal/infra/mysql/platform_admins/sql.go",
+        13,
+        "FROM ` + platformAdminsTable + ` WHERE id = ?`",
+    ): "platformAdminsTable 是同文件 line 4 的包级编译期常量（\"`platform_admins`\"），右值非运行时输入，WHERE 值走 ? 占位符",
+    (
+        "internal/infra/mysql/platform_admins/sql.go",
+        17,
+        "FROM ` + platformAdminsTable + ` WHERE user_id = ?`",
+    ): "同上：line 4 编译期表名常量；user_id 走 ? 占位符",
+    (
+        "internal/infra/mysql/platform_admins/sql.go",
+        19,
+        "queryRevisionByID = `SELECT revision FROM ` + platformAdminsTable + ` WHERE id = ?`",
+    ): "同上：line 4 编译期表名常量；id 走 ? 占位符",
+    (
+        "internal/infra/mysql/platform_admins/sql.go",
+        47,
+        "UPDATE ` + platformAdminsTable + ` SET is_active = ?, updated_at = NOW() WHERE id = ?`",
+    ): "同上：line 4 编译期表名常量；is_active/id 走 ? 占位符",
+    (
+        "internal/infra/mysql/platform_admins/sql.go",
+        49,
+        "queryDelete = `DELETE FROM ` + platformAdminsTable + ` WHERE id = ?`",
+    ): "同上：line 4 编译期表名常量；id 走 ? 占位符",
+    (
+        "internal/infra/mysql/platform_admins/sql.go",
+        59,
+        "FROM ` + platformAdminScopesTable + ` WHERE id = ?`",
+    ): "platformAdminScopesTable 是同文件 line 5 的包级编译期常量（\"`platform_admin_scopes`\"）；id 走 ? 占位符",
+    (
+        "internal/infra/mysql/platform_admins/sql.go",
+        78,
+        "queryDeleteScope = `DELETE FROM ` + platformAdminScopesTable + ` WHERE id = ?`",
+    ): "同上：line 5 编译期表名常量；id 走 ? 占位符",
 }
 
 def _e2_detect_concat_risks() -> list[dict]:
@@ -1073,6 +1109,7 @@ def _e2_detect_concat_risks() -> list[dict]:
         "queryListSignalsBase", "queryListDecisionsBase", "queryListGovernanceBase",
         "order cannot be paid in current state",  # orders service 错误消息
         "failed to update policy:",                # enforcers 错误消息
+        "remove parent from child",                # roles delete_role 错误消息（非 SQL）
     ]
     # 额外的安全匹配：IN (`+ph+`) — pgx/mysql 占位符 + args slice 配对
     _safe_regexes = [
@@ -1185,14 +1222,18 @@ def _e5_registry_consistency(scan_hits: list[dict]) -> list[str]:
         return errors
 
     reg_entries = reg.get("entries", [])
-    reg_files = {(e["file"], e["line"]) for e in reg_entries}
 
-    # 扫描到的点里，取 (file, line) 不在 registry 的
+    # 文件级覆盖：精确路径或 fnmatch glob（如 internal/infra/mysql/*/sql.go
+    # 一条 L3 登记覆盖整族编译期常量 SQL 文件）。
+    reg_exact_files = {e["file"] for e in reg_entries if not any(c in e["file"] for c in "*?[")}
+    reg_globs = [e["file"] for e in reg_entries if any(c in e["file"] for c in "*?[")]
+
+    def _registered(path: str) -> bool:
+        return path in reg_exact_files or any(fnmatch.fnmatch(path, g) for g in reg_globs)
+
+    # 扫描到的点里，文件未被 registry 任何条目覆盖才报 FATAL
     for h in scan_hits:
-        key = (h["file"], h["line"])
-        # 宽松匹配：同一 file 里任意 entry 就算覆盖
-        file_entries = {e["file"] for e in reg_entries}
-        if h["file"] not in file_entries:
+        if not _registered(h["file"]):
             errors.append(
                 f"[E-2] FATAL: 扫描到动态 SQL 点未登记 → {h['file']}:{h['line']}\n"
                 f"       {h['snippet'][:120]}\n"

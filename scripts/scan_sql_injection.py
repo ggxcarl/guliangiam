@@ -14,7 +14,7 @@
 强制门禁由 check-schema-evolution-audit.py 与 ast-sql-scanner 的 AST/E-5 检查承担；
 本脚本不以文件级 registry 差异作为退出条件，也不输出误导性的 FATAL。
 """
-import os, re, json, sys
+import os, re, json, sys, fnmatch
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 INTERNAL = os.path.join(ROOT, "internal")
@@ -90,21 +90,55 @@ for path in walk_go_files():
             if not any(noise in stripped for noise in ["smtp_sender", "cannot transition", "in current state", "HTTP URL", "apiURL"]):
                 hits["concat_risk"].append({"file": rel(path), "line": i, "snippet": stripped[:200]})
 
+def split_registry_patterns(reg_entries):
+    """把 registry 的 file 条目拆成精确路径与 fnmatch glob（如 mysql/*/sql.go）。"""
+    exact, globs = set(), []
+    for e in reg_entries:
+        pattern = e["file"]
+        if any(ch in pattern for ch in "*?["):
+            globs.append(pattern)
+        else:
+            exact.add(pattern)
+    return exact, globs
+
+
+def file_is_registered(path, exact, globs):
+    return path in exact or any(fnmatch.fnmatch(path, g) for g in globs)
+
+
+def registry_diff(scan_files, reg_entries):
+    """返回 (未注册扫描文件, 无命中的精确条目, 无命中的 glob 模式)。
+
+    文件级集合比对仅用于人工复核；glob 条目按 fnmatch 展开，避免
+    contracts/security/sql-injection-registry.json 中 mysql/*/sql.go
+    这类一条登记覆盖整族文件时被误报为几十个差异。
+    """
+    exact, globs = split_registry_patterns(reg_entries)
+    new_points = sorted(f for f in scan_files if not file_is_registered(f, exact, globs))
+    missing_exact = sorted(exact - scan_files)
+    unmatched_globs = sorted(
+        g for g in globs if not any(fnmatch.fnmatch(f, g) for f in scan_files)
+    )
+    return new_points, missing_exact, unmatched_globs
+
+
 registry_path = os.path.join(ROOT, "contracts/security/sql-injection-registry.json")
 if os.path.exists(registry_path):
     with open(registry_path) as f:
         reg = json.load(f)
-    reg_files = {e["file"] for e in reg.get("entries", [])}
     scan_files = {h["file"] for cat in hits.values() for h in cat}
-    new_points = scan_files - reg_files
-    missing_from_reg = reg_files - scan_files
+    new_points, missing_exact, unmatched_globs = registry_diff(scan_files, reg.get("entries", []))
     print(f"\n=== vs registry ===")
     print(f"  unregistered scan files: {len(new_points)} → REVIEW (report-only; not a vulnerability count)")
-    for f in sorted(new_points):
+    for f in new_points:
         print(f"    + {f}")
-    print(f"  registry entries with no scan hit: {len(missing_from_reg)}")
-    for f in sorted(missing_from_reg):
+    print(f"  registry entries with no scan hit: {len(missing_exact)}")
+    for f in missing_exact:
         print(f"    - {f}")
+    if unmatched_globs:
+        print(f"  registry glob patterns with no scan hit: {len(unmatched_globs)}")
+        for g in unmatched_globs:
+            print(f"    ~ {g}")
 
 print("\n=== SCAN SUMMARY ===")
 for cat, items in hits.items():
