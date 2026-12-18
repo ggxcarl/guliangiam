@@ -58,7 +58,7 @@ docker compose --profile dev up -d
 | 默认值 | 说明 |
 |--------|------|
 | 管理员账号 | `admin` |
-| 管理员密码 | `Guliang@Dev2026`（开发哨兵，**首登必须改密！**） |
+| 管理员密码 | `Guliang@2026`（开发哨兵，**首登必须改密！**） |
 | PostgreSQL | 5432（localhost） |
 | Redis | 6379（localhost） |
 

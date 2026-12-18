@@ -70,7 +70,7 @@ curl -fsS http://localhost:8000/healthz
 | 项 | 本地开发值 |
 |---|---|
 | 用户名 | `admin` |
-| 密码 | `Guliang@Dev2026` |
+| 密码 | `Guliang@2026` |
 | 必要操作 | 首次登录后修改密码 |
 
 该开发哨兵禁止用于 staging 或 production。需要保留本地数据时使用 `docker compose down`；除非明确要删除 Compose 数据卷，否则不要加 `-v`。

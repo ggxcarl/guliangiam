@@ -52,7 +52,7 @@ docker compose --profile dev up -d --build
 | 项 | 值 |
 |----|----|
 | 用户名 | `admin` |
-| 密码 | `Guliang@Dev2026`（开发哨兵，**首登必须改密**） |
+| 密码 | `Guliang@2026`（开发哨兵，**首登必须改密**） |
 | 接口 | 管理控制台 + `/healthz` + `/metrics` |
 
 **一键部署的背后流程**：
@@ -260,7 +260,7 @@ PostgreSQL 18.x on x86_64-alpine-linux
 | DB 数据全没了 | 执行了 `docker compose down -v` | 数据卷被清理，无法恢复。习惯 `docker compose stop` 替代 `down -v` |
 | 端口被占用（5432/6379/8000） | 本地已有服务占用 | 改 `.env` 里的 `DB_PORT`/`REDIS_PORT`/`HTTP_PORT`；或停掉本地已有服务 |
 | `no migrations applied` | 空库没跑种子 | `docker compose run --rm app migrate up --seed` |
-| `admin` 登录后不是 `Guliang@Dev2026` | 之前用 `BOOTSTRAP_ADMIN_PASSWORD` 播种过 | 数据链 V1 幂等，自定义的哈希不会被覆盖；需要重置：`docker compose exec db psql ... -c "UPDATE ..."` |
+| `admin` 登录后不是 `Guliang@2026` | 之前用 `BOOTSTRAP_ADMIN_PASSWORD` 播种过 | 数据链 V1 幂等，自定义的哈希不会被覆盖；需要重置：`docker compose exec db psql ... -c "UPDATE ..."` |
 | `permission denied` 挂载 JWT 密钥文件 | 宿主机文件权限问题 | `chmod 644 ./secrets/jwt_keys.pem` 或检查 SELinux/AppArmor |
 | 构建慢 / OOM | 资源不足 | 分配更多 CPU/内存给 Docker Desktop；或分拆前端/后端单独构建 |
 | 容器启动后秒退 | 配置校验失败 | `docker compose logs app` 看 panic 栈；常见是必填变量缺失或值不合法 |
@@ -475,7 +475,7 @@ go run . -migrate -seed  # 启动前应用结构迁移并导入种子（-seed �
 
 启动日志 `startup database switches resolved` 会打印两个开关及其来源（`flag`/`env`/`default`），`database bootstrap skipped|start|finished` 会打印是否执行以及实际应用条数，可直接确认本次启动是否重放或导入。
 
-本地/测试环境可不设置 `BOOTSTRAP_ADMIN_PASSWORD`：先导入种子（服务启动参数 `-seed`，或 `go run ./cmd/migrate up --seed`），再用 `admin` / `Guliang@Dev2026` 首次登录，登录后必须立即改密。该哨兵不得用于 staging/production；生产迁移 Job 必须注入 Secret 口令。
+本地/测试环境可不设置 `BOOTSTRAP_ADMIN_PASSWORD`：先导入种子（服务启动参数 `-seed`，或 `go run ./cmd/migrate up --seed`），再用 `admin` / `Guliang@2026` 首次登录，登录后必须立即改密。该哨兵不得用于 staging/production；生产迁移 Job 必须注入 Secret 口令。
 
 ### 3.4 受控迁移流水线
 

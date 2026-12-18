@@ -15,7 +15,7 @@ const testBootstrapPasswordFixture = "fixture-only-NotARealSecret-1A!"
 // SQL carries exactly the Go sentinel, and the sentinel verifies the password
 // documented in AGENTS.md. A drift between the two makes the seed unusable.
 func TestSeedBootstrapCredentialHashMatchesDocumentedPassword(t *testing.T) {
-	ok, err := cred.VerifyArgon2id("Guliang@Dev2026", SeedBootstrapAdminHash)
+	ok, err := cred.VerifyArgon2id("Guliang@2026", SeedBootstrapAdminHash)
 	if err != nil {
 		t.Fatalf("verify sentinel hash: %v", err)
 	}

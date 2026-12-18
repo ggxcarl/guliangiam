@@ -128,10 +128,10 @@ describe("ForgotPasswordPage 人机验证弹框", () => {
       target: { value: "123456" },
     });
     fireEvent.change(screen.getByLabelText("forgotPassword.newPassword"), {
-      target: { value: "Guliang@Dev202601" },
+      target: { value: "Guliang@202601" },
     });
     fireEvent.change(screen.getByLabelText("forgotPassword.confirmNewPassword"), {
-      target: { value: "Guliang@Dev202601" },
+      target: { value: "Guliang@202601" },
     });
     fireEvent.click(screen.getByRole("button", { name: "forgotPassword.resetButton" }));
 

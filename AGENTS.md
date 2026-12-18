@@ -57,7 +57,7 @@ scripts/                     门禁、生成器、重放验证
 | 项      | 值                                                                                           |
 | ------ | ------------------------------------------------------------------------------------------- |
 | 管理员账号  | `admin`（`built-in` 组织，platform admin + `all` 租户 scope）                                      |
-| 开发哨兵口令 | `Guliang@Dev2026`                                                                              |
+| 开发哨兵口令 | `Guliang@2026`                                                                              |
 | 强制改密   | `user_credentials.need_update_password = true`                                              |
 | 生效前提   | 先导入种子（服务启动 `-seed` 或 `migrate up --seed`）；裸启动不写入任何管理员凭据                                     |
 | 覆盖规则   | 设置 `BOOTSTRAP_ADMIN_PASSWORD` 后执行 `migrate up --seed` 或服务启动 `-seed`：环境口令替换哨兵，用户自定义的非空哈希不被覆盖 |

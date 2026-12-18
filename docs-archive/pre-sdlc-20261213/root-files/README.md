@@ -58,7 +58,7 @@ That's it. Wait ~2-3 minutes (first build), then open **http://localhost:8000**.
 | Default | Value |
 |---------|-------|
 | Admin username | `admin` |
-| Admin password | `Guliang@Dev2026` (dev sentinel — change after first login!) |
+| Admin password | `Guliang@2026` (dev sentinel — change after first login!) |
 | DB port | 5432 (localhost) |
 | Redis port | 6379 (localhost) |
 
