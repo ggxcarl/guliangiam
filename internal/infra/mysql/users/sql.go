@@ -404,7 +404,8 @@ SET display_name = ?, first_name = ?, last_name = ?, avatar_url = ?, email = ?, 
     phone = ?, phone_verified = ?, country_code = ?, region = ?, location = ?, birthday = ?, gender = ?,
     bio = ?, real_name = ?, id_card_type = ?, id_card = ?, passport_no = ?, driver_license_no = ?,
     id_card_expiry = ?, issue_country = ?, issuing_authority = ?, passport_photo_url = ?,
-    driver_license_front_url = ?, driver_license_back_url = ?, properties = ?, updated_at = NOW(6)
+    driver_license_front_url = ?, driver_license_back_url = ?, properties = ?, updated_at = NOW(6),
+    revision = revision + 1
 WHERE user_id = ?`
 
 var queryUpsertUserCredentials = `INSERT INTO ` + "`user_credentials`" + ` (user_id, password_hash, password_algo, password_updated_at, access_key, access_secret_hash, access_secret_rotated_at, need_update_password, access_secret_hash_prev, access_secret_prev_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

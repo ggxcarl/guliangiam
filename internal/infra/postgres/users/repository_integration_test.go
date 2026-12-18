@@ -116,8 +116,18 @@ func TestUserProfileLegacyValues_RealPGRoundTrip(t *testing.T) {
 	require.Equal(t, "+86", before.Profile.CountryCode)
 	require.Equal(t, "1988-02-29", before.Profile.Birthday)
 
+	var revisionBefore int64
+	require.NoError(t, tx.QueryRow(ctx,
+		`SELECT revision FROM guliangiam.user_profiles WHERE user_id = $1`, userID).Scan(&revisionBefore))
+
 	before.Profile.Bio = "after unrelated edit"
 	require.NoError(t, repo.UpdateProfile(ctx, &before.Profile))
+
+	var revisionAfter int64
+	require.NoError(t, tx.QueryRow(ctx,
+		`SELECT revision FROM guliangiam.user_profiles WHERE user_id = $1`, userID).Scan(&revisionAfter))
+	require.Equal(t, revisionBefore+1, revisionAfter, "DATA-014: profile upsert must advance revision")
+
 	after, err := repo.GetByIDForOrganization(ctx, userID, orgID)
 	require.NoError(t, err)
 	require.Equal(t, "+86", after.Profile.CountryCode, "unchanged legacy country must survive a full profile upsert")

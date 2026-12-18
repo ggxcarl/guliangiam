@@ -308,7 +308,9 @@ DO UPDATE SET
     properties = EXCLUDED.properties,
     id_card_sealed = EXCLUDED.id_card_sealed,
     passport_no_sealed = EXCLUDED.passport_no_sealed,
-    driver_license_no_sealed = EXCLUDED.driver_license_no_sealed`
+    driver_license_no_sealed = EXCLUDED.driver_license_no_sealed,
+    updated_at = now(),
+    revision = user_profiles.revision + 1`
 
 	queryUpsertUserCredentials = `
 INSERT INTO guliangiam.user_credentials (user_id, password_hash, password_algo, password_updated_at, access_key, access_secret_hash, access_secret_rotated_at, need_update_password, access_secret_hash_prev, access_secret_prev_expires_at) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10)

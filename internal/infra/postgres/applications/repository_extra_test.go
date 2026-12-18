@@ -12,6 +12,27 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
+func TestApplicationConfigUpserts_MaintainVersionMetadata(t *testing.T) {
+	tests := []struct {
+		name           string
+		query          string
+		revisionColumn string
+	}{
+		{name: "oauth", query: queryInsertOAuthConfig, revisionColumn: "app_oauth_config.revision"},
+		{name: "signin", query: queryInsertSigninConfig, revisionColumn: "app_signin_config.revision"},
+		{name: "saml", query: queryInsertSamlConfig, revisionColumn: "app_saml_config.revision"},
+		{name: "form", query: queryInsertFormConfig, revisionColumn: "app_form_config.revision"},
+		{name: "network", query: queryInsertNetworkConfig, revisionColumn: "app_network_config.revision"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Contains(t, tc.query, "updated_at = now()")
+			assert.Contains(t, tc.query, "revision = "+tc.revisionColumn+" + 1")
+		})
+	}
+}
+
 func TestRepository_GetByClientID_QueryRowError(t *testing.T) {
 	mockDB := &shared.MockDBTX{
 		QueryRowFn: func(ctx context.Context, sql string, args ...any) pgx.Row {

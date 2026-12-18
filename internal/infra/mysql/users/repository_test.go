@@ -690,6 +690,9 @@ func TestRepository_UpdateProfile(t *testing.T) {
 	db, mock := newMockDB(t)
 	defer db.Close()
 
+	assert.Contains(t, queryUpdateUserProfile, "updated_at = NOW(6)")
+	assert.Contains(t, queryUpdateUserProfile, "revision = revision + 1")
+
 	mock.ExpectBegin()
 	expectMySQLProfileOrganizationLookup(mock, "user-1", "org-1")
 	expectMySQLContactLock(mock, "org-1")

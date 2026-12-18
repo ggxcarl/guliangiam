@@ -283,7 +283,7 @@ INSERT INTO ` + btOAuthConfig + ` (
 		"token_signing_method", "token_fields", "token_attributes", "dpop_required", "pkce_required",
 		"cookie_expire_in_hours", "enable_beta_oidc", "consent_mode", "backchannel_logout_uri",
 		"frontchannel_logout_uri", "frontchannel_logout_session_required",
-	}}, nil)
+	}}, nil) + `, updated_at = NOW(6), revision = revision + 1`
 
 	queryUpsertSigninConfig = `
 INSERT INTO ` + btSigninConfig + ` (
@@ -303,7 +303,7 @@ INSERT INTO ` + btSigninConfig + ` (
 		"signin_methods", "signin_items", "failed_signin_limit", "failed_signin_frozen_time",
 		"code_resend_timeout", "code_expire", "default_group", "org_choice_mode",
 		"ip_whitelist", "ip_blacklist", "cors_allowed_origins",
-	}}, nil)
+	}}, nil) + `, updated_at = NOW(6), revision = revision + 1`
 
 	queryUpsertSAMLConfig = `
 INSERT INTO ` + btSAMLConfig + ` (
@@ -317,7 +317,7 @@ INSERT INTO ` + btSAMLConfig + ` (
 		"enable_saml_compress", "saml_name_id_format", "saml_name_id_content", "saml_sign_request",
 		"saml_attributes", "enable_saml_c14n10", "enable_saml_post_binding", "disable_saml_attributes",
 		"enable_saml_assertion_signature", "is_email_saml_nameid", "saml_hash_algorithm", "saml_c14n_prefix",
-	}}, nil)
+	}}, nil) + `, updated_at = NOW(6), revision = revision + 1`
 
 	queryUpsertFormConfig = `
 INSERT INTO ` + btFormConfig + ` (
@@ -331,7 +331,7 @@ INSERT INTO ` + btFormConfig + ` (
 		"form_side_html", "form_background_url", "form_background_url_mobile", "form_offset",
 		"form_position", "header_html", "footer_html", "signup_html", "signin_html", "page_html",
 		"custom_js", "terms_of_use", "privacy_policy",
-	}}, nil)
+	}}, nil) + `, updated_at = NOW(6), revision = revision + 1`
 
 	queryUpsertNetworkConfig = `
 INSERT INTO ` + btNetworkConfig + ` (
@@ -341,5 +341,5 @@ INSERT INTO ` + btNetworkConfig + ` (
 ` + mysqlshared.Dialect.Upsert(dialect.DialectUpsert{UpdateColumns: []string{
 		"provider_items", "forced_redirect_origin", "other_domains",
 		"upstream_host", "ssl_mode", "ssl_cert", "client_cert",
-	}}, nil)
+	}}, nil) + `, updated_at = NOW(6), revision = revision + 1`
 )

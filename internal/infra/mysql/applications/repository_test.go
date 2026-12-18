@@ -57,6 +57,23 @@ func upsertPattern(table string) string {
 	return "(?s)" + regexp.QuoteMeta("INSERT INTO `"+table+"`") + ".*" + regexp.QuoteMeta("ON DUPLICATE KEY UPDATE")
 }
 
+func TestApplicationConfigUpserts_MaintainVersionMetadata(t *testing.T) {
+	queries := map[string]string{
+		"oauth":   queryUpsertOAuthConfig,
+		"signin":  queryUpsertSigninConfig,
+		"saml":    queryUpsertSAMLConfig,
+		"form":    queryUpsertFormConfig,
+		"network": queryUpsertNetworkConfig,
+	}
+
+	for name, query := range queries {
+		t.Run(name, func(t *testing.T) {
+			require.Contains(t, query, "updated_at = NOW(6)")
+			require.Contains(t, query, "revision = revision + 1")
+		})
+	}
+}
+
 // makeApplicationRow 按 applicationAggregateSelect 的 119 列顺序构造可扫描行。
 func makeApplicationRow(id, orgID, slug string) []driver.Value {
 	return []driver.Value{
