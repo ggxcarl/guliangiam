@@ -157,7 +157,7 @@ func (a *AzureBlobStorage) Get(ctx context.Context, key string) ([]byte, error) 
 		return nil, apperrors.NewInternalf("azure get failed (status %d): %s", resp.StatusCode, string(body))
 	}
 
-	data, err := io.ReadAll(resp.Body)
+	data, err := httpbody.ReadLimited(resp.Body, objectGetBodyLimit())
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "azure get read body")
 	}

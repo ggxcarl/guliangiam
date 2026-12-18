@@ -2,11 +2,14 @@ package resources
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	domain "github.com/guliangiam/guliangiam/internal/domain/resources"
+	platformconfig "github.com/guliangiam/guliangiam/internal/platform/config"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
 
@@ -79,15 +82,31 @@ func (s Service) AuthorizePublicObjectRead(ctx context.Context, organizationID, 
 	return descriptor, nil
 }
 
-// ReadObjectBytes loads one already authorized object. Uploads are capped by
-// STORAGE_UPLOAD_MAX_BYTES; legacy/object-store rows are returned through the
-// same provider boundary rather than a filesystem path assembled by HTTP.
+// ReadObjectBytes loads one already authorized object. The download path
+// enforces the same single object-size policy as uploads
+// (STORAGE_UPLOAD_MAX_BYTES, 32 MiB default): every object created through the
+// product is at or below that cap. The persisted-size pre-check avoids a
+// storage round-trip for legacy/out-of-band rows, while the provider's bounded
+// read still fails closed when file_size is missing or wrong. Full streaming /
+// range-capable storage remains a separate infra follow-up.
 func (d *ObjectDescriptor) ReadObjectBytes(ctx context.Context) ([]byte, error) {
 	if d == nil || d.Provider == nil || d.Resource == nil {
 		return nil, apperrors.NewInternal("object descriptor is incomplete")
 	}
+	limit := platformconfig.UploadMaxBytes()
+	if d.Resource.FileSize > limit {
+		return nil, apperrors.NewRequestEntityTooLargef(
+			"stored object size %d exceeds the %d byte download limit (STORAGE_UPLOAD_MAX_BYTES)",
+			d.Resource.FileSize, limit)
+	}
 	data, err := d.Provider.Get(ctx, d.Resource.FilePath)
 	if err != nil {
+		if errors.Is(err, httpbody.ErrBodyTooLarge) {
+			tooLarge := apperrors.NewRequestEntityTooLargef(
+				"stored object exceeds the %d byte download limit (STORAGE_UPLOAD_MAX_BYTES)", limit)
+			tooLarge.Cause = err
+			return nil, tooLarge
+		}
 		return nil, apperrors.WrapInternal(err, "read stored resource")
 	}
 	return data, nil

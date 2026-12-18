@@ -3,6 +3,7 @@ package resources
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"path"
@@ -209,6 +210,15 @@ func (a ObjectReadAuthorizer) canReadResource(ctx context.Context, session autht
 func writeObject(w http.ResponseWriter, r *http.Request, descriptor *appresources.ObjectDescriptor) {
 	data, err := descriptor.ReadObjectBytes(r.Context())
 	if err != nil {
+		// Policy rejection (object larger than STORAGE_UPLOAD_MAX_BYTES) is a
+		// deterministic 413 for an already-authorized read. Every other storage
+		// failure stays a generic 404 so the read endpoint keeps its existing
+		// non-disclosure behavior for missing/unreadable objects.
+		var appErr *apperrors.Error
+		if errors.As(err, &appErr) && appErr.Code == apperrors.CodeRequestEntityTooLarge {
+			route.WriteError(w, r, err)
+			return
+		}
 		http.NotFound(w, r)
 		return
 	}
