@@ -81,6 +81,13 @@ func (r Repository) ResolveBatch(ctx context.Context, orgIDs []string) (map[stri
 			args = append(args, id)
 		}
 
+		// MySQL 的 ? 是位置占位符，不能像 PG $N 那样在第二、三个 IN 子句复用
+		// 同一编号；SQL 含 3 组 IN (...)，必须按顺序传 3 份 batch 参数。
+		batchArgs := make([]any, 0, len(batch)*3)
+		batchArgs = append(batchArgs, args...)
+		batchArgs = append(batchArgs, args...)
+		batchArgs = append(batchArgs, args...)
+
 		rows, err := r.db.QueryContext(ctx,
 			`SELECT o.id, o.region_code FROM organizations o WHERE o.id IN (`+ph+`) AND o.region_code != ''
 			 UNION ALL
@@ -90,7 +97,7 @@ func (r Repository) ResolveBatch(ctx context.Context, orgIDs []string) (map[stri
 			   AND ti.organization_id NOT IN (
 			     SELECT o2.id FROM organizations o2 WHERE o2.id IN (`+ph+`) AND o2.region_code != ''
 			   )`,
-			append(append([]any{}, args...), append([]any{}, args...)...)...,
+			batchArgs...,
 		)
 		if err != nil {
 			return nil, apperrors.WrapInternalf(err, "batch resolve")
