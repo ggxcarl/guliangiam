@@ -3,13 +3,13 @@ package messaging
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
@@ -65,7 +65,7 @@ func (s *AfricastalkingSmsSender) Send(ctx context.Context, phone, code string) 
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := httpbody.ReadLimited(resp.Body, maxMessagingResponseBodyBytes)
 	if err != nil {
 		return apperrors.WrapInternalf(err, "africastalking: read response")
 	}

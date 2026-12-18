@@ -5,16 +5,21 @@ import (
 	"crypto/md5" //nolint:gosec // G501: SmsBao API mandates MD5 for the p parameter
 	"encoding/hex"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 	ssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
+
+// smsBaoResponseBodyBytes caps the SmsBao gateway response. Its success/error
+// contract is a short numeric status token; 1 KiB is ample and an oversize
+// body is treated as a protocol failure rather than silently truncated.
+const smsBaoResponseBodyBytes int64 = 1 << 10
 
 // SmsBaoSender sends SMS through SmsBao's HTTP gateway.
 type SmsBaoSender struct {
@@ -76,7 +81,7 @@ func (s *SmsBaoSender) Send(ctx context.Context, phone, code string) error {
 	}
 	defer response.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<10))
+	body, err := httpbody.ReadLimited(response.Body, smsBaoResponseBodyBytes)
 	if err != nil {
 		return apperrors.WrapInternalf(err, "smsbao: read response")
 	}
