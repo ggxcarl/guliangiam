@@ -190,6 +190,25 @@ export function createDefaultProvider(organizationId: string): ProviderFormValue
   };
 }
 
+/**
+ * 播种默认值时保留更早的初始化写入方（子组件表单壳的草稿恢复 effect 先于本
+ * hook effect 执行）已放入 store 的值，避免整表重置清空同类别草稿 WIP。
+ * `undefined` 条目不覆盖默认值；草稿恢复已过滤敏感字段，合并不会引入密钥。
+ */
+export function mergeSeededDefaults(
+  defaults: ProviderFormValues,
+  existing: Partial<ProviderFormValues> | null | undefined,
+): ProviderFormValues {
+  if (!existing) return defaults;
+  const merged: ProviderFormValues = { ...defaults };
+  for (const [key, value] of Object.entries(existing)) {
+    if (value !== undefined) {
+      (merged as Record<string, unknown>)[key] = value;
+    }
+  }
+  return merged;
+}
+
 /** Convert API ProviderDetail to form values (secrets blanked) */
 export function detailToFormValues(detail: ProviderDetail): ProviderFormValues {
   return {
@@ -490,11 +509,36 @@ export function useProviderDetail(options: UseProviderDetailOptions): UseProvide
   });
 
   // ── Populate form when data arrives ──
+  // New-provider defaults are seeded only once per create session. The unified
+  // create page applies deep-link category/type presets (e.g.
+  // /providers/new?category=Notification) in an effect declared after this
+  // hook; on a hard load the organization id resolves asynchronously, so
+  // re-running the full default mapper when organization?.id arrives would
+  // clobber that preset and silently fall back to OAuth. When the org id shows
+  // up later, fill only an empty organizationId and leave category/type/name
+  // and any operator selection untouched. The ref re-arms when leaving "new".
+  //
+  // The child form shell restores a category-scoped localStorage draft before
+  // this effect runs; merge defaults UNDER the current store so restored WIP
+  // survives while missing keys (switches, arrays) still receive defaults.
+  const newDefaultsSeededRef = useRef(false);
   useEffect(() => {
     if (isNew) {
-      form.setFieldsValue(createDefaultProvider(orgIdFromQuery ?? organization?.id ?? ""));
-    } else if (detailQuery.data) {
-      form.setFieldsValue(detailToFormValues(detailQuery.data));
+      const seedOrgId = orgIdFromQuery ?? organization?.id ?? "";
+      if (!newDefaultsSeededRef.current) {
+        newDefaultsSeededRef.current = true;
+        const currentValues = form.getFieldsValue(true) as Partial<ProviderFormValues>;
+        form.setFieldsValue(mergeSeededDefaults(createDefaultProvider(seedOrgId), currentValues));
+        return;
+      }
+      if (seedOrgId && !form.getFieldValue("organizationId")) {
+        form.setFieldsValue({ organizationId: seedOrgId });
+      }
+    } else {
+      newDefaultsSeededRef.current = false;
+      if (detailQuery.data) {
+        form.setFieldsValue(detailToFormValues(detailQuery.data));
+      }
     }
   }, [form, isNew, detailQuery.data, organization?.id, orgIdFromQuery]);
 

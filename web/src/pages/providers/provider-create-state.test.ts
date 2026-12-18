@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { buildDedicatedCreateRequest, DEDICATED_CHANNEL_FIELDS } from "./provider-create-adapters";
-import { buildProviderCategoryReset, CATEGORY_CONFIG_FIELDS } from "./provider-create-state";
+import {
+  buildProviderCategoryReset,
+  CATEGORY_CONFIG_FIELDS,
+  providerCreateDraftScope,
+} from "./provider-create-state";
 
 describe("buildProviderCategoryReset", () => {
   it.each(CATEGORY_CONFIG_FIELDS)("clears shared stale field %s", (field) => {
@@ -160,5 +164,34 @@ describe("dedicated create request source isolation", () => {
     });
     expect(request?.payload).not.toHaveProperty("smtpHost");
     expect(request?.payload).not.toHaveProperty("clientId");
+  });
+});
+
+describe("providerCreateDraftScope", () => {
+  it("isolates the unified entry under a stable scope", () => {
+    expect(providerCreateDraftScope(new URLSearchParams(""))).toBe("new:unified");
+  });
+
+  it("keys explicit category deep links by category", () => {
+    expect(providerCreateDraftScope(new URLSearchParams("category=FaceId"))).toBe("new:FaceId");
+    expect(providerCreateDraftScope(new URLSearchParams("category=Captcha"))).toBe("new:Captcha");
+  });
+
+  it("separates dedicated and unified Notification drafts", () => {
+    expect(
+      providerCreateDraftScope(new URLSearchParams("category=Notification&source=dedicated")),
+    ).toBe("new:Notification:dedicated");
+    expect(
+      providerCreateDraftScope(new URLSearchParams("category=Notification&source=unified")),
+    ).toBe("new:Notification:unified");
+  });
+
+  it("does not collapse unrelated categories onto one shared key", () => {
+    const faceId = providerCreateDraftScope(new URLSearchParams("category=FaceId"));
+    const notification = providerCreateDraftScope(
+      new URLSearchParams("category=Notification&source=dedicated"),
+    );
+    expect(faceId).not.toBe(notification);
+    expect(faceId).not.toBe("new");
   });
 });

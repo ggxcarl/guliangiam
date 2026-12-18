@@ -47,6 +47,21 @@ export type ProviderCreateCategoryReset = Record<string, unknown> & {
 };
 
 /**
+ * 新建态草稿必须按入口隔离。统一新建路由 `/providers/new` 承载所有提供商类别，
+ * 若所有深链共用 `providers:new` 一个草稿键，上次编辑 Notification 留下的草稿
+ * 会在 FaceId/Captcha 深链硬加载时恢复并覆盖 URL 预置类别。
+ *
+ * 无 category 的统一入口使用 `new:unified`；显式深链按 category（及 source）
+ * 分键，避免 dedicated/unified 通知形态互相污染。
+ */
+export function providerCreateDraftScope(search: URLSearchParams): string {
+  const category = search.get("category");
+  if (!category) return "new:unified";
+  const source = search.get("source");
+  return source ? `new:${category}:${source}` : `new:${category}`;
+}
+
+/**
  * Cross-category fields are not unmounted consistently by every dynamic
  * provider field. Clear the complete stale-value whitelist before rendering
  * the next category so getFieldsValue(true) cannot submit another category's

@@ -15,7 +15,7 @@ import {
   FACE_ID_CREATE_TYPES,
   FaceIdProviderCreateFields,
 } from "@/pages/face-id-providers/FaceIdProviderCreateFields";
-import { buildProviderCategoryReset } from "./provider-create-state";
+import { buildProviderCategoryReset, providerCreateDraftScope } from "./provider-create-state";
 import {
   canCreateAnyProvider,
   canCreateProviderCategory,
@@ -178,9 +178,10 @@ function ProviderDetailContent() {
     ? resolveProviderCreatePermission(watchedCategory, watchedNotificationSource)
     : { action: "provider:write", resource: "providers" };
 
-  // `/providers/new?category=Captcha` 预置类别（验证码专用控制台的「新建」入口
-  // 统一到这里）。声明在 useProviderDetail 之后，effect 同批后置执行，不会被
-  // hook 的默认值填充覆盖。
+  // `/providers/new?category=Captcha` 等深链预置类别（各专用控制台的「新建」
+  // 入口统一到这里）。写入优先级：URL 显式 category/source > 同入口草稿恢复 >
+  // hook 默认播种。草稿键已按 category/source 隔离（见 providerCreateDraftScope），
+  // 且草稿恢复在 StrictMode 重放下只执行一次，因此这里的预置不会被旧草稿覆盖。
   useEffect(() => {
     if (!isNew || permissionsLoading) return;
     // Initialize once per URL entry. Permission refetches and unrelated query
@@ -198,17 +199,21 @@ function ProviderDetailContent() {
       : firstPermittedCreateCategory(permissionChecker);
     if (!initial) return;
     initializedCreateSearch.current = searchKey;
-    const defaultType =
-      initial.category === "FaceId"
-        ? "aliyun"
-        : initial.category === "Notification" && initial.source !== "unified"
-          ? "email"
-          : preset
-            ? undefined
-            : form.getFieldValue("providerType");
+    // 同入口草稿可能已恢复一个具体类型（如 FaceId 的 tencent）；仅当 store 里
+    // 只有播种的通用类型/空值时才写入类别默认类型（aliyun/email）。
+    const currentType = form.getFieldValue("providerType") as string | undefined;
+    const hasSpecificRestoredType = Boolean(currentType) && currentType !== "Custom";
+    let nextType: string | undefined;
+    if (initial.category === "FaceId") {
+      nextType = hasSpecificRestoredType ? currentType : "aliyun";
+    } else if (initial.category === "Notification" && initial.source !== "unified") {
+      nextType = hasSpecificRestoredType ? currentType : "email";
+    } else if (!preset) {
+      nextType = currentType;
+    }
     form.setFieldsValue({
       category: initial.category,
-      ...(defaultType === undefined ? {} : { providerType: defaultType }),
+      ...(nextType === undefined ? {} : { providerType: nextType }),
       notificationSource: initial.source === "unified" ? "unified" : "dedicated",
     });
   }, [isNew, permissionsLoading, searchParams, form, permissionChecker]);
@@ -329,7 +334,7 @@ function ProviderDetailContent() {
         form={form}
         enableDraft
         draftRoute="providers"
-        draftEntityId={isNew ? "new" : providerId}
+        draftEntityId={isNew ? providerCreateDraftScope(searchParams) : providerId}
         fieldAliases={{ kind: "providerType" }}
         fieldLabels={{ kind: t("providerType") }}
         onCancel={() => navigate("/providers")}
