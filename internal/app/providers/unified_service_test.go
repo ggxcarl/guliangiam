@@ -714,3 +714,29 @@ func TestEnableProvider_ReenablesDisabledProvider(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, string(domain.StatusActive), metadata.Status)
 }
+
+// TestDisableProvider_ThenDeleteClosesLifecycle guards the UI-014 dead-end:
+// an active provider must be pausable through the Service disable entry so the
+// DELETE active 409 ("disable it first") can actually be resolved.
+func TestDisableProvider_ThenDeleteClosesLifecycle(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	svc, repo, _, _ := newUnifiedTestService(now)
+	command := createIdentityCommand("initial-secret")
+	command.AuthUrl = "https://github.com/login/oauth/authorize"
+	command.TokenUrl = "https://github.com/login/oauth/access_token"
+	_, err := svc.CreateProvider(context.Background(), command)
+	require.NoError(t, err)
+
+	_, err = svc.EnableProvider(context.Background(), "provider-1", "org-1", "actor-1")
+	require.NoError(t, err)
+
+	_, err = svc.DisableProvider(context.Background(), "provider-1", "org-1", "actor-1")
+	require.NoError(t, err)
+	metadata, err := getRegistryMetadata(context.Background(), repo, "provider-1")
+	require.NoError(t, err)
+	assert.Equal(t, string(domain.StatusDisabled), metadata.Status)
+
+	// Disabled rows pass the Delete active guard; the lifecycle is no longer a
+	// dead-end that can only be resolved by direct database writes.
+	require.NoError(t, svc.DeleteProvider(context.Background(), "provider-1", "org-1", "actor-1"))
+}

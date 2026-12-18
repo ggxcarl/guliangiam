@@ -2074,6 +2074,9 @@
     "providerEnabled": "Provedor ativado.",
     "enableFailed": "Falha ao ativar o provedor.",
     "enableConfirm": "Ativar este provedor? Ele se tornará roteável imediatamente.",
+    "disableConfirm": "Disable this provider? It stops participating in routing until re-enabled; its configuration and credentials are retained.",
+    "providerDisabled": "Provider disabled.",
+    "disableFailed": "Failed to disable provider.",
     "mfa": {
       "radiusServer": "Servidor RADIUS",
       "radiusServerHint": "URL absoluta com host e porta, ex.: radius://radius.example.com:1812. O runtime de login deriva o host e a porta RADIUS deste valor.",

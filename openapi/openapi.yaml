@@ -12574,6 +12574,28 @@ paths:
                 $ref: '#/components/schemas/OperationStatusResponse'
         '500':
           $ref: '#/components/responses/ErrorResponse'
+  /api/v1/providers/{id}/disable:
+    post:
+      tags:
+        - "management: providers"
+      operationId: DisableProvider
+      summary: Disable an active provider before deletion or pausing
+      x-permission: providers:write
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Disable an active provider before deletion or pausing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationStatusResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
   /api/v1/providers/{id}/enable:
     post:
       tags:

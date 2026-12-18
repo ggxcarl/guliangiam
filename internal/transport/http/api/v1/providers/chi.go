@@ -195,6 +195,22 @@ func RegisterChiRoutes(router chi.Router, handler Handler) {
 
 		route.WriteJSON(w, http.StatusOK, presenter.NewActionResponse("enabled", "provider enabled"))
 	})
+
+	// 显式停用：active → disabled。DELETE 对 active 行返回 409 并要求先停用，
+	// 本路由补齐该生命周期缺口，与 /enable 对称；停用不删除配置与凭据。
+	router.Post("/api/v1/providers/{id}/disable", func(w http.ResponseWriter, r *http.Request) {
+		organizationID, err := trustedOrgID(r, r.URL.Query().Get("organizationId"))
+		if err != nil {
+			route.WriteError(w, r, err)
+			return
+		}
+		if err := handler.Disable(r.Context(), chi.URLParam(r, "id"), organizationID); err != nil {
+			route.WriteError(w, r, err)
+			return
+		}
+
+		route.WriteJSON(w, http.StatusOK, presenter.NewActionResponse("disabled", "provider disabled"))
+	})
 }
 
 // RegisterGlobalChiRoutes registers cross-organization global listing routes.

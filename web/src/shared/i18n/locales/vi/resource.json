@@ -2074,6 +2074,9 @@
     "providerEnabled": "Đã bật nhà cung cấp.",
     "enableFailed": "Không thể bật nhà cung cấp.",
     "enableConfirm": "Bật nhà cung cấp này? Nó sẽ tham gia định tuyến ngay lập tức.",
+    "disableConfirm": "Disable this provider? It stops participating in routing until re-enabled; its configuration and credentials are retained.",
+    "providerDisabled": "Provider disabled.",
+    "disableFailed": "Failed to disable provider.",
     "mfa": {
       "radiusServer": "Máy chủ RADIUS",
       "radiusServerHint": "URL tuyệt đối kèm máy chủ và cổng, ví dụ radius://radius.example.com:1812. Runtime đăng nhập suy ra máy chủ và cổng RADIUS từ giá trị này.",

@@ -723,6 +723,16 @@ export async function enableProvider(id: string, organizationId?: string): Promi
   });
 }
 
+/**
+ * 显式停用 active 提供商（active → disabled）：停止参与运行期路由但保留配置与
+ * 凭据；停用后 DELETE 不再被 active 409 拦截。与 enable 对称。
+ */
+export async function disableProvider(id: string, organizationId?: string): Promise<void> {
+  await requestDocumentJson(withOrgQuery(`${PROVIDER_BY_ID(id)}/disable`, organizationId), {
+    method: "POST",
+  });
+}
+
 // ─────────────────────────────────────────────
 // Provider Config（非机密 per-provider 选项，如 IDV 的 idvSceneId）
 // ─────────────────────────────────────────────

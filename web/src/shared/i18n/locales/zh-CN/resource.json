@@ -2074,6 +2074,9 @@
     "providerEnabled": "提供商已启用。",
     "enableFailed": "启用提供商失败。",
     "enableConfirm": "确认启用该提供商？启用后立即参与路由。",
+    "disableConfirm": "确认停用该提供商？停用后将停止参与路由；配置与凭据会保留，可随时重新启用。",
+    "providerDisabled": "提供商已停用。",
+    "disableFailed": "停用提供商失败。",
     "mfa": {
       "radiusServer": "RADIUS 服务器",
       "radiusServerHint": "带主机与端口的绝对 URL，例如 radius://radius.example.com:1812。登录运行时从该值解析 RADIUS 主机与端口。",

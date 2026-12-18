@@ -2074,6 +2074,9 @@
     "providerEnabled": "공급자가 활성화되었습니다.",
     "enableFailed": "공급자를 활성화하지 못했습니다.",
     "enableConfirm": "이 공급자를 활성화할까요? 즉시 라우팅 대상이 됩니다.",
+    "disableConfirm": "Disable this provider? It stops participating in routing until re-enabled; its configuration and credentials are retained.",
+    "providerDisabled": "Provider disabled.",
+    "disableFailed": "Failed to disable provider.",
     "mfa": {
       "radiusServer": "RADIUS 서버",
       "radiusServerHint": "호스트와 포트가 포함된 절대 URL(예: radius://radius.example.com:1812). 로그인 런타임이 이 값에서 RADIUS 호스트와 포트를 추출합니다.",

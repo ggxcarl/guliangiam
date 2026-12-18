@@ -129,6 +129,7 @@ function ProviderDetailContent() {
     createdProviderId,
     createCommitted,
     enableMutation,
+    disableMutation,
     deleteMutation,
   } = useProviderDetail({
     providerId,
@@ -392,6 +393,21 @@ function ProviderDetailContent() {
                   <Button type="primary" loading={enableMutation.isPending}>
                     {t("enable")}
                   </Button>
+                </Popconfirm>
+              </PermissionGuard>
+            ) : null}
+            {!isNew && data && data.status === "active" ? (
+              <PermissionGuard action="provider:write" resource="providers" fallback={null}>
+                <Popconfirm
+                  title={tr("provider.disableConfirm")}
+                  okText={t("action.disable")}
+                  cancelText={t("action.cancel")}
+                  okButtonProps={{ loading: disableMutation.isPending }}
+                  onConfirm={() => {
+                    disableMutation.mutate();
+                  }}
+                >
+                  <Button loading={disableMutation.isPending}>{t("action.disable")}</Button>
                 </Popconfirm>
               </PermissionGuard>
             ) : null}

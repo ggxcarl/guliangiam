@@ -8,6 +8,7 @@ import {
   createProvider,
   deleteProvider,
   enableProvider,
+  disableProvider,
   getProvider,
   getProviderConfig,
   updateProvider,
@@ -436,6 +437,8 @@ export type UseProviderDetailReturn = {
   createCommitted: boolean;
   /** Mutation for explicit activation after a successful probe */
   enableMutation: ReturnType<typeof useMutation<void, Error, void>>;
+  /** Mutation for explicit deactivation before deletion/pause */
+  disableMutation: ReturnType<typeof useMutation<void, Error, void>>;
   /** Mutation for deleting */
   deleteMutation: ReturnType<typeof useMutation<void, Error, void>>;
 };
@@ -761,6 +764,21 @@ export function useProviderDetail(options: UseProviderDetailOptions): UseProvide
     },
   });
 
+  // ── Disable mutation（active → disabled，与 enable 对称）──
+  const disableMutation = useMutation({
+    mutationFn: async () => {
+      await disableProvider(providerId, resolvedOrgId);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["provider", providerId] });
+      await queryClient.invalidateQueries({ queryKey: ["providers"] });
+      message.success(tr("provider.providerDisabled"));
+    },
+    onError: (error) => {
+      message.error(localizedError(error, tr, "provider.disableFailed"));
+    },
+  });
+
   // ── Delete mutation ──
   const deleteMutation = useMutation({
     mutationFn: async () => {
@@ -785,6 +803,7 @@ export function useProviderDetail(options: UseProviderDetailOptions): UseProvide
     createdProviderId,
     createCommitted,
     enableMutation,
+    disableMutation,
     deleteMutation,
   };
 }

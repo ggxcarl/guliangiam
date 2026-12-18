@@ -87,6 +87,14 @@ func Routes() []route.Definition {
 			Surface:     route.SurfaceManagement,
 		},
 		{
+			Method:      "POST",
+			Pattern:     "/api/v1/providers/{id}/disable",
+			OperationID: "DisableProvider",
+			Summary:     "Disable an active provider before deletion or pausing",
+			Permission:  "providers:write",
+			Surface:     route.SurfaceManagement,
+		},
+		{
 			Method:      "GET",
 			Pattern:     "/api/v1/global/providers",
 			OperationID: "ListGlobalProviders",

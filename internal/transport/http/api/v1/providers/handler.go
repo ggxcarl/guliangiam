@@ -113,3 +113,11 @@ func (h Handler) Enable(ctx context.Context, id, organizationID string) error {
 	_, err := h.Service.EnableProvider(ctx, id, organizationID, operatorID(ctx))
 	return err
 }
+
+// Disable deactivates an active provider (active/draft → disabled via the
+// unified state machine) so it stops being selected and can subsequently be
+// deleted. It is the server-side half of the DELETE 409 "disable it first".
+func (h Handler) Disable(ctx context.Context, id, organizationID string) error {
+	_, err := h.Service.DisableProvider(ctx, id, organizationID, operatorID(ctx))
+	return err
+}

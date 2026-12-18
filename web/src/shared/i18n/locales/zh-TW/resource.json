@@ -2074,6 +2074,9 @@
     "providerEnabled": "供應商已啟用。",
     "enableFailed": "啟用供應商失敗。",
     "enableConfirm": "確認啟用此供應商？啟用後立即參與路由。",
+    "disableConfirm": "確認停用此供應商？停用後將停止參與路由；設定與憑證會保留，可隨時重新啟用。",
+    "providerDisabled": "供應商已停用。",
+    "disableFailed": "停用供應商失敗。",
     "mfa": {
       "radiusServer": "RADIUS 伺服器",
       "radiusServerHint": "帶主機與連接埠的絕對 URL，例如 radius://radius.example.com:1812。登入執行期從該值解析 RADIUS 主機與連接埠。",
