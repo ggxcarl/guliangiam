@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
@@ -354,4 +355,227 @@ func TestUpdateSelfProfile_RequiresOrganization(t *testing.T) {
 	if h.savedProfile != nil {
 		t.Fatal("missing tenant must not write")
 	}
+}
+
+// setAccountItems overrides the organization fake returned inside the self
+// profile transaction so tests can exercise server-side accountItems policy.
+func (h *selfProfileHarness) setAccountItems(t *testing.T, items ...orgdomain.AccountItem) {
+	t.Helper()
+	uow, ok := h.svc.UOW.(*customAttributeTestUnitOfWork)
+	if !ok {
+		t.Fatalf("test UOW is %T, want *customAttributeTestUnitOfWork", h.svc.UOW)
+	}
+	uow.svcTestUnitOfWork.organizations = &svcMockOrgRepo{
+		getByIDFn: func(_ context.Context, id string) (*orgdomain.Organization, error) {
+			return &orgdomain.Organization{
+				ID:       id,
+				Settings: orgdomain.OrganizationSettings{AccountItems: items},
+			}, nil
+		},
+	}
+}
+
+func selfProfileErrorMeta(t *testing.T, err error) map[string]any {
+	t.Helper()
+	var appErr *apperrors.Error
+	if !errors.As(err, &appErr) {
+		t.Fatalf("error is not *apperrors.Error: %v", err)
+	}
+	return appErr.Meta
+}
+
+// TestUpdateSelfProfile_AccountItemImmutableBlocksChange: ModifyRule=Immutable
+// must be enforced on the server, not only by disabling the browser input.
+func TestUpdateSelfProfile_AccountItemImmutableBlocksChange(t *testing.T) {
+	h := newSelfProfileHarness(selfProfileTestUser(), nil)
+	h.setAccountItems(t, orgdomain.AccountItem{Name: "Education", ModifyRule: "Immutable"})
+
+	err := h.svc.UpdateSelfProfile(context.Background(), UpdateSelfProfileCommand{
+		OrganizationID: "org-1", UserID: "user-1", Education: strPtr("graduate"),
+	})
+	if selfProfileErrorCode(err) != apperrors.CodeForbidden {
+		t.Fatalf("expected Forbidden for Immutable change, got %v", err)
+	}
+	if h.savedProfile != nil {
+		t.Fatal("Immutable field change must not write")
+	}
+}
+
+// TestUpdateSelfProfile_AccountItemAdminBlocksSelf: the self-service endpoint
+// always acts as viewerRole=self, so ModifyRule=Admin rejects effective edits.
+func TestUpdateSelfProfile_AccountItemAdminBlocksSelf(t *testing.T) {
+	h := newSelfProfileHarness(selfProfileTestUser(), nil)
+	h.setAccountItems(t, orgdomain.AccountItem{Name: "Display name", ModifyRule: "Admin"})
+
+	err := h.svc.UpdateSelfProfile(context.Background(), UpdateSelfProfileCommand{
+		OrganizationID: "org-1", UserID: "user-1", DisplayName: strPtr("Hijacked Name"),
+	})
+	if selfProfileErrorCode(err) != apperrors.CodeForbidden {
+		t.Fatalf("expected Forbidden for Admin-only change by self, got %v", err)
+	}
+	if h.savedProfile != nil {
+		t.Fatal("Admin-only field change must not write")
+	}
+}
+
+// TestUpdateSelfProfile_AccountItemUnchangedEchoAllowed: the account form echoes
+// disabled fields with their stored values on every save. An unchanged echo is
+// not a modification and must stay allowed (no false 403 / form lockout).
+func TestUpdateSelfProfile_AccountItemUnchangedEchoAllowed(t *testing.T) {
+	h := newSelfProfileHarness(selfProfileTestUser(), nil)
+	h.setAccountItems(t, orgdomain.AccountItem{Name: "Education", ModifyRule: "Immutable"})
+
+	err := h.svc.UpdateSelfProfile(context.Background(), UpdateSelfProfileCommand{
+		OrganizationID: "org-1", UserID: "user-1", Education: strPtr("bachelor"),
+	})
+	if err != nil {
+		t.Fatalf("unchanged echo of an Immutable field must be allowed: %v", err)
+	}
+	if h.savedProfile == nil || h.savedProfile.Properties["education"] != "bachelor" {
+		t.Fatalf("stored value must survive unchanged echo: %+v", h.savedProfile)
+	}
+}
+
+// TestUpdateSelfProfile_AccountItemRegexEnforced: organization regex must
+// validate changed values server-side for both folded properties and columns.
+func TestUpdateSelfProfile_AccountItemRegexEnforced(t *testing.T) {
+	t.Run("folded property rejects non-matching value", func(t *testing.T) {
+		h := newSelfProfileHarness(selfProfileTestUser(), nil)
+		h.setAccountItems(t, orgdomain.AccountItem{
+			Name: "Education", ModifyRule: "Self", Regex: `^[A-Z0-9]{2,12}$`,
+		})
+		err := h.svc.UpdateSelfProfile(context.Background(), UpdateSelfProfileCommand{
+			OrganizationID: "org-1", UserID: "user-1", Education: strPtr("lowercase-bad"),
+		})
+		if selfProfileErrorCode(err) != apperrors.CodeUnprocessableEntity {
+			t.Fatalf("expected UnprocessableEntity, got %v", err)
+		}
+		if meta := selfProfileErrorMeta(t, err); meta["field"] != "education" {
+			t.Fatalf("error meta.field = %v, want education (meta=%v)", meta["field"], meta)
+		}
+		if h.savedProfile != nil {
+			t.Fatal("regex violation must not write")
+		}
+	})
+
+	t.Run("column rejects non-matching value", func(t *testing.T) {
+		h := newSelfProfileHarness(selfProfileTestUser(), nil)
+		h.setAccountItems(t, orgdomain.AccountItem{
+			Name: "Display name", ModifyRule: "Self", Regex: `^[A-Z ]{2,20}$`,
+		})
+		err := h.svc.UpdateSelfProfile(context.Background(), UpdateSelfProfileCommand{
+			OrganizationID: "org-1", UserID: "user-1", DisplayName: strPtr("has digits 1"),
+		})
+		if selfProfileErrorCode(err) != apperrors.CodeUnprocessableEntity {
+			t.Fatalf("expected UnprocessableEntity, got %v", err)
+		}
+		if meta := selfProfileErrorMeta(t, err); meta["field"] != "displayName" {
+			t.Fatalf("error meta.field = %v, want displayName", meta["field"])
+		}
+	})
+
+	t.Run("matching value allowed", func(t *testing.T) {
+		h := newSelfProfileHarness(selfProfileTestUser(), nil)
+		h.setAccountItems(t, orgdomain.AccountItem{
+			Name: "Education", ModifyRule: "Self", Regex: `^[A-Z0-9]{2,12}$`,
+		})
+		err := h.svc.UpdateSelfProfile(context.Background(), UpdateSelfProfileCommand{
+			OrganizationID: "org-1", UserID: "user-1", Education: strPtr("UI010"),
+		})
+		if err != nil {
+			t.Fatalf("matching value must be allowed: %v", err)
+		}
+		if h.savedProfile.Properties["education"] != "UI010" {
+			t.Fatalf("education not persisted: %+v", h.savedProfile.Properties)
+		}
+	})
+
+	t.Run("empty clear skips regex", func(t *testing.T) {
+		h := newSelfProfileHarness(selfProfileTestUser(), nil)
+		h.setAccountItems(t, orgdomain.AccountItem{
+			Name: "Education", ModifyRule: "Self", Regex: `^[A-Z0-9]{2,12}$`,
+		})
+		err := h.svc.UpdateSelfProfile(context.Background(), UpdateSelfProfileCommand{
+			OrganizationID: "org-1", UserID: "user-1", Education: strPtr(""),
+		})
+		if err != nil {
+			t.Fatalf("explicit clear must bypass content regex: %v", err)
+		}
+		if _, ok := h.savedProfile.Properties["education"]; ok {
+			t.Fatalf("empty value must delete the folded key: %+v", h.savedProfile.Properties)
+		}
+	})
+}
+
+// TestUpdateSelfProfile_AccountItemPropertiesMapCovered: folded fields can also
+// arrive through the generic properties map; that alternate vector must obey
+// the same modify/regex policy (no bypass via properties.education).
+func TestUpdateSelfProfile_AccountItemPropertiesMapCovered(t *testing.T) {
+	t.Run("immutable via properties map blocked", func(t *testing.T) {
+		h := newSelfProfileHarness(selfProfileTestUser(), nil)
+		h.setAccountItems(t, orgdomain.AccountItem{Name: "Education", ModifyRule: "Immutable"})
+
+		err := h.svc.UpdateSelfProfile(context.Background(), UpdateSelfProfileCommand{
+			OrganizationID: "org-1", UserID: "user-1",
+			Properties: map[string]any{"education": "map-bypass"},
+		})
+		if selfProfileErrorCode(err) != apperrors.CodeForbidden {
+			t.Fatalf("expected Forbidden for properties-map bypass, got %v", err)
+		}
+		if h.savedProfile != nil {
+			t.Fatal("blocked properties-map change must not write")
+		}
+	})
+
+	t.Run("regex via properties map enforced", func(t *testing.T) {
+		h := newSelfProfileHarness(selfProfileTestUser(), nil)
+		h.setAccountItems(t, orgdomain.AccountItem{
+			Name: "Education", ModifyRule: "Self", Regex: `^[A-Z]+$`,
+		})
+		err := h.svc.UpdateSelfProfile(context.Background(), UpdateSelfProfileCommand{
+			OrganizationID: "org-1", UserID: "user-1",
+			Properties: map[string]any{"education": "lower"},
+		})
+		if selfProfileErrorCode(err) != apperrors.CodeUnprocessableEntity {
+			t.Fatalf("expected UnprocessableEntity for properties-map regex bypass, got %v", err)
+		}
+	})
+}
+
+// TestUpdateSelfProfile_AccountItemLegacyAliasesAndUnknownRule: historical
+// camelCase/lowercase item names still resolve, and an unrecognized non-empty
+// modify rule fails closed for an effective change.
+func TestUpdateSelfProfile_AccountItemLegacyAliasesAndUnknownRule(t *testing.T) {
+	t.Run("lowercase legacy name resolves", func(t *testing.T) {
+		h := newSelfProfileHarness(selfProfileTestUser(), nil)
+		h.setAccountItems(t, orgdomain.AccountItem{Name: "education", ModifyRule: "Immutable"})
+
+		err := h.svc.UpdateSelfProfile(context.Background(), UpdateSelfProfileCommand{
+			OrganizationID: "org-1", UserID: "user-1", Education: strPtr("x"),
+		})
+		if selfProfileErrorCode(err) != apperrors.CodeForbidden {
+			t.Fatalf("lowercase legacy item name must still enforce, got %v", err)
+		}
+	})
+
+	t.Run("None rule fails closed on change", func(t *testing.T) {
+		h := newSelfProfileHarness(selfProfileTestUser(), nil)
+		h.setAccountItems(t, orgdomain.AccountItem{Name: "Education", ModifyRule: "None"})
+
+		err := h.svc.UpdateSelfProfile(context.Background(), UpdateSelfProfileCommand{
+			OrganizationID: "org-1", UserID: "user-1", Education: strPtr("x"),
+		})
+		if selfProfileErrorCode(err) != apperrors.CodeForbidden {
+			t.Fatalf("unrecognized restrictive rule should fail closed, got %v", err)
+		}
+
+		// An unchanged echo remains a no-op even under fail-closed semantics.
+		h2 := newSelfProfileHarness(selfProfileTestUser(), nil)
+		h2.setAccountItems(t, orgdomain.AccountItem{Name: "Education", ModifyRule: "None"})
+		if err := h2.svc.UpdateSelfProfile(context.Background(), UpdateSelfProfileCommand{
+			OrganizationID: "org-1", UserID: "user-1", Education: strPtr("bachelor"),
+		}); err != nil {
+			t.Fatalf("unchanged echo should be allowed: %v", err)
+		}
+	})
 }

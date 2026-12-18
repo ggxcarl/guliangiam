@@ -596,6 +596,9 @@ func TestSelfService_UpdateProfile_PartialMerge(t *testing.T) {
 	h := newSelfServiceHarness(ctrl)
 
 	h.users.EXPECT().GetByIDForOrganization(gomock.Any(), selfSvcUserID, selfSvcOrgID).Return(selfSvcProfileUser(), nil)
+	// Account-items policy is read inside the transaction; the default self
+	// org has no configured items so the partial-merge behavior is unchanged.
+	h.orgs.EXPECT().GetByID(gomock.Any(), selfSvcOrgID).Return(selfSvcOrg(), nil)
 	var savedUser *userdomain.User
 	h.users.EXPECT().UpdateForOrganization(gomock.Any(), gomock.Any(), selfSvcOrgID).DoAndReturn(
 		func(_ context.Context, user *userdomain.User, _ string) error {
