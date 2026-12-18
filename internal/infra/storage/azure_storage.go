@@ -17,6 +17,7 @@ import (
 	ssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 // AzureBlobStorage stores objects in Azure Blob Storage using the REST API.
@@ -115,7 +116,7 @@ func (a *AzureBlobStorage) Put(ctx context.Context, key string, data []byte, con
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := httpbody.ReadLimited(resp.Body, maxAzureErrorResponseBodyBytes)
 		return apperrors.NewInternalf("azure put failed (status %d): %s", resp.StatusCode, string(body))
 	}
 	return nil
@@ -152,7 +153,7 @@ func (a *AzureBlobStorage) Get(ctx context.Context, key string) ([]byte, error) 
 		return nil, apperrors.NewNotFoundf("azure get: object not found: %s", key)
 	}
 	if resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := httpbody.ReadLimited(resp.Body, maxAzureErrorResponseBodyBytes)
 		return nil, apperrors.NewInternalf("azure get failed (status %d): %s", resp.StatusCode, string(body))
 	}
 
@@ -191,7 +192,7 @@ func (a *AzureBlobStorage) Delete(ctx context.Context, key string) error {
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 && resp.StatusCode != http.StatusNotFound {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := httpbody.ReadLimited(resp.Body, maxAzureErrorResponseBodyBytes)
 		return apperrors.NewInternalf("azure delete failed (status %d): %s", resp.StatusCode, string(body))
 	}
 	return nil
@@ -274,13 +275,13 @@ func (a *AzureBlobStorage) List(ctx context.Context, prefix string) ([]ObjectInf
 	defer resp.Body.Close()
 
 	if resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := httpbody.ReadLimited(resp.Body, maxAzureErrorResponseBodyBytes)
 		return nil, apperrors.NewInternalf("azure list failed (status %d): %s", resp.StatusCode, string(body))
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxAzureListResponseBodyBytes)
 	if err != nil {
-		return nil, apperrors.WrapInternalf(err, "azure list read body")
+		return nil, apperrors.Wrapf(apperrors.CodeUnavailable, err, "azure list read body")
 	}
 
 	var results azureEnumerationResults

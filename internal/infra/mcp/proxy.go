@@ -5,13 +5,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 	ssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 
 	domaingateway "github.com/guliangiam/guliangiam/internal/domain/gateway"
@@ -220,9 +220,9 @@ func (p *Proxy) CallTool(ctx context.Context, serverID, toolName string, argumen
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxMCPToolResponseBodyBytes)
 	if err != nil {
-		return nil, apperrors.WrapInternalf(err, "mcp read response for %s/%s", serverID, toolName)
+		return nil, apperrors.Wrapf(apperrors.CodeUnavailable, err, "mcp read response for %s/%s", serverID, toolName)
 	}
 
 	// Non-2xx → actionable upstream error with status + body snippet
@@ -323,9 +323,9 @@ func (p *Proxy) getAccessToken(ctx context.Context, server *MCPServerConfig) (st
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxMCPTokenResponseBodyBytes)
 	if err != nil {
-		return "", apperrors.WrapInternalf(err, "mcp read token response")
+		return "", apperrors.Wrapf(apperrors.CodeUnavailable, err, "mcp read token response")
 	}
 
 	var tokenResp struct {
@@ -375,10 +375,15 @@ func (p *Proxy) fetchTools(ctx context.Context, server *MCPServerConfig) ([]Tool
 	}
 	defer resp.Body.Close()
 
+	rawBody, err := httpbody.ReadLimited(resp.Body, maxMCPToolResponseBodyBytes)
+	if err != nil {
+		return nil, err
+	}
+
 	var result struct {
 		Tools []Tool `json:"tools"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&result); err != nil {
+	if err := json.Unmarshal(rawBody, &result); err != nil {
 		return nil, err
 	}
 
