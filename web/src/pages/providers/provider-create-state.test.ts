@@ -35,6 +35,14 @@ describe("buildProviderCategoryReset", () => {
     expect(reset.providerType).toBe("aliyun");
   });
 
+  it("selects the Captcha default UI kind on create", () => {
+    const reset = buildProviderCategoryReset("Captcha", {
+      isNew: true,
+      canUseDedicatedNotification: true,
+    });
+    expect(reset.providerType).toBe("Default");
+  });
+
   it("selects dedicated Notification defaults when permitted", () => {
     const reset = buildProviderCategoryReset("Notification", {
       isNew: true,
@@ -81,7 +89,13 @@ describe("buildProviderCategoryReset", () => {
       expect(next.scopes).toEqual([]);
       expect(next.port).toBe(0);
       expect(next.providerType).toBe(
-        category === "FaceId" ? "aliyun" : category === "Notification" ? "email" : undefined,
+        category === "FaceId"
+          ? "aliyun"
+          : category === "Notification"
+            ? "email"
+            : category === "Captcha"
+              ? "Default"
+              : undefined,
       );
     },
   );

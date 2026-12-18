@@ -100,6 +100,10 @@ export function buildProviderCategoryReset(
     reset.notificationSource =
       category === "Notification" && !options.canUseDedicatedNotification ? "unified" : "dedicated";
     if (category === "FaceId") reset.providerType = "aliyun";
+    // Captcha 类型选项的首项是 UI 值 "Default"（经 captchaUITypeToKind 映射为
+    // 后端枚举 "default"）；通用播种的 "Custom" 不在 captchaProviderType 枚举内，
+    // 不预置会让默认新建路径提交 422。
+    if (category === "Captcha") reset.providerType = "Default";
     if (category === "Notification") {
       reset.providerType = reset.notificationSource === "unified" ? "DingTalk" : "email";
     }

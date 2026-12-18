@@ -205,12 +205,16 @@ function ProviderDetailContent() {
     if (!initial) return;
     initializedCreateSearch.current = searchKey;
     // 同入口草稿可能已恢复一个具体类型（如 FaceId 的 tencent）；仅当 store 里
-    // 只有播种的通用类型/空值时才写入类别默认类型（aliyun/email）。
+    // 只有播种的通用类型/空值时才写入类别默认类型（aliyun/default/email）。
     const currentType = form.getFieldValue("providerType") as string | undefined;
     const hasSpecificRestoredType = Boolean(currentType) && currentType !== "Custom";
     let nextType: string | undefined;
     if (initial.category === "FaceId") {
       nextType = hasSpecificRestoredType ? currentType : "aliyun";
+    } else if (initial.category === "Captcha") {
+      // 通用播种值 "Custom" 对 Captcha 是非法枚举（提交 422），缺省回落到
+      // UI "Default" → 后端 "default"；旧版本残留的 Custom 草稿也由此自愈。
+      nextType = hasSpecificRestoredType ? currentType : "Default";
     } else if (initial.category === "Notification" && initial.source !== "unified") {
       nextType = hasSpecificRestoredType ? currentType : "email";
     } else if (!preset) {

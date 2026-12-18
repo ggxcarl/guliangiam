@@ -391,6 +391,25 @@ describe("ProviderDetailPage unified create adapters", () => {
     expect(mockNavigate).toHaveBeenCalledWith("/providers?category=Captcha");
   });
 
+  it("submits the backend default captcha kind without manually choosing a type", async () => {
+    renderPage("?category=Captcha");
+    await fillName("captcha-default-demo");
+    await chooseInitialType("Captcha");
+    await userEvent.setup().type(screen.getByLabelText("siteKey"), "site-key");
+    await userEvent.setup().type(screen.getByLabelText("secretKey"), "secret-key");
+    await save();
+
+    await waitFor(() => expect(mockCreateCaptcha).toHaveBeenCalledTimes(1));
+    expect(mockCreateCaptcha.mock.calls[0][0]).toMatchObject({
+      organizationId: "org-1",
+      name: "captcha-default-demo",
+      providerType: "default",
+      siteKey: "site-key",
+      secretKey: "secret-key",
+    });
+    expect(mockCreateProvider).not.toHaveBeenCalled();
+  });
+
   it("creates a dedicated Notification channel with only the selected channel config", async () => {
     const user = userEvent.setup();
     const { invalidateSpy } = renderPage("?category=Notification");
