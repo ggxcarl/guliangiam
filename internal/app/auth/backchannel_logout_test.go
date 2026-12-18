@@ -506,6 +506,27 @@ func TestPostBackchannelLogoutToken_RequestCreationError(t *testing.T) {
 	assert.Contains(t, err.Error(), "create backchannel logout request")
 }
 
+// TestPostBackchannelLogoutToken_OversizedErrorBody verifies the RP
+// diagnostic body is capped: an oversize non-2xx response fails with a generic
+// message and must not echo the upstream payload into the returned error.
+func TestPostBackchannelLogoutToken_OversizedErrorBody(t *testing.T) {
+	origClient := backchannelHTTPClient
+	backchannelHTTPClient = http.DefaultClient
+	t.Cleanup(func() { backchannelHTTPClient = origClient })
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(strings.Repeat("y", int(backchannelErrorBodyLimit)+1)))
+	}))
+	defer server.Close()
+
+	err := postBackchannelLogoutToken(context.Background(), server.URL, "logout-token")
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "502")
+	assert.Contains(t, err.Error(), "body unreadable or too large")
+	assert.NotContains(t, err.Error(), strings.Repeat("y", 64))
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // SendBackchannelLogout — 带 BackchannelLogoutUri → delivered / delivered_with_error
 // ═══════════════════════════════════════════════════════════════════════

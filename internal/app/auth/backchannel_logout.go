@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -17,11 +16,16 @@ import (
 	sessiondomain "github.com/guliangiam/guliangiam/internal/domain/sessions"
 	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 const (
 	backchannelLogoutTokenTTL    = 5 * time.Minute
 	backchannelLogoutHTTPTimeout = 10 * time.Second
+	// backchannelErrorBodyLimit bounds the non-2xx RP diagnostic body embedded
+	// in the returned error so a malicious/broken RP cannot stream unbounded
+	// data into the fire-and-forget logout path.
+	backchannelErrorBodyLimit int64 = 4 << 10
 )
 
 // backchannelHTTPClient is the package-level HTTP client used by
@@ -285,7 +289,10 @@ func postBackchannelLogoutToken(ctx context.Context, logoutURI, logoutToken stri
 	// Per OIDC spec: 200 OK means the RP accepted the logout notification.
 	// Any other status is an error.
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, readErr := httpbody.ReadLimited(resp.Body, backchannelErrorBodyLimit)
+		if readErr != nil {
+			return apperrors.NewInternalf("backchannel logout rejected: status=%d, body unreadable or too large", resp.StatusCode)
+		}
 		return apperrors.NewInternalf("backchannel logout rejected: status=%d, body=%s", resp.StatusCode, string(body))
 	}
 
