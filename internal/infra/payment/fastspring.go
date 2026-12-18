@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	ssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 // FastSpringGateway implements PaymentGateway for FastSpring.
@@ -98,7 +98,7 @@ func (g *FastSpringGateway) CreatePayment(ctx context.Context, orderID string, a
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxPaymentResponseBodyBytes)
 	if err != nil {
 		return nil, newTransportErrorf(err, "fastspring: read response")
 	}
@@ -139,7 +139,7 @@ func (g *FastSpringGateway) QueryPayment(ctx context.Context, outTradeNo string)
 		return &PaymentStatusResult{TradeNo: outTradeNo, Status: statusPending}, nil
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxPaymentResponseBodyBytes)
 	if err != nil {
 		return nil, newTransportErrorf(err, "fastspring: read response")
 	}

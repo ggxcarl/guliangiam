@@ -16,6 +16,7 @@ import (
 	ssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 // AirwallexGateway implements PaymentGateway for Airwallex.
@@ -73,7 +74,7 @@ func (g *AirwallexGateway) getAccessToken(ctx context.Context) (string, error) {
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := httpbody.ReadLimited(resp.Body, maxPaymentResponseBodyBytes)
 	if err != nil {
 		return "", newTransportErrorf(err, "airwallex: read auth response")
 	}
@@ -121,7 +122,7 @@ func (g *AirwallexGateway) doRequest(ctx context.Context, method, path string, p
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := httpbody.ReadLimited(resp.Body, maxPaymentResponseBodyBytes)
 	if err != nil {
 		return nil, newTransportErrorf(err, "airwallex: read response")
 	}

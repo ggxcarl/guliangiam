@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -16,6 +15,7 @@ import (
 	ssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 // GCGateway implements PaymentGateway for GC (Government Cloud) payment.
@@ -95,7 +95,7 @@ func (g *GCGateway) doPost(ctx context.Context, bodyBytes []byte) ([]byte, error
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(resp.Body)
+	respBytes, err := httpbody.ReadLimited(resp.Body, maxPaymentResponseBodyBytes)
 	if err != nil {
 		return nil, newTransportErrorf(err, "gc: read response")
 	}

@@ -2,6 +2,10 @@ package payment
 
 import "context"
 
+// maxPaymentResponseBodyBytes bounds synchronous payment API JSON and
+// provider error responses.
+const maxPaymentResponseBodyBytes int64 = 1 << 20
+
 // PaymentGateway is the interface for payment gateways.
 type PaymentGateway interface {
 	// CreatePayment creates a payment and returns the payment URL for the user to complete payment.
