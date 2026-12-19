@@ -4,6 +4,7 @@ import {
   getApplicationsPaginated,
   getApplicationOptions,
   getApplication,
+  applicationDetailSchema,
   getApplicationByClientId,
   resolveApplication,
   getApplicationDeleteSummary,
@@ -46,6 +47,31 @@ const mockAppListResponse = {
   ],
   page: { page: 1, pageSize: 50, total: 1 },
 };
+
+describe("applicationDetailSchema provider sign-in compatibility", () => {
+  const base = {
+    ...mockAppListResponse.items[0],
+    organizationId: "org-1",
+    tokenEndpointAuthMethod: "client_secret_post",
+    revision: 1,
+    homepageUrl: "",
+    description: "",
+    providerItems: [{ provider: "prov-legacy", canSignUp: true }],
+  };
+
+  it("treats an omitted canSignIn as enabled for historical rows", () => {
+    const parsed = applicationDetailSchema.parse(base);
+    expect(parsed.providerItems[0].canSignIn).toBe(true);
+  });
+
+  it("preserves an explicit false", () => {
+    const parsed = applicationDetailSchema.parse({
+      ...base,
+      providerItems: [{ provider: "prov-disabled", canSignIn: false }],
+    });
+    expect(parsed.providerItems[0].canSignIn).toBe(false);
+  });
+});
 
 describe("Application API", () => {
   beforeEach(() => {

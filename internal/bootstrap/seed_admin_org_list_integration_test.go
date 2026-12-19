@@ -86,11 +86,25 @@ func TestSeedAdminSeesOrganizationList_Integration(t *testing.T) {
 
 	csrf := primeCSRFCookie(t, client, server.URL)
 	loginAsSeedAdmin(t, client, server.URL, csrf)
+	changeReq, err := http.NewRequest(http.MethodPost, server.URL+"/api/v1/auth/password/change", bytes.NewReader(mustJSON(t, map[string]string{
+		"oldPassword": "Guliang@2026",
+		"newPassword": "P1-Verify-2026!",
+	})))
+	require.NoError(t, err)
+	changeReq.Header.Set("Content-Type", "application/json")
+	changeReq.Header.Set("X-CSRF-Token", csrf)
+	changeResp, err := client.Do(changeReq)
+	require.NoError(t, err)
+	changeBody, _ := io.ReadAll(changeResp.Body)
+	_ = changeResp.Body.Close()
+	require.Equal(t, http.StatusOK, changeResp.StatusCode, string(changeBody))
 
 	resp, err := client.Get(server.URL + "/api/v1/organizations?page=1&pageSize=10")
 	require.NoError(t, err)
-	defer resp.Body.Close()
-	require.Equal(t, http.StatusOK, resp.StatusCode)
+	respBody, readErr := io.ReadAll(resp.Body)
+	require.NoError(t, readErr)
+	_ = resp.Body.Close()
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(respBody))
 
 	var body struct {
 		Items []struct {
@@ -100,7 +114,7 @@ func TestSeedAdminSeesOrganizationList_Integration(t *testing.T) {
 			Total int64 `json:"total"`
 		} `json:"page"`
 	}
-	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	require.NoError(t, json.NewDecoder(bytes.NewReader(respBody)).Decode(&body))
 	require.GreaterOrEqual(t, body.Page.Total, int64(2))
 	require.GreaterOrEqual(t, len(body.Items), 2)
 
@@ -109,6 +123,13 @@ func TestSeedAdminSeesOrganizationList_Integration(t *testing.T) {
 		slugs = append(slugs, item.Slug)
 	}
 	require.Contains(t, slugs, "built-in")
+}
+
+func mustJSON(t *testing.T, value any) []byte {
+	t.Helper()
+	encoded, err := json.Marshal(value)
+	require.NoError(t, err)
+	return encoded
 }
 
 func primeCSRFCookie(t *testing.T, client *http.Client, baseURL string) string {

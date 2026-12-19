@@ -8,14 +8,19 @@ import type { CreateUserPayload } from "@/shared/api/iam/user";
 import type { UserCreateFormValues } from "./tabs/types";
 
 /** Assemble the createUser request body from the user create form values. */
-export function buildUserCreatePayload(values: UserCreateFormValues): CreateUserPayload {
+export function buildUserCreatePayload(
+  values: UserCreateFormValues,
+  options: { includeAdminFlag?: boolean } = {},
+): CreateUserPayload {
   return {
     organizationId: values.organizationId?.trim() ?? "",
     username: values.username?.trim() ?? "",
     externalId: values.externalId?.trim() ?? "",
     userType: values.userType?.trim() ?? "",
     status: values.status?.trim() ?? "",
-    isAdmin: values.isAdmin ?? false,
+    // Ordinary users:write must not echo a hidden/stale manager linkage into
+    // the privileged field. Explicit users:admin callers retain the value.
+    isAdmin: options.includeAdminFlag === false ? false : (values.isAdmin ?? false),
     isForbidden: values.isForbidden ?? false,
     isDeleted: values.isDeleted ?? false,
     needUpdatePassword: values.needUpdatePassword ?? false,

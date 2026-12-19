@@ -38,14 +38,6 @@ const MfaPushCard: React.FC<MfaPushCardProps> = ({
     countdownRef.current = null;
   }, []);
 
-  useEffect(() => {
-    if (autoStart) {
-      handleRequest();
-    }
-    return () => clearTimers();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
   const handleRequest = useCallback(async () => {
     setError(null);
     setStatus("idle");
@@ -86,6 +78,22 @@ const MfaPushCard: React.FC<MfaPushCardProps> = ({
       setError(t("mfa.push.requestFailed", { error: String(e) }));
     }
   }, [onRequestPush, onPollStatus, clearTimers, t]);
+
+  useEffect(() => {
+    if (!autoStart) return;
+    // 仅在挂载时自动启动，保持原有行为；重试由按钮显式触发。
+    // cancelled 阻止 StrictMode 清理后仍启动请求。
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      if (!cancelled) void handleRequest();
+    }, 0);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+      clearTimers();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const handleRetry = useCallback(() => {
     handleRequest();

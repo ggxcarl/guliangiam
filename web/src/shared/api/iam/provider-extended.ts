@@ -668,12 +668,14 @@ export async function getProvider(id: string, organizationId?: string): Promise<
 
 export async function createProvider(
   payload: CreateProviderPayload,
+  idempotencyKey?: string,
 ): Promise<CreateProviderResult> {
   const response = await requestDocumentJson(`${PROVIDERS}`, {
     method: "POST",
     body: JSON.stringify(payload),
     headers: {
       "Content-Type": "application/json",
+      ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
     },
   });
   return createProviderResultSchema.parse(response);
@@ -717,6 +719,16 @@ export async function testProviderConnection(id: string, organizationId?: string
 /** 探测通过后的显式启用；与探测分离，避免测试动作产生状态/审计写入。 */
 export async function enableProvider(id: string, organizationId?: string): Promise<void> {
   await requestDocumentJson(withOrgQuery(`${PROVIDER_BY_ID(id)}/enable`, organizationId), {
+    method: "POST",
+  });
+}
+
+/**
+ * 显式停用 active 提供商（active → disabled）：停止参与运行期路由但保留配置与
+ * 凭据；停用后 DELETE 不再被 active 409 拦截。与 enable 对称。
+ */
+export async function disableProvider(id: string, organizationId?: string): Promise<void> {
+  await requestDocumentJson(withOrgQuery(`${PROVIDER_BY_ID(id)}/disable`, organizationId), {
     method: "POST",
   });
 }

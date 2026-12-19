@@ -4,6 +4,14 @@ import { userCreateSchema } from "@/shared/api/iam/schemas";
 import { buildUserCreatePayload } from "./user-create-payload";
 
 describe("buildUserCreatePayload", () => {
+  it("forces isAdmin false when the caller lacks users:admin", () => {
+    const payload = buildUserCreatePayload(
+      { organizationId: "org-1", username: "alice", isAdmin: true },
+      { includeAdminFlag: false },
+    );
+    expect(payload.isAdmin).toBe(false);
+  });
+
   it("normalizes and preserves the complete form data contract", () => {
     const payload = buildUserCreatePayload({
       organizationId: " org-1 ",

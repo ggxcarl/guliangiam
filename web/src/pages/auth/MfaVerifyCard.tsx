@@ -92,6 +92,7 @@ export function MfaVerifyCard({
       await sendVerificationCode({
         organizationId,
         applicationId,
+        purpose: "mfa",
         dest: selectedMfa.secret,
         type: verificationType,
         // Backend returns ISO 3166-1 alpha-2 (new rows) or a legacy dial prefix;

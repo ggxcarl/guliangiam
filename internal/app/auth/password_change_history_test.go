@@ -36,6 +36,23 @@ type historyUserRepo struct {
 	failCreate error
 	failRead   error
 	updated    *userdomain.UserCredentials
+
+	roleBindings       []userdomain.UserRoleBinding
+	replaceRolesErr    error
+	replaceRolesCalled bool
+	replaceGroupsErr   error
+	contactCount       int64
+	contactCountErr    error
+}
+
+func (r *historyUserRepo) ReplaceRoleBindings(_ context.Context, _ string, bindings []userdomain.UserRoleBinding) error {
+	r.replaceRolesCalled = true
+	r.roleBindings = append([]userdomain.UserRoleBinding(nil), bindings...)
+	return r.replaceRolesErr
+}
+
+func (r *historyUserRepo) ReplaceGroupMemberships(context.Context, string, []userdomain.UserGroupMembership) error {
+	return r.replaceGroupsErr
 }
 
 func (r *historyUserRepo) GetByUsername(_ context.Context, organizationID, username string) (*userdomain.User, error) {
@@ -58,6 +75,20 @@ func (r *historyUserRepo) GetByLoginIdentifier(ctx context.Context, organization
 	return nil, apperrors.NewNotFound("user not found")
 }
 
+func (r *historyUserRepo) CountLoginEmailUsers(context.Context, string, string) (int64, error) {
+	if r.contactCountErr != nil {
+		return 0, r.contactCountErr
+	}
+	if r.contactCount > 0 {
+		return r.contactCount, nil
+	}
+	return 1, nil
+}
+
+func (r *historyUserRepo) CountLoginPhoneUsers(context.Context, string, []string) (int64, error) {
+	return r.CountLoginEmailUsers(context.Background(), "", "")
+}
+
 func (r *historyUserRepo) Create(_ context.Context, user *userdomain.User) error {
 	r.user = user
 	return nil
@@ -75,7 +106,7 @@ func (r *historyUserRepo) UpdateCredentials(_ context.Context, credentials *user
 	return nil
 }
 
-func (r *historyUserRepo) SetContactVerifiedForOrganization(context.Context, string, string, bool, bool) error {
+func (r *historyUserRepo) MarkContactVerifiedForOrganization(context.Context, string, string, string, string) error {
 	return nil
 }
 
@@ -141,6 +172,14 @@ func (r *historyOrgRepo) GetByID(_ context.Context, _ string) (*orgdomain.Organi
 type historySessionRepo struct {
 	sessionsdomain.Repository
 	revocations int
+	getByIDErr  error
+}
+
+func (r *historySessionRepo) GetByID(context.Context, string) (*sessionsdomain.Session, error) {
+	if r.getByIDErr != nil {
+		return nil, r.getByIDErr
+	}
+	return nil, apperrors.NewNotFound("session not found")
 }
 
 func (r *historySessionRepo) RevokeByUserExcept(_ context.Context, _ string, _ string, _ time.Time) (int64, error) {
@@ -175,9 +214,10 @@ type historyVerificationRepo struct {
 	vType         string
 	lookupErr     error
 	codeLookupErr error
+	statusUpdates int
 }
 
-func (r *historyVerificationRepo) GetActiveByRecipientAndCode(_ context.Context, recipient string, _ string, vType string) (*verificationsdomain.Verification, error) {
+func (r *historyVerificationRepo) GetActiveByRecipientAndCode(_ context.Context, _, recipient string, _ string, vType string) (*verificationsdomain.Verification, error) {
 	r.recipient = recipient
 	r.vType = vType
 	if r.verification == nil {
@@ -192,7 +232,7 @@ func (r *historyVerificationRepo) GetActiveByRecipientAndCode(_ context.Context,
 	return r.verification, nil
 }
 
-func (r *historyVerificationRepo) GetActiveByRecipient(_ context.Context, _ string, _ string) (*verificationsdomain.Verification, error) {
+func (r *historyVerificationRepo) GetActiveByRecipient(_ context.Context, _, _ string, _ string) (*verificationsdomain.Verification, error) {
 	if r.verification != nil {
 		return r.verification, nil
 	}
@@ -203,6 +243,10 @@ func (r *historyVerificationRepo) GetActiveByRecipient(_ context.Context, _ stri
 }
 
 func (r *historyVerificationRepo) UpdateStatus(_ context.Context, _ string, _ string) error {
+	r.statusUpdates++
+	if r.verification != nil {
+		r.verification.Status = "consumed"
+	}
 	return nil
 }
 
@@ -271,7 +315,7 @@ func newHistoryStack(historyCount int) (*Service, *historyUoW) {
 		apps:          &loginTestAppRepository{apps: map[string]*applicationsdomain.Application{app.ID: app}},
 		sessions:      &historySessionRepo{},
 		tokens:        &historyTokenRepo{},
-		verifications: &historyVerificationRepo{verification: &verificationsdomain.Verification{ID: "verification-1", OrganizationID: testOrgID}},
+		verifications: &historyVerificationRepo{verification: &verificationsdomain.Verification{ID: "verification-1", OrganizationID: testOrgID, Purpose: verificationsdomain.PurposePasswordReset}},
 		records:       &historyRecordRepo{},
 		outbox:        &historyOutboxRepo{},
 		invitations:   &historyInvitationRepo{},

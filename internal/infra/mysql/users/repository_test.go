@@ -177,11 +177,21 @@ func TestRepository_GetByID_Found(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestBuildColumnSearchEmailIsExactAndCaseInsensitive(t *testing.T) {
+	column, ok := allowedSearchFields["email"]
+	require.True(t, ok)
+	require.Equal(t, "p.email", column)
+	clause, value := buildColumnSearch("email", "alice@example.test")
+	require.Contains(t, clause, "LOWER(p.email) = LOWER(?)")
+	require.Equal(t, "alice@example.test", value)
+}
+
 func TestRepositoryCreateBackfillsProfileUserID(t *testing.T) {
 	db, mock := newMockDB(t)
 	defer db.Close()
 
 	mock.ExpectBegin()
+	expectMySQLContactLock(mock, "org-1")
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `users`")).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_signin_tracking`")).
@@ -194,13 +204,15 @@ func TestRepositoryCreateBackfillsProfileUserID(t *testing.T) {
 		WithArgs(anyArgs(8)...).WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_custom_attributes`")).
 		WithArgs(anyArgs(11)...).WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_profiles`")).
+	mock.ExpectQuery(regexp.QuoteMeta(queryUserProfileExists)).
+		WithArgs("user-ldap").
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectExec(regexp.QuoteMeta(queryInsertUserProfile)).
 		WithArgs("user-ldap", "LDAP User", nil, nil, nil, nil, false, nil, false,
 			nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil,
-			nil, nil, nil, []byte("{}")).
+			nil, nil, nil, []byte("{}"), "user-ldap").
 		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_credentials`")).
-		WithArgs(anyArgs(10)...).WillReturnResult(sqlmock.NewResult(1, 1))
+	// No password/access key: MySQL must skip the zero-value credentials row.
 	mock.ExpectCommit()
 
 	repo := NewRepository(db)
@@ -227,6 +239,34 @@ func TestGetUserByLoginIdentifierSQLDoesNotDuplicateProfileJoin(t *testing.T) {
 	normalized := strings.ReplaceAll(queryGetUserByLoginIdentifier, "`", "")
 	assert.Equal(t, 1, strings.Count(normalized, "LEFT JOIN user_profiles p"))
 	assert.Contains(t, normalized, "LOWER(p.email) = LOWER(?)")
+}
+
+func TestRepository_MarkContactVerified_UpdateArgs(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+	mock.ExpectExec("UPDATE `user_profiles`").
+		WithArgs("user-1", "org-1", "current@example.com").
+		WillReturnResult(sqlmock.NewResult(0, 1))
+	r := NewRepository(db)
+	require.NoError(t, r.MarkContactVerifiedForOrganization(context.Background(), "user-1", "org-1", "email", "current@example.com"))
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_MarkContactVerified_ZeroRowsChecksCurrentRecipient(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+	mock.ExpectExec("UPDATE `user_profiles`").
+		WithArgs("user-1", "org-1", "old@example.com").
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery("SELECT 1").
+		WithArgs("user-1", "org-1", "old@example.com").
+		WillReturnRows(sqlmock.NewRows([]string{"1"}))
+	r := NewRepository(db)
+	err := r.MarkContactVerifiedForOrganization(context.Background(), "user-1", "org-1", "email", "old@example.com")
+	var appErr *apperrors.Error
+	require.True(t, errors.As(err, &appErr))
+	assert.Equal(t, apperrors.CodeNotFound, appErr.Code)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestRepository_GetByID_NotFound(t *testing.T) {
@@ -365,6 +405,7 @@ func TestRepository_Create(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectBegin()
+	expectMySQLContactLock(mock, "org-1")
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `users`")).
 		WithArgs(
 			"user-1", "org-1", "alice", nil, "user", "active",
@@ -389,14 +430,17 @@ func TestRepository_Create(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_custom_attributes`")).
 		WithArgs(anyArgs(11)...).
 		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectQuery(regexp.QuoteMeta(queryUserProfileExists)).
+		WithArgs("user-1").
+		WillReturnError(sql.ErrNoRows)
 
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_profiles`")).
+	mock.ExpectExec(regexp.QuoteMeta(queryInsertUserProfile)).
 		WithArgs(
 			"user-1", "Alice", "Alice", "Chen", nil,
 			"alice@example.com", true, nil, false,
 			nil, nil, nil, nil, nil, nil, nil, nil, nil,
 			nil, nil, nil, nil, nil, nil, nil, nil,
-			[]byte("{}"),
+			[]byte("{}"), "user-1",
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
@@ -445,6 +489,7 @@ func TestRepository_Create_ProfileFailureRollsBack(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectBegin()
+	expectMySQLContactLock(mock, "org-1")
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `users`")).
 		WithArgs(anyArgs(22)...).
 		WillReturnResult(sqlmock.NewResult(1, 1))
@@ -452,7 +497,10 @@ func TestRepository_Create_ProfileFailureRollsBack(t *testing.T) {
 		mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `" + table + "`")).
 			WillReturnResult(sqlmock.NewResult(1, 1))
 	}
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_profiles`")).
+	mock.ExpectQuery(regexp.QuoteMeta(queryUserProfileExists)).
+		WithArgs("user-1").
+		WillReturnError(sql.ErrNoRows)
+	mock.ExpectExec(regexp.QuoteMeta(queryInsertUserProfile)).
 		WillReturnError(errors.New("user_profiles insert failed"))
 	mock.ExpectRollback()
 
@@ -642,15 +690,25 @@ func TestRepository_UpdateProfile(t *testing.T) {
 	db, mock := newMockDB(t)
 	defer db.Close()
 
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO `user_profiles`")).
+	assert.Contains(t, queryUpdateUserProfile, "updated_at = NOW(6)")
+	assert.Contains(t, queryUpdateUserProfile, "revision = revision + 1")
+
+	mock.ExpectBegin()
+	expectMySQLProfileOrganizationLookup(mock, "user-1", "org-1")
+	expectMySQLContactLock(mock, "org-1")
+	mock.ExpectQuery(regexp.QuoteMeta(queryUserProfileExists)).
+		WithArgs("user-1").
+		WillReturnRows(sqlmock.NewRows([]string{"user_id"}).AddRow("user-1"))
+	mock.ExpectExec(regexp.QuoteMeta(queryUpdateUserProfile)).
 		WithArgs(
-			"user-1", "Alice Renamed", nil, nil, nil,
+			"Alice Renamed", nil, nil, nil,
 			nil, true, nil, false,
 			nil, nil, nil, nil, nil, nil, nil, nil, nil,
 			nil, nil, nil, nil, nil, nil, nil, nil,
-			[]byte("{}"),
+			[]byte("{}"), "user-1",
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectCommit()
 
 	r := NewRepository(db)
 	err := r.UpdateProfile(context.Background(), &domain.UserProfile{
@@ -695,6 +753,35 @@ func TestRepository_ReplaceIdentities(t *testing.T) {
 	err := r.ReplaceIdentities(context.Background(), "user-1", idents)
 	assert.NoError(t, err)
 	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_UpdateIdentityZeroAffectedRows(t *testing.T) {
+	identity := &domain.UserIdentity{ID: "identity-1", UserID: "user-1", ProviderID: "provider-1", ProfileSnapshot: map[string]any{}}
+	t.Run("unchanged values remain successful", func(t *testing.T) {
+		db, mock := newMockDB(t)
+		defer db.Close()
+		mock.ExpectExec(regexp.QuoteMeta(queryUpdateUserIdentity)).
+			WithArgs("provider-account", []byte(`{}`), identity.ID, identity.UserID, identity.ProviderID).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `user_identities`")).
+			WithArgs(identity.ID, identity.UserID, identity.ProviderID).
+			WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+		identity.ProviderAccount = "provider-account"
+		require.NoError(t, NewRepository(db).UpdateIdentity(context.Background(), identity))
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+	t.Run("missing row is not found", func(t *testing.T) {
+		db, mock := newMockDB(t)
+		defer db.Close()
+		mock.ExpectExec(regexp.QuoteMeta(queryUpdateUserIdentity)).
+			WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT 1 FROM `user_identities`")).
+			WillReturnError(sql.ErrNoRows)
+		err := NewRepository(db).UpdateIdentity(context.Background(), identity)
+		require.Error(t, err)
+		assert.Equal(t, apperrors.CodeNotFound, apperrors.FromError(err).Code)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
 }
 
 // ─── ListRoleBindingsByUserIDs ────────────────────────────────────────

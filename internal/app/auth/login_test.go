@@ -180,7 +180,12 @@ func (u loginTestUnitOfWork) Providers() providerdomain.Repository         { ret
 func (u loginTestUnitOfWork) Roles() roledomain.Repository                 { return nil }
 func (u loginTestUnitOfWork) Sessions() sessiondomain.Repository           { return u.sessRepo }
 func (u loginTestUnitOfWork) Tokens() tokendomain.Repository               { return u.tokenRepo }
-func (u loginTestUnitOfWork) Users() userdomain.Repository                 { return u.userRepo }
+func (u loginTestUnitOfWork) Users() userdomain.Repository {
+	if u.userRepo == nil {
+		return &loginTestUserRepository{users: map[string]*userdomain.User{}}
+	}
+	return u.userRepo
+}
 func (u *loginTestUnitOfWork) Records() recordsdomain.Repository {
 	return u.RecordsOrNoop(u.recordsRepo)
 }
@@ -322,8 +327,16 @@ type loginTestUserRepository struct {
 	callLog            *loginTestCallLog
 	// revisionGuard 打开后，Update 复刻生产仓储的乐观锁约定：入参 revision
 	// 必须等于载入时的 revision+1（SQL 用 Revision-1 作为 WHERE 值）。
-	revisionGuard   bool
-	loadedRevisions map[string]int64
+	revisionGuard            bool
+	loadedRevisions          map[string]int64
+	updateForOrganizationErr error
+	createErr                error
+	createIdentityErr        error
+	getByProviderIdentityErr error
+	providerIdentityUser     *userdomain.User
+	getByUsernameErr         error
+	contactCount             int64
+	contactCountErr          error
 }
 
 func (r *loginTestUserRepository) recordLoadedRevision(user *userdomain.User) {
@@ -364,6 +377,9 @@ func (r *loginTestUserRepository) GetByIDForOrganization(ctx context.Context, id
 }
 
 func (r *loginTestUserRepository) GetByUsername(ctx context.Context, organizationID, username string) (*userdomain.User, error) {
+	if r.getByUsernameErr != nil {
+		return nil, r.getByUsernameErr
+	}
 	orgUsers, ok := r.usersByOrg[organizationID]
 	if !ok {
 		return nil, apperrors.NewNotFound("user not found")
@@ -407,10 +423,60 @@ func (r *loginTestUserRepository) GetByLoginIdentifier(ctx context.Context, orga
 	return nil, apperrors.NewNotFound("user not found")
 }
 
+func (r *loginTestUserRepository) countLoginContact(organizationID, value string) (int64, error) {
+	if r.contactCountErr != nil {
+		return 0, r.contactCountErr
+	}
+	if r.contactCount > 0 {
+		return r.contactCount, nil
+	}
+	orgUsers := r.usersByOrg[organizationID]
+	var count int64
+	for _, user := range orgUsers {
+		if strings.EqualFold(user.Profile.Email, value) || user.Profile.Phone == value {
+			count++
+		}
+	}
+	if count == 0 {
+		return 1, nil
+	}
+	return count, nil
+}
+
+func (r *loginTestUserRepository) CountLoginEmailUsers(_ context.Context, organizationID, email string) (int64, error) {
+	return r.countLoginContact(organizationID, email)
+}
+
+func (r *loginTestUserRepository) CountLoginPhoneUsers(_ context.Context, organizationID string, phones []string) (int64, error) {
+	if r.contactCountErr != nil {
+		return 0, r.contactCountErr
+	}
+	if r.contactCount > 0 {
+		return r.contactCount, nil
+	}
+	orgUsers := r.usersByOrg[organizationID]
+	var count int64
+	for _, user := range orgUsers {
+		for _, phone := range phones {
+			if user.Profile.Phone == phone {
+				count++
+				break
+			}
+		}
+	}
+	if count == 0 {
+		return 1, nil
+	}
+	return count, nil
+}
+
 func (r *loginTestUserRepository) List(ctx context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error) {
 	return nil, 0, nil
 }
 func (r *loginTestUserRepository) Create(ctx context.Context, user *userdomain.User) error {
+	if r.createErr != nil {
+		return r.createErr
+	}
 	if r.users == nil {
 		r.users = make(map[string]*userdomain.User)
 	}
@@ -423,6 +489,11 @@ func (r *loginTestUserRepository) Create(ctx context.Context, user *userdomain.U
 		r.usersByOrg[user.OrganizationID] = make(map[string]*userdomain.User)
 	}
 	r.usersByOrg[user.OrganizationID][user.Username] = user
+	// Model the production repository contract: Create persists the complete
+	// user aggregate, including externally supplied identities.
+	for i := range user.Identities {
+		r.createdIdentities = append(r.createdIdentities, &user.Identities[i])
+	}
 	return nil
 }
 func (r *loginTestUserRepository) Update(ctx context.Context, user *userdomain.User) error {
@@ -445,6 +516,9 @@ func (r *loginTestUserRepository) Update(ctx context.Context, user *userdomain.U
 	return nil
 }
 func (r *loginTestUserRepository) UpdateForOrganization(ctx context.Context, user *userdomain.User, organizationID string) error {
+	if r.updateForOrganizationErr != nil {
+		return r.updateForOrganizationErr
+	}
 	return r.Update(ctx, user)
 }
 func (r *loginTestUserRepository) UpdateProfile(ctx context.Context, profile *userdomain.UserProfile) error {
@@ -454,13 +528,23 @@ func (r *loginTestUserRepository) UpdateProfile(ctx context.Context, profile *us
 	return nil
 }
 
-func (r *loginTestUserRepository) SetContactVerifiedForOrganization(ctx context.Context, userID, organizationID string, emailVerified, phoneVerified bool) error {
+func (r *loginTestUserRepository) MarkContactVerifiedForOrganization(ctx context.Context, userID, organizationID, channel, recipient string) error {
 	user, ok := r.users[userID]
 	if !ok || user.OrganizationID != organizationID {
 		return apperrors.NewNotFound("user not found")
 	}
-	user.Profile.EmailVerified = emailVerified
-	user.Profile.PhoneVerified = phoneVerified
+	switch channel {
+	case "email":
+		if user.Profile.Email != recipient {
+			return apperrors.NewNotFound("contact no longer matches")
+		}
+		user.Profile.EmailVerified = true
+	case "phone":
+		if user.Profile.Phone != recipient {
+			return apperrors.NewNotFound("contact no longer matches")
+		}
+		user.Profile.PhoneVerified = true
+	}
 	return nil
 }
 
@@ -502,7 +586,16 @@ func (r *loginTestUserRepository) UpdatePasswordCredential(ctx context.Context, 
 func (r *loginTestUserRepository) ReplaceIdentities(ctx context.Context, userID string, identities []userdomain.UserIdentity) error {
 	return nil
 }
+func (r *loginTestUserRepository) UpdateIdentity(ctx context.Context, identity *userdomain.UserIdentity) error {
+	if r.createIdentityErr != nil {
+		return r.createIdentityErr
+	}
+	return nil
+}
 func (r *loginTestUserRepository) CreateIdentity(ctx context.Context, identity *userdomain.UserIdentity) error {
+	if r.createIdentityErr != nil {
+		return r.createIdentityErr
+	}
 	r.createdIdentities = append(r.createdIdentities, identity)
 	return nil
 }
@@ -538,6 +631,12 @@ func (r *loginTestUserRepository) Count(ctx context.Context, organizationID stri
 }
 
 func (r *loginTestUserRepository) GetByProviderIdentity(ctx context.Context, providerID, subject string) (*userdomain.User, error) {
+	if r.getByProviderIdentityErr != nil {
+		return nil, r.getByProviderIdentityErr
+	}
+	if r.providerIdentityUser != nil {
+		return r.providerIdentityUser, nil
+	}
 	return nil, apperrors.NewNotFound("user not found")
 }
 
@@ -553,7 +652,8 @@ type loginTestAppRepository struct {
 	// byClientID is populated only by tests that exercise the OAuth client
 	// lookup paths. It is separate from `apps` so existing tests that expect
 	// GetByClientID to fail keep failing.
-	byClientID map[string]*applications.Application
+	byClientID       map[string]*applications.Application
+	getByClientIDErr error
 }
 
 func (r *loginTestAppRepository) GetByID(ctx context.Context, id string) (*applications.Application, error) {
@@ -571,6 +671,9 @@ func (r *loginTestAppRepository) GetByIDForOrganization(ctx context.Context, id,
 	return app, nil
 }
 func (r *loginTestAppRepository) GetByClientID(ctx context.Context, clientID string) (*applications.Application, error) {
+	if r.getByClientIDErr != nil {
+		return nil, r.getByClientIDErr
+	}
 	if app, ok := r.byClientID[clientID]; ok {
 		return app, nil
 	}

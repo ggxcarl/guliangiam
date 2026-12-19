@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -404,6 +405,67 @@ class ScannerWiringTests(unittest.TestCase):
         )
         self.assertEqual(1, len(hits), hits)
         self.assertIn("SELECT * FROM", hits[0]["snippet"])
+
+    def test_e2_skips_delete_role_error_prose(self) -> None:
+        # delete_role.go:69 真实误报：WrapInternal 的英文错误消息含 "delete ... from ..."
+        # 词面，但不是 SQL 拼接；短语噪声白名单必须覆盖，且不得放宽真实 SQL。
+        hits = self._scan(
+            "func f(child *Role) error {\n"
+            '    return apperrors.WrapInternal(err, "delete role: remove parent from child "+child.ID)\n'
+            "}\n",
+            audit._e2_detect_concat_risks,
+        )
+        self.assertEqual([], hits)
+
+    def test_e2_platform_admins_const_concat_allowlisted_in_real_repo(self) -> None:
+        hits = audit._e2_detect_concat_risks()
+        flagged = {f"{h['file']}:{h['line']}" for h in hits}
+        for line in (13, 17, 19, 47, 49, 59, 78):
+            self.assertNotIn(
+                f"internal/infra/mysql/platform_admins/sql.go:{line}",
+                flagged,
+                "编译期表名常量拼接应在显式白名单中（见 _EXPLICIT_SAFE_CONCAT_ALLOWLIST）",
+            )
+        self.assertNotIn("internal/app/roles/delete_role.go:69", flagged)
+
+
+class RegistryGlobCoverageTests(unittest.TestCase):
+    def test_e5_honors_mysql_family_glob(self) -> None:
+        errors = audit._e5_registry_consistency(
+            [
+                {
+                    "file": "internal/infra/mysql/platform_admins/sql.go",
+                    "line": 13,
+                    "snippet": "FROM ` + platformAdminsTable + ` WHERE id = ?`",
+                }
+            ]
+        )
+        self.assertEqual([], errors, errors)
+
+    def test_e5_unregistered_file_still_fatal(self) -> None:
+        errors = audit._e5_registry_consistency(
+            [{"file": "internal/app/untraced/x.go", "line": 1, "snippet": "q"}]
+        )
+        self.assertEqual(1, len(errors))
+        self.assertIn("internal/app/untraced/x.go:1", errors[0])
+
+
+class AuxiliarySqlGateTests(unittest.TestCase):
+    def test_registry_collector_is_explicitly_report_only(self) -> None:
+        source = (ROOT / "scripts" / "scan_sql_injection.py").read_text(encoding="utf-8")
+        self.assertIn("REVIEW (report-only", source)
+        self.assertNotIn("new scan points not in registry", source)
+        self.assertNotIn("→ FATAL", source)
+
+    def test_negative_control_anchor_matches_current_user_repository(self) -> None:
+        verifier = (ROOT / "scripts" / "verify-sqlguard-gate.py").read_text(encoding="utf-8")
+        repository = (
+            ROOT / "internal" / "infra" / "postgres" / "users" / "repository_list.go"
+        ).read_text(encoding="utf-8")
+        match = re.search(r'inject_after = "([^"]+)"', verifier)
+        self.assertIsNotNone(match)
+        assert match is not None
+        self.assertIn(match.group(1), repository)
 
 
 if __name__ == "__main__":

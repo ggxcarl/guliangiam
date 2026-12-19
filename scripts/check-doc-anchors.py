@@ -21,6 +21,7 @@ import os
 import pathlib
 import re
 import sys
+from pathlib import Path
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -160,17 +161,62 @@ ALIAS_RE = re.compile(
 )
 
 
-def resolve_ref(alias: str, ref: str) -> tuple[str, str | None] | None:
-    """根据别名和引用章节号，解析出 (目标文档路径, 变换后的章节号)。
+SDLC_PATH_REMAP = {
+    "docs/architecture/security-model.md": "docs/architecture/security-architecture.md",
+    "docs/architecture/data-model.md": "docs/database/README.md",
+    "docs/architecture/multi-region.md": "docs/architecture/resilience-and-multi-region.md",
+    "docs/architecture/layers.md": "docs/architecture/runtime-and-modules.md",
+    "docs/design/frontend/README.md": "docs/design/frontend/console.md",
+}
 
-    解析优先级：
-    1. LEGACY_REFS 中固化的旧设计报告编号（章节号可能为 None）
-    2. DOCS_TRANSFORMS 中的变换规则（按旧前缀长度降序）
-    3. DOCS_ROUTES 中的路由规则（按章节号前缀长度降序）
-    4. DOCS 中的默认路径
 
-    返回 None 时表示路径逃逸仓库边界（防御性兜底）。
-    """
+def remap_sdlc_path(path: str, docs_rel: str) -> str:
+    for prefix, replacement in (
+        ("docs/design/auth/", "docs/design/auth/authentication.md"),
+        ("docs/design/protocol/", "docs/design/protocol/protocols.md"),
+        ("docs/design/iam/", "docs/design/iam/core.md"),
+        ("docs/design/commerce/", "docs/design/commerce/commerce.md"),
+        ("docs/design/ai-gateway/", "docs/design/ai-gateway/ai-gateway.md"),
+        ("docs/design/infrastructure/", "docs/design/infrastructure/platform.md"),
+        ("docs/design/governance/", "docs/design/governance/identity-governance.md"),
+        ("docs/design/workload/", "docs/design/governance/identity-governance.md"),
+        ("docs/design/rebac/", "docs/design/governance/identity-governance.md"),
+        ("docs/design/iga/", "docs/design/governance/identity-governance.md"),
+        ("docs/design/risk/", "docs/design/governance/identity-governance.md"),
+        ("docs/design/privacy/", "docs/design/governance/identity-governance.md"),
+        ("docs/design/b2b/", "docs/design/governance/identity-governance.md"),
+        ("docs/design/actions/", "docs/design/governance/identity-governance.md"),
+        ("docs/design/frontend/", "docs/design/frontend/console.md"),
+    ):
+        if path.startswith(prefix):
+            path = replacement
+            break
+    path = SDLC_PATH_REMAP.get(path, path)
+    if path.startswith("docs/") and docs_rel != "docs":
+        path = docs_rel + path[len("docs"):]
+    return path
+
+
+def resolve_ref(
+    alias: str,
+    ref: str,
+    docs_rel: str = "docs",
+    document_level: bool = False,
+) -> tuple[str, str | None] | None:
+    """Resolve legacy aliases; new SDLC chapters use document-level compatibility."""
+    resolved = _resolve_ref_legacy(alias, ref)
+    if resolved is None:
+        return None
+    path, section = resolved
+    if document_level:
+        # The new set intentionally renumbers chapters. A legacy numeric §N
+        # still identifies the authoritative document, but not a false anchor.
+        return remap_sdlc_path(path, docs_rel), None
+    return resolved
+
+
+def _resolve_ref_legacy(alias: str, ref: str) -> tuple[str, str | None] | None:
+    """Resolve an alias and numeric section using the legacy routing table."""
     legacy = LEGACY_REFS.get((alias, ref))
     if legacy is not None:
         resolved_path, new_ref = legacy
@@ -239,11 +285,11 @@ def heading_numbers(path: str) -> set[str]:
     return found
 
 
-def duplicate_numbered_headings() -> list[str]:
-    """检测 docs/ Markdown 内重复的章节编号（如两个 §2.4）。"""
+def duplicate_numbered_headings(docs_root: str) -> list[str]:
+    """检测文档 Markdown 内重复的章节编号（如两个 §2.4）。"""
     problems: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(os.path.join(REPO, "docs")):
-        dirnames[:] = [d for d in dirnames if d != "generated"]
+    for dirpath, dirnames, filenames in os.walk(docs_root):
+        dirnames[:] = [d for d in dirnames if d not in {"generated", "adr"}]
         for name in filenames:
             if not name.endswith(".md"):
                 continue
@@ -269,10 +315,11 @@ def duplicate_numbered_headings() -> list[str]:
     return problems
 
 
-def scan_files() -> list[str]:
+def scan_files(docs_root: str) -> list[str]:
     paths: list[str] = []
-    for root in ("docs", "internal", "scripts", "db", "web/src", "openapi"):
-        for dirpath, dirnames, filenames in os.walk(os.path.join(REPO, root)):
+    scan_roots = [docs_root] + [os.path.join(REPO, root) for root in ("internal", "scripts", "db", "web/src", "openapi")]
+    for root in scan_roots:
+        for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = [d for d in dirnames if d != "node_modules"]
             for name in filenames:
                 if name.endswith(
@@ -283,13 +330,19 @@ def scan_files() -> list[str]:
 
 
 def main() -> int:
+    import argparse
+    parser = argparse.ArgumentParser(description="校验文档章节别名和重复编号")
+    parser.add_argument("--docs-root", default=os.path.join(REPO, "docs"))
+    args = parser.parse_args()
+    docs_rel = os.path.relpath(args.docs_root, REPO)
+    document_level = (Path(args.docs_root) / "engineering/document-control.md").exists()
     cache: dict[str, set[str]] = {}
-    problems: list[str] = duplicate_numbered_headings()
+    problems: list[str] = duplicate_numbered_headings(args.docs_root)
     duplicate_count = len(problems)
     missing: dict[str, list[str]] = {}
     total = 0
 
-    for abspath in scan_files():
+    for abspath in scan_files(args.docs_root):
         rel = os.path.relpath(abspath, REPO)
         try:
             text = open(abspath, encoding="utf-8").read()
@@ -301,7 +354,7 @@ def main() -> int:
             for m in ALIAS_RE.finditer(line):
                 alias = m.group(1) or m.group(2)
                 ref = (m.group(3) or m.group(4)).replace(" ", "")
-                resolved = resolve_ref(alias, ref)
+                resolved = resolve_ref(alias, ref, docs_rel, document_level)
                 if resolved is None:
                     problems.append(
                         f"{rel}:{lineno}: 路径逃逸「{alias} {ref}」（resolve_ref 返回 None）"

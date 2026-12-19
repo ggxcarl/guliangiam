@@ -64,13 +64,13 @@ func (r Repository) Create(ctx context.Context, f *domain.Form) error {
 }
 
 func (r Repository) Update(ctx context.Context, f *domain.Form) error {
-	tag, err := r.db.Exec(ctx, QueryUpdate, f.DisplayName, f.Description, f.Type, f.Properties, f.IsEnabled, f.UpdatedAt, f.Revision, f.ID, f.OrganizationID)
+	expectedRevision := f.Revision - 1
+	tag, err := r.db.Exec(ctx, QueryUpdate, f.DisplayName, f.Description, f.Type, f.Properties, f.IsEnabled, f.UpdatedAt, f.Revision, f.ID, f.OrganizationID, expectedRevision)
 	if err != nil {
 		return pgerror.Map(err, pgerrorConstraints...)
 	}
 	if tag.RowsAffected() == 0 {
-		// The app layer read the row scoped first; zero rows means it is gone.
-		return apperrors.NewNotFound("form not found")
+		return shared.ClassifyRevisionZeroRows(ctx, r.db, querySelectRevision, "form", "form not found", expectedRevision, f.ID, f.OrganizationID)
 	}
 	return nil
 }

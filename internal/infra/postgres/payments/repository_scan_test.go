@@ -28,7 +28,7 @@ func (m *mockScannerEx) Scan(dest ...interface{}) error {
 	}
 	for i, d := range dest {
 		switch d.(type) {
-		case *domain.Amount, *domain.NullableAmount:
+		case *domain.Amount, *domain.NullableAmount, *sql.NullString:
 			if err := d.(sql.Scanner).Scan(m.values[i]); err != nil {
 				return err
 			}

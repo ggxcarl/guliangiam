@@ -401,7 +401,12 @@ export function LoginSigninForm(props: LoginSigninFormProps) {
   };
 
   return (
-    <Form form={form} layout="vertical" onFinish={onFinish}>
+    <Form
+      form={form}
+      layout="vertical"
+      scrollToFirstError={{ focus: true, block: "center" }}
+      onFinish={onFinish}
+    >
       <Form.Item
         hidden
         label={t("application")}

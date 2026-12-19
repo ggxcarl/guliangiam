@@ -13,6 +13,7 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	domain "github.com/guliangiam/guliangiam/internal/domain/mcpservers"
 	"github.com/guliangiam/guliangiam/internal/platform/crypto"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -263,7 +264,7 @@ func TestRepository_Update(t *testing.T) {
 		WithArgs(
 			"Updated", "https://new-mcp.example.com",
 			sealedMcpTokenArg{plaintext: "new-tok", serverID: testMcpID}, "new-app",
-			string(toolsJSON), false, fixedNow5, int64(2), testMcpID, testOrgID5,
+			string(toolsJSON), false, fixedNow5, int64(2), testMcpID, testOrgID5, int64(1),
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
@@ -284,6 +285,57 @@ func TestRepository_Update(t *testing.T) {
 	})
 	assert.NoError(t, err)
 	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_Update_ZeroRowsClassification(t *testing.T) {
+	tests := []struct {
+		name            string
+		currentRevision int64
+		missing         bool
+		wantCode        apperrors.Code
+	}{
+		{name: "stale revision is 412 with current revision", currentRevision: 7, wantCode: apperrors.CodePreconditionFailed},
+		{name: "missing row is 404", missing: true, wantCode: apperrors.CodeNotFound},
+		{name: "equal revision is a successful no-op", currentRevision: 1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newMockDB(t)
+			defer db.Close()
+
+			mock.ExpectExec(regexp.QuoteMeta(queryUpdateMcpServer)).
+				WithArgs(
+					"Updated", "https://new-mcp.example.com", sqlmock.AnyArg(), "new-app",
+					"[]", false, fixedNow5, int64(2), testMcpID, testOrgID5, int64(1),
+				).
+				WillReturnResult(sqlmock.NewResult(1, 0))
+			revisionRows := sqlmock.NewRows([]string{"revision"})
+			if !tc.missing {
+				revisionRows.AddRow(tc.currentRevision)
+			}
+			mock.ExpectQuery(regexp.QuoteMeta(querySelectRevision)).
+				WithArgs(testMcpID, testOrgID5).
+				WillReturnRows(revisionRows)
+
+			err := NewRepository(db).Update(context.Background(), &domain.McpServer{
+				ID: testMcpID, OrganizationID: testOrgID5, DisplayName: "Updated",
+				URL: "https://new-mcp.example.com", Token: "new-tok", Application: "new-app",
+				Tools: []domain.Tool{}, IsEnabled: false, UpdatedAt: fixedNow5, Revision: 2,
+			})
+			if tc.wantCode == "" {
+				require.NoError(t, err)
+			} else {
+				var appErr *apperrors.Error
+				require.ErrorAs(t, err, &appErr)
+				assert.Equal(t, tc.wantCode, appErr.Code)
+				if tc.wantCode == apperrors.CodePreconditionFailed {
+					assert.Equal(t, int64(7), appErr.Meta["revision"])
+				}
+			}
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
 }
 
 // ── Delete ────────────────────────────────────────────────────────

@@ -980,6 +980,7 @@ END $$;
 
 CREATE TABLE IF NOT EXISTS guliangiam.user_profiles (
     user_id UUID NOT NULL PRIMARY KEY,
+    organization_id UUID NOT NULL,
     display_name TEXT,
     first_name TEXT,
     last_name TEXT,
@@ -1013,11 +1014,13 @@ CREATE TABLE IF NOT EXISTS guliangiam.user_profiles (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     deleted_at TIMESTAMPTZ,
     revision BIGINT NOT NULL DEFAULT 1,
-    CONSTRAINT fk_user_profiles_user_id_users FOREIGN KEY (user_id) REFERENCES guliangiam.users(id) ON DELETE CASCADE
+    CONSTRAINT fk_user_profiles_user_id_users FOREIGN KEY (user_id) REFERENCES guliangiam.users(id) ON DELETE CASCADE,
+    CONSTRAINT fk_user_profiles_organization_id_organizations FOREIGN KEY (organization_id) REFERENCES guliangiam.organizations(id) ON DELETE CASCADE
 );
-CREATE UNIQUE INDEX IF NOT EXISTS uq_user_profiles_email_active ON guliangiam.user_profiles (email) WHERE deleted_at IS NULL AND email IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_user_profiles_email_active ON guliangiam.user_profiles (organization_id, lower(email)) WHERE deleted_at IS NULL AND email IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_users_email_deleted ON guliangiam.user_profiles (email) WHERE deleted_at IS NULL AND email IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_users_phone_deleted ON guliangiam.user_profiles (phone) WHERE deleted_at IS NULL AND phone IS NOT NULL;
+COMMENT ON COLUMN guliangiam.user_profiles.organization_id IS 'Immutable tenant key copied from users.id during profile writes; scopes per-organization email uniqueness';
 COMMENT ON COLUMN guliangiam.user_profiles.id_card_sealed IS 'v2 envelope of id_card (PII); NULL = legacy plaintext row remains';
 COMMENT ON COLUMN guliangiam.user_profiles.passport_no_sealed IS 'v2 envelope of passport_no (PII); NULL = legacy plaintext row remains';
 COMMENT ON COLUMN guliangiam.user_profiles.driver_license_no_sealed IS 'v2 envelope of driver_license_no (PII); NULL = legacy plaintext row remains';
@@ -1807,6 +1810,8 @@ CREATE TABLE IF NOT EXISTS guliangiam.verifications (
     id UUID NOT NULL PRIMARY KEY,
     organization_id UUID NOT NULL,
     type TEXT NOT NULL,
+    purpose VARCHAR(32) NOT NULL DEFAULT '',
+    user_id UUID,
     recipient TEXT NOT NULL,
     code TEXT NOT NULL,
     status VARCHAR(64) NOT NULL DEFAULT 'pending',
@@ -1816,12 +1821,15 @@ CREATE TABLE IF NOT EXISTS guliangiam.verifications (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     CONSTRAINT fk_verifications_organization_id_organizations FOREIGN KEY (organization_id) REFERENCES guliangiam.organizations(id) ON DELETE CASCADE,
     CONSTRAINT fk_verifications_application_id_applications FOREIGN KEY (application_id) REFERENCES guliangiam.applications(id) ON DELETE CASCADE,
-    CONSTRAINT fk_verifications_provider_id_providers FOREIGN KEY (provider_id) REFERENCES guliangiam.providers(id) ON DELETE CASCADE
+    CONSTRAINT fk_verifications_provider_id_providers FOREIGN KEY (provider_id) REFERENCES guliangiam.providers(id) ON DELETE CASCADE,
+    CONSTRAINT fk_verifications_user_id_users FOREIGN KEY (user_id) REFERENCES guliangiam.users(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_verifications_org_created_at_desc ON guliangiam.verifications (organization_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_verifications_recipient ON guliangiam.verifications (recipient);
 CREATE INDEX IF NOT EXISTS idx_verifications_type_status ON guliangiam.verifications (type, status);
 CREATE INDEX IF NOT EXISTS idx_verifications_recipient_code_type_pending ON guliangiam.verifications (recipient, code, type) WHERE status = 'pending';
+COMMENT ON COLUMN guliangiam.verifications.purpose IS 'Flow binding: login, mfa, mfa_setup, password_reset, signup, contact_binding, contact_verification, general; empty only for pre-purpose legacy rows';
+COMMENT ON COLUMN guliangiam.verifications.user_id IS 'Optional subject binding for user-specific ceremonies such as management contact verification';
 COMMENT ON COLUMN guliangiam.verifications.application_id IS 'Application context used when the code was sent; drives provider resend resolution';
 COMMENT ON COLUMN guliangiam.verifications.provider_id IS 'Unified provider selected for this send (application binding or organization fallback)';
 ALTER TABLE guliangiam.verifications ENABLE ROW LEVEL SECURITY;
@@ -2372,6 +2380,7 @@ CREATE INDEX IF NOT EXISTS idx_casbin_rules_ptype ON guliangiam.casbin_rules (pt
 CREATE TABLE IF NOT EXISTS guliangiam.resources (
     id UUID NOT NULL PRIMARY KEY,
     organization_id UUID NOT NULL,
+    created_by UUID,
     application_id UUID,
     name TEXT NOT NULL,
     display_name VARCHAR(255) NOT NULL DEFAULT '',
@@ -2385,9 +2394,11 @@ CREATE TABLE IF NOT EXISTS guliangiam.resources (
     revision BIGINT NOT NULL DEFAULT 1,
     CONSTRAINT uq_resources_org_app_name UNIQUE (organization_id, application_id, name),
     CONSTRAINT fk_resources_application_id_applications FOREIGN KEY (application_id) REFERENCES guliangiam.applications(id) ON DELETE SET NULL,
-    CONSTRAINT fk_resources_organization_id_organizations FOREIGN KEY (organization_id) REFERENCES guliangiam.organizations(id) ON DELETE CASCADE
+    CONSTRAINT fk_resources_organization_id_organizations FOREIGN KEY (organization_id) REFERENCES guliangiam.organizations(id) ON DELETE CASCADE,
+    CONSTRAINT fk_resources_created_by_users FOREIGN KEY (created_by) REFERENCES guliangiam.users(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_resources_type ON guliangiam.resources (type);
+COMMENT ON COLUMN guliangiam.resources.created_by IS 'Uploader user id; NULL for legacy rows and system/provisioned resources; object reads use it for self-service access.';
 ALTER TABLE guliangiam.resources ENABLE ROW LEVEL SECURITY;
 ALTER TABLE guliangiam.resources FORCE ROW LEVEL SECURITY;
 DO $$
@@ -6326,9 +6337,33 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION guliangiam.sync_user_profile_organization() RETURNS trigger
+    LANGUAGE plpgsql VOLATILE AS $$
+DECLARE
+    resolved_org uuid;
+BEGIN
+    SELECT u.organization_id INTO resolved_org
+    FROM guliangiam.users u WHERE u.id = NEW.user_id;
+    IF resolved_org IS NULL THEN
+        RAISE EXCEPTION 'user_profiles requires an existing user'
+            USING ERRCODE = '23503';
+    END IF;
+    IF TG_OP = 'UPDATE' AND NEW.organization_id IS DISTINCT FROM resolved_org THEN
+        RAISE EXCEPTION 'user_profiles.organization_id cannot change independently of users'
+            USING ERRCODE = '23514';
+    END IF;
+    NEW.organization_id := resolved_org;
+    RETURN NEW;
+END;
+$$;
+
 CREATE OR REPLACE TRIGGER trg_users_sync_is_deleted
     BEFORE INSERT OR UPDATE ON guliangiam.users
     FOR EACH ROW EXECUTE FUNCTION guliangiam.sync_users_is_deleted();
+
+CREATE OR REPLACE TRIGGER trg_user_profiles_sync_organization
+    BEFORE INSERT OR UPDATE ON guliangiam.user_profiles
+    FOR EACH ROW EXECUTE FUNCTION guliangiam.sync_user_profile_organization();
 
 -- ============================================================
 -- 5. 延迟外键（目标表在声明序中更晚出现，避免 FK 前向引用）

@@ -10,6 +10,7 @@ import (
 	mfachallengedomain "github.com/guliangiam/guliangiam/internal/domain/mfachallenges"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
+	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	"github.com/guliangiam/guliangiam/internal/platform/auditdenial"
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
 	"github.com/guliangiam/guliangiam/internal/platform/crypto"
@@ -116,6 +117,10 @@ func verifyLoginMfaWithRadiusProof(ctx context.Context, tx appuow.UnitOfWork, co
 func verifyLoginMfaInternal(ctx context.Context, tx appuow.UnitOfWork, command LoginCommand, organization *orgdomain.Organization, user *userdomain.User, challenge *mfachallengedomain.Challenge, methods []userdomain.UserMfaMethod, now time.Time, pushNotifier PushNotifier, radiusProof *radiusLoginProof) (loginMfaVerificationResult, error) {
 	reservedAttempt := radiusProof != nil && challenge != nil &&
 		challenge.FailedAttempts == radiusProof.reservedAttempts && challenge.Revision == radiusProof.reservationRevision
+	applicationID := ""
+	if challenge != nil {
+		applicationID = challenge.ApplicationID
+	}
 	if challenge != nil && challenge.FailedAttempts >= maxMfaAttempts && !reservedAttempt {
 		// The delete is applied after the rollback; the marker only records the
 		// intent so the row cannot survive a rejected login transaction.
@@ -169,11 +174,11 @@ func verifyLoginMfaInternal(ctx context.Context, tx appuow.UnitOfWork, command L
 			return rejectMfaAttempt(challenge, mfaTypeTotp, now, apperrors.NewUnauthorized("invalid mfa passcode"))
 		}
 	case mfaTypeEmail:
-		if err := verifyEmailPasscode(ctx, user, passcode); err != nil {
+		if err := verifyEmailPasscodeWithIP(ctx, tx.Users(), organization, user, passcode, applicationID, command.IPAddress, tx.Verifications()); err != nil {
 			return rejectMfaAttempt(challenge, mfaTypeEmail, now, err)
 		}
 	case mfaTypeSms:
-		if err := verifySmsPasscode(ctx, user, passcode); err != nil {
+		if err := verifySmsPasscodeWithIP(ctx, tx.Users(), organization, user, passcode, applicationID, command.IPAddress, tx.Verifications()); err != nil {
 			return rejectMfaAttempt(challenge, mfaTypeSms, now, err)
 		}
 	case mfaTypeRadius:
@@ -205,20 +210,64 @@ func verifyLoginMfaInternal(ctx context.Context, tx appuow.UnitOfWork, command L
 	return loginMfaVerificationResult{Completed: true}, nil
 }
 
-func verifyEmailPasscode(ctx context.Context, user *userdomain.User, passcode string) error {
+func verifyEmailPasscode(ctx context.Context, users userdomain.Repository, organization *orgdomain.Organization, user *userdomain.User, passcode string, applicationID string, verificationRepos ...verificationsdomain.Repository) error {
+	return verifyEmailPasscodeWithIP(ctx, users, organization, user, passcode, applicationID, "", verificationRepos...)
+}
+
+func verifyEmailPasscodeWithIP(ctx context.Context, users userdomain.Repository, organization *orgdomain.Organization, user *userdomain.User, passcode, applicationID, clientIP string, verificationRepos ...verificationsdomain.Repository) error {
 	dest := strings.TrimSpace(user.Profile.Email)
 	if dest == "" {
 		return apperrors.NewUnauthorized("email mfa is not configured for the user")
 	}
-	return verifyEmailCode(ctx, dest, passcode)
+	organizationID := ""
+	if organization != nil {
+		organizationID = organization.ID
+	}
+	if !verificationIPAllowed(clientIP) || !verificationAttemptAllowed(organizationID, verificationTypeEmail, dest) {
+		return apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
+	}
+	unique, err := loginContactIsUnique(ctx, users, organizationID, verificationTypeEmail, dest, user)
+	if err != nil {
+		return err
+	}
+	if !unique {
+		recordVerificationMatchFailure(organizationID, verificationTypeEmail, dest, clientIP)
+		return apperrors.NewUnauthorized("invalid mfa passcode")
+	}
+	if len(verificationRepos) > 0 && verificationRepos[0] != nil {
+		return verifyEmailCodeWithRepoForPurpose(ctx, verificationRepos[0], organizationID, dest, passcode, verificationsdomain.PurposeMFA, applicationID)
+	}
+	return verifyEmailCode(ctx, organizationID, dest, passcode, verificationsdomain.PurposeMFA, applicationID)
 }
 
-func verifySmsPasscode(ctx context.Context, user *userdomain.User, passcode string) error {
+func verifySmsPasscode(ctx context.Context, users userdomain.Repository, organization *orgdomain.Organization, user *userdomain.User, passcode string, applicationID string, verificationRepos ...verificationsdomain.Repository) error {
+	return verifySmsPasscodeWithIP(ctx, users, organization, user, passcode, applicationID, "", verificationRepos...)
+}
+
+func verifySmsPasscodeWithIP(ctx context.Context, users userdomain.Repository, organization *orgdomain.Organization, user *userdomain.User, passcode, applicationID, clientIP string, verificationRepos ...verificationsdomain.Repository) error {
 	phone := strings.TrimSpace(user.Profile.Phone)
 	if phone == "" {
 		return apperrors.NewUnauthorized("sms mfa is not configured for the user")
 	}
-	return verifySmsCode(ctx, phone, user.Profile.CountryCode, passcode)
+	organizationID := ""
+	if organization != nil {
+		organizationID = organization.ID
+	}
+	if !verificationIPAllowed(clientIP) || !verificationAttemptAllowed(organizationID, verificationTypePhone, phone) {
+		return apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
+	}
+	unique, err := loginContactIsUnique(ctx, users, organizationID, verificationTypePhone, phone, user)
+	if err != nil {
+		return err
+	}
+	if !unique {
+		recordVerificationMatchFailure(organizationID, verificationTypePhone, phone, clientIP)
+		return apperrors.NewUnauthorized("invalid mfa passcode")
+	}
+	if len(verificationRepos) > 0 && verificationRepos[0] != nil {
+		return verifySmsCodeWithRepoForPurpose(ctx, verificationRepos[0], organizationID, phone, user.Profile.CountryCode, passcode, verificationsdomain.PurposeMFA, applicationID)
+	}
+	return verifySmsCode(ctx, organizationID, phone, user.Profile.CountryCode, passcode, verificationsdomain.PurposeMFA, applicationID)
 }
 
 func verifyPushMfa(ctx context.Context, tx appuow.UnitOfWork, organization *orgdomain.Organization, challenge *mfachallengedomain.Challenge, user *userdomain.User, methods []userdomain.UserMfaMethod, now time.Time, pushNotifier PushNotifier, ipAddress string) (loginMfaVerificationResult, error) {

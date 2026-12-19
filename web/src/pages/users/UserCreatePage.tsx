@@ -66,6 +66,7 @@ export default function UserCreatePage() {
     handleOpenPasswordModal,
     handlePasswordConfirm,
     handleOrganizationChange,
+    canGrantAdmin,
   } = useUserCreatePageController();
 
   const passwordPolicy = usePasswordPolicy();
@@ -451,13 +452,15 @@ export default function UserCreatePage() {
         defaultCollapsed
       >
         <Row gutter={16}>
-          <Col xs={24} md={8}>
-            <Form.Item name="isAdmin" valuePropName="checked" initialValue={false}>
-              <GlFormRow label={tr("user.isAdmin")} helpKey="users.isAdmin" inline>
-                <Switch />
-              </GlFormRow>
-            </Form.Item>
-          </Col>
+          {canGrantAdmin && (
+            <Col xs={24} md={8}>
+              <Form.Item name="isAdmin" valuePropName="checked" initialValue={false}>
+                <GlFormRow label={tr("user.isAdmin")} helpKey="users.isAdmin" inline>
+                  <Switch />
+                </GlFormRow>
+              </Form.Item>
+            </Col>
+          )}
           <Col xs={24} md={16}>
             <Form.Item name="roleBindingIds">
               <GlFormRow label={tr("user.initialRoles")}>

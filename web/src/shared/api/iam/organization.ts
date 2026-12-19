@@ -8,6 +8,7 @@ import {
   ORGANIZATIONS_NAMES,
   ORGANIZATION_BY_ID,
   ORGANIZATION_BY_SLUG,
+  ORGANIZATION_PARENT_MOVE_CONSTRAINTS,
   ORGANIZATION_SECURITY_POLICY,
   ORGANIZATION_SETTINGS,
   ORGANIZATION_THEME,
@@ -465,6 +466,47 @@ export async function getOrganizationsPaginated(params?: OrganizationListParams)
 export async function getOrganizationOptions() {
   const response = await requestDocumentJson(`${ORGANIZATIONS}?page=1&pageSize=50`);
   return organizationListResponseSchema.parse(response).items.map(toOrganizationOption);
+}
+
+export type ParentMoveOrganization = {
+  id: string;
+  parentId: string;
+  slug: string;
+  displayName: string;
+};
+
+export type ParentMoveConstraints = {
+  organizationId: string;
+  rootOrganizationId: string;
+  parentChangeLocked: boolean;
+  parentChangeRestricted: boolean;
+  allowCrossRoot: boolean;
+  lockedPolicyKeys: string[];
+  treeOrganizations: ParentMoveOrganization[];
+};
+
+const parentMoveConstraintsSchema = z.object({
+  organizationId: z.string(),
+  rootOrganizationId: z.string(),
+  parentChangeLocked: z.boolean(),
+  parentChangeRestricted: z.boolean().default(false),
+  allowCrossRoot: z.boolean().default(false),
+  lockedPolicyKeys: z.array(z.string()).default([]),
+  treeOrganizations: z
+    .array(
+      z.object({
+        id: z.string(),
+        parentId: z.string().default(""),
+        slug: z.string().default(""),
+        displayName: z.string().default(""),
+      }),
+    )
+    .default([]),
+});
+
+export async function getParentMoveConstraints(organizationID: string) {
+  const response = await requestDocumentJson(ORGANIZATION_PARENT_MOVE_CONSTRAINTS(organizationID));
+  return parentMoveConstraintsSchema.parse(response) satisfies ParentMoveConstraints;
 }
 
 const organizationIdentitySchema = z.object({

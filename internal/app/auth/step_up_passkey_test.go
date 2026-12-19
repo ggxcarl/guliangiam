@@ -133,7 +133,10 @@ func TestFinishStepUpWithPasskeyElevatesOnlyCurrentSession(t *testing.T) {
 	require.Len(t, sessionRepo.updated, 1)
 	assert.Equal(t, "sess-1", sessionRepo.updated[0].ID)
 	assert.Equal(t, sessiondomain.AssuranceLevelAAL2, sessionRepo.updated[0].AssuranceLevel)
-	assert.Equal(t, int64(2), sessionRepo.updated[0].Revision)
+	// Repository owns the revision increment; Update receives the loaded rev.
+	assert.Equal(t, int64(1), sessionRepo.updated[0].Revision)
+	assert.Equal(t, int64(2), sessionRepo.sessions["sess-1"].Revision)
+	assert.Equal(t, sessiondomain.AssuranceLevelAAL2, sessionRepo.sessions["sess-1"].AssuranceLevel)
 	// Cross-session elevation is impossible: the other session is untouched.
 	assert.Equal(t, sessiondomain.AssuranceLevelAAL1, sessionRepo.sessions["sess-2"].AssuranceLevel)
 	assert.Equal(t, int64(1), sessionRepo.sessions["sess-2"].Revision)

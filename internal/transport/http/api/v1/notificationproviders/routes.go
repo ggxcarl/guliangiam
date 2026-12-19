@@ -43,8 +43,11 @@ func Routes() []route.Definition {
 			Pattern:     "/api/v1/notification-providers/{id}",
 			OperationID: "DeleteNotificationProvider",
 			Summary:     "Delete notification provider",
-			Permission:  "notification-providers:write",
-			Surface:     route.SurfaceManagement,
+			// PEP 按 HTTP 方法派生 delete 动作（APIAuthorizationMiddleware），
+			// 与 permissions.yaml 登记的 delete 动作及内置 operator 策略对齐；
+			// 仅持 :write 的 editor 角色运行期本就被拒（L6 证据：UI-016）。
+			Permission: "notification-providers:delete",
+			Surface:    route.SurfaceManagement,
 		},
 	}
 }

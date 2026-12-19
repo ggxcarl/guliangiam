@@ -5,6 +5,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -76,6 +77,95 @@ func TestHTTPDeliverySender_Send_WithHeaders(t *testing.T) {
 	require.NoError(t, result.Error)
 	assert.Equal(t, "custom-value", receivedHeaders.Get("X-Custom"))
 	assert.Equal(t, "bearer-token", receivedHeaders.Get("X-Auth"))
+}
+
+func TestHTTPDeliverySender_Send_StripsCredentialsOnCrossOriginRedirect(t *testing.T) {
+	type observed struct {
+		apiKey, signature, tenant string
+	}
+	seen := make(chan observed, 1)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen <- observed{
+			apiKey:    r.Header.Get("X-API-Key"),
+			signature: r.Header.Get(SignatureHeader),
+			tenant:    r.Header.Get("X-Tenant"),
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/final", http.StatusFound)
+	}))
+	defer source.Close()
+
+	sender := NewHTTPDeliverySender(testHTTPSSRFClient(10*time.Second), 10*time.Second)
+	result := sender.Send(context.Background(), source.URL+"/start", map[string]string{
+		"X-API-Key": "webhook-key",
+		"X-Tenant":  "acme",
+	}, []byte(`{"event":"test"}`), "signing-secret")
+	require.NoError(t, result.Error)
+	assert.Equal(t, http.StatusOK, result.StatusCode)
+
+	got := <-seen
+	assert.Empty(t, got.apiKey)
+	assert.Empty(t, got.signature, "HMAC signing material must not follow a cross-origin redirect")
+	assert.Equal(t, "acme", got.tenant)
+}
+
+func TestHTTPDeliverySender_Send_PreservesBodyOnSameOrigin308(t *testing.T) {
+	var bodySeen string
+	var requestCount int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestCount++
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, "/final", http.StatusPermanentRedirect)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		bodySeen = string(body)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	sender := NewHTTPDeliverySender(testHTTPSSRFClient(10*time.Second), 10*time.Second)
+	const payload = `{"event":"same-origin"}`
+	result := sender.Send(context.Background(), server.URL+"/start", nil, []byte(payload), "")
+	require.NoError(t, result.Error)
+	assert.Equal(t, http.StatusOK, result.StatusCode)
+	assert.Equal(t, 2, requestCount)
+	assert.Equal(t, payload, bodySeen)
+}
+
+func TestHTTPDeliverySender_Send_DropsBodyOnCrossOrigin307(t *testing.T) {
+	type observed struct {
+		method, body, apiKey string
+	}
+	seen := make(chan observed, 1)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		seen <- observed{method: r.Method, body: string(body), apiKey: r.Header.Get("X-API-Key")}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/final", http.StatusTemporaryRedirect)
+	}))
+	defer source.Close()
+
+	sender := NewHTTPDeliverySender(testHTTPSSRFClient(10*time.Second), 10*time.Second)
+	const payload = `{"event":"verification-code","code":"654321"}`
+	result := sender.Send(context.Background(), source.URL+"/start", map[string]string{
+		"X-API-Key": "webhook-key",
+	}, []byte(payload), "signing-secret")
+	require.NoError(t, result.Error)
+	assert.Equal(t, http.StatusOK, result.StatusCode)
+
+	got := <-seen
+	assert.Equal(t, http.MethodPost, got.method)
+	assert.Empty(t, got.body, "307/308 must not replay the original secret-bearing body to another origin")
+	assert.Empty(t, got.apiKey)
 }
 
 func TestHTTPDeliverySender_Send_ServerError(t *testing.T) {

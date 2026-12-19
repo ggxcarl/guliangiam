@@ -20,6 +20,7 @@ import { SectionNavShell } from "@/features/section-nav/SectionNavShell";
 import type { SectionNavItem } from "@/features/section-nav/types";
 import { QueryErrorResult } from "@/shared/ui/QueryErrorResult";
 import { usePermissions } from "@/shared/hooks/usePermissions";
+import { useSessionStore } from "@/features/session/session-store";
 import {
   useAccountItems,
   getUniqueTabs,
@@ -57,6 +58,7 @@ export default function UserDetailPage() {
   }>();
   const navigate = useNavigate();
   const { t } = useTranslation();
+  const account = useSessionStore((state) => state.account);
 
   // 页面唯一的表单实例：所有可编辑分区只渲染 Form.Item，由 ResourceFormPage
   // 渲染唯一 <form>，因此不存在 <form> 嵌套；分区改为锚点滚动后所有分区同时
@@ -109,6 +111,13 @@ export default function UserDetailPage() {
   // 托管实名认证回跳落点：必须是详情页自身的纯路径（路由为
   // users/:organizationName/:userName，不存在 /users/:id），厂商不接受 query/hash。
   const idvReturnPath = `/users/${encodeURIComponent(organizationName ?? "")}/${encodeURIComponent(userName ?? "")}`;
+  // 写权限是保存的前置条件；users:admin 单独控制兼容管理员标志，普通
+  // users:write 角色既看不到开关，也不会在保存其他字段时提交该字段。
+  const { hasAction } = usePermissions();
+  const canWrite = hasAction("users:write");
+  const canAdminUsers = hasAction("users:admin");
+  const isSelf = account?.id === queries.user?.id || account?.name === userName;
+
   const actions = useUserDetailPageActions({
     id: queries.user?.id,
     user: queries.user,
@@ -116,6 +125,7 @@ export default function UserDetailPage() {
     groupList: queries.groupList,
     returnPath: idvReturnPath,
     form,
+    canAdminUsers,
   });
 
   // 后端绑定只携带 roleId/groupId：权限分区用页面已加载的本组织目录关联出名称，
@@ -247,11 +257,6 @@ export default function UserDetailPage() {
 
   const fieldPermissions = useAccountItems({ accountItems, viewerRole: "admin" });
   const uniqueTabs = getUniqueTabs(accountItems);
-  // 写权限是保存的唯一前置条件：无 users:write 时隐藏保存入口并把属性编辑器只读化，
-  // 不再依赖后端 403 才让用户发现「能点但存不了」。
-  const { hasAction } = usePermissions();
-  const canWrite = hasAction("users:write");
-
   // ─── Error state ─────────────────────────────────────────
 
   if (isError) {
@@ -292,6 +297,8 @@ export default function UserDetailPage() {
           userId={user?.id}
           organizationId={user?.organizationId}
           currentCountryCode={user?.profile?.countryCode as string | undefined}
+          canAdminUsers={canAdminUsers}
+          isSelf={isSelf}
           fieldPermissions={fieldPermissions}
           onContactUpdated={() => void refetchUser()}
         />
@@ -301,6 +308,7 @@ export default function UserDetailPage() {
             onCustomPropertiesChange={setCustomProperties}
             definitions={customAttributeDefinitions}
             readOnly={!canWrite}
+            fieldPermissions={fieldPermissions}
           />
         </FormSection>
         {/* 地址子模块自「实名与属性」迁入「资料」：主表单只保留常用地址字段，
@@ -379,7 +387,9 @@ export default function UserDetailPage() {
     mfa: user ? (
       <UserMfaCollapse
         user={user}
-        onUpdateMfaMethods={(methods) => mfaMutation.mutate(methods)}
+        onUpdateMfaMethods={(methods, stepUpChallengeId) =>
+          mfaMutation.mutate({ items: methods, stepUpChallengeId })
+        }
         onSetPreferredMfa={(mfaType) => preferredMfaMutation.mutate(mfaType)}
         canWrite={canWrite}
         mfaPending={mfaMutation.isPending || preferredMfaMutation.isPending}

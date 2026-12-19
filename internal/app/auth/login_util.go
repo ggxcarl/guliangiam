@@ -36,14 +36,14 @@ func checkLoginAdmission(ctx context.Context, tx appuow.UnitOfWork, organization
 	if locked {
 		return genericLoginFailureError()
 	}
-	if !isUserAllowedToLogin(user.Status, user.IsForbidden) {
+	if !user.CanLogin() {
 		return apperrors.NewUnauthorized("user cannot sign in")
 	}
 	if organization.DisableSignin {
 		return apperrors.NewUnauthorized("organization has sign-in disabled")
 	}
-	if application != nil && application.DisableSignin {
-		return apperrors.NewUnauthorized("application has sign-in disabled")
+	if application != nil && !application.SigninAllowed() {
+		return apperrors.NewUnauthorized("application has sign-in disabled or is inactive")
 	}
 	if application == nil {
 		return nil

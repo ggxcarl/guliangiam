@@ -187,6 +187,12 @@ func runUp(argv []string) int {
 		fmt.Fprintf(os.Stderr, "migrate up: %v\n", err)
 		return 1
 	}
+	if *seed {
+		if err := bootstrap.ReplayPostSeedCompatibilityGrants(ctx, pool); err != nil {
+			fmt.Fprintf(os.Stderr, "post-seed compatibility grants: %v\n", err)
+			return 1
+		}
+	}
 	if err := bootstrap.EnsureBootstrapAdminCredential(ctx, pool); err != nil {
 		fmt.Fprintf(os.Stderr, "initialize bootstrap admin: %v\n", err)
 		return 1

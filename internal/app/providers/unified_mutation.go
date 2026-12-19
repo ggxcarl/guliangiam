@@ -57,6 +57,25 @@ func (s *UnifiedService) Patch(ctx context.Context, command PatchProviderCommand
 		if command.Revision > 0 && provider.Registration.Revision != command.Revision {
 			return apperrors.NewRevisionMismatch("provider", provider.Registration.Revision)
 		}
+		if provider.row != nil {
+			if command.HttpHeaders != nil {
+				command.HttpHeaders = mergeProviderHTTPHeaderSecrets(command.HttpHeaders, provider.row.HttpHeaders)
+			}
+			command.CustomHeader = mergeProviderCustomHeaderSecrets(command.CustomHeader, provider.row.CustomHeader)
+		}
+		proxyWasEnabled := providerProxyEnabled(provider)
+		if isIDVProvider(provider) && command.ProviderURL != nil {
+			oldEndpoint := strings.TrimSpace(provider.row.ProviderURL)
+			newEndpoint := strings.TrimSpace(*command.ProviderURL)
+			secretCommand, err := validateIDVHostChange(provider, oldEndpoint, newEndpoint,
+				s.networkPolicy(), command.ClientSecret, command.Password)
+			if err != nil {
+				return err
+			}
+			if secretCommand != nil && command.Secret == nil {
+				command.Secret = secretCommand
+			}
+		}
 		if err := applyProviderPatch(provider, command, s.effectiveAIPort()); err != nil {
 			return err
 		}
@@ -76,6 +95,7 @@ func (s *UnifiedService) Patch(ctx context.Context, command PatchProviderCommand
 			secretCommand := *command.Secret
 			secretCommand.ID = provider.Registration.ID
 			secretCommand.Family = string(provider.Registration.Family)
+			secretCommand.OrganizationID = command.OrganizationID
 			if secretCommand.SecretType == "" {
 				secretCommand.SecretType = defaultSecretType(provider.Registration.Family)
 			}
@@ -102,6 +122,15 @@ func (s *UnifiedService) Patch(ctx context.Context, command PatchProviderCommand
 		}
 		if err := s.embedAudit(ctx, tx, provider, command.ActorID, "updated", nil); err != nil {
 			return err
+		}
+		// Compare against the loaded pre-patch state so omitted, identical and
+		// masked/no-op updates do not create network-policy noise. The event is
+		// part of the same transaction as the settings write and is rolled back
+		// together with it if audit/outbox persistence fails.
+		if proxyIsEnabled := providerProxyEnabled(provider); proxyIsEnabled != proxyWasEnabled {
+			if err := s.embedNetworkPolicyAudit(ctx, tx, provider, command.ActorID, proxyWasEnabled, proxyIsEnabled, "patch"); err != nil {
+				return err
+			}
 		}
 		if command.Secret != nil {
 			if err := s.embedAudit(ctx, tx, provider, command.ActorID, "secret.rotated", map[string]any{
@@ -203,15 +232,16 @@ func (s *UnifiedService) ChangeStatus(ctx context.Context, command ChangeProvide
 	return changed, nil
 }
 
-// TestConnection runs the family strategy as a pure probe. It resolves the
-// provider through a tenant-scoped read and writes nothing: no lifecycle
-// transition, no native detail update, no audit/outbox. Activation is a
-// separate, explicit operator action (ChangeStatus).
+// TestConnection runs the family strategy as a probe. It resolves the provider
+// through a tenant-scoped read and never changes lifecycle or native detail;
+// the sole write is the audit/outbox record for an explicitly enabled private
+// target probe. Activation is a separate operator action (ChangeStatus).
 func (s *UnifiedService) TestConnection(ctx context.Context, id, family, organizationID, actorID string) (*TestConnectionResult, error) {
 	var result *TestConnectionResult
 	var probeErr error
 	metricFamily := "unknown"
-	err := s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
+	probeCtx, privateEvents := withPrivateProbeCollector(ctx)
+	err := s.UOW.WithinTransaction(probeCtx, func(ctx context.Context, tx appuow.UnitOfWork) error {
 		provider, err := s.loadProviderTx(ctx, tx, id, family, organizationID)
 		if err != nil {
 			return err
@@ -245,8 +275,26 @@ func (s *UnifiedService) TestConnection(ctx context.Context, id, family, organiz
 			result = &TestConnectionResult{Connected: false, Error: "provider connection test failed"}
 		}
 		result.ProviderID = provider.Registration.ID
-		// 探测阶段必须只读：不推进生命周期状态、不写 native detail、不产生
-		// audit/outbox。启用由独立的 enabled 操作显式完成（见 ChangeStatus）。
+		// Do not advance lifecycle or write native detail. When the deployment
+		// explicitly permits private targets, persist the non-secret target
+		// evidence in the audit chain. Audit/outbox failure fails the probe
+		// closed because the security decision would otherwise be invisible.
+		for _, event := range *privateEvents {
+			if event.ProviderID == "" {
+				event.ProviderID = provider.Registration.ID
+			}
+			if event.OrganizationID == "" {
+				event.OrganizationID = provider.Registration.OrganizationID
+			}
+			if err := s.embedAudit(ctx, tx, provider, actorID, "private_probe", map[string]any{
+				"family":        event.Family,
+				"endpoint_host": event.EndpointHost,
+				"policy":        "PROVIDER_ALLOW_PRIVATE_TARGETS=true",
+				"connected":     result != nil && result.Connected,
+			}); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -289,6 +337,15 @@ func (s *UnifiedService) Delete(ctx context.Context, id, family, organizationID,
 			}
 		}
 		if err := tx.Providers().Delete(ctx, provider.Registration.ID); err != nil {
+			if apperrors.FromError(err).Code == apperrors.CodeNotFound {
+				// The atomic DELETE includes enabled=FALSE. A concurrent enable can
+				// therefore make the predicate miss after our initial read. Report
+				// that race as a conflict only when the same tenant row is still
+				// live and enabled; a truly foreign/deleted row keeps the 404 shape.
+				if current, readErr := tx.Providers().GetByIDForOrganization(ctx, provider.Registration.ID, organizationID); readErr == nil && current != nil && current.Enabled {
+					return apperrors.NewConflict("provider became active before deletion; disable it and retry")
+				}
+			}
 			return err
 		}
 		deleted = provider
@@ -305,9 +362,14 @@ func (s *UnifiedService) RotateSecret(ctx context.Context, command RotateProvide
 	var result *RotateProviderSecretResult
 	rotatedOrganizationID := ""
 	err := s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
-		provider, err := s.loadProviderTx(ctx, tx, command.ID, command.Family, "")
+		provider, err := s.loadProviderTx(ctx, tx, command.ID, command.Family, command.OrganizationID)
 		if err != nil {
 			return err
+		}
+		if command.OrganizationID != "" {
+			if err := ensureProviderTenantScope(ctx, provider.Registration.OrganizationID, command.OrganizationID); err != nil {
+				return err
+			}
 		}
 		if err := rejectDelegatedIdentityProvider(provider); err != nil {
 			return err
@@ -370,11 +432,49 @@ func defaultSecretType(family domain.Family) string {
 	}
 }
 
+// providerProxyEnabled reads the effective persisted compatibility setting.
+// Identity settings are hydrated from provider_configs before a patch and are
+// written back to the same row, so provider.row is authoritative for both the
+// pre-change snapshot and the post-change value.
+func providerProxyEnabled(provider *Provider) bool {
+	return provider != nil && provider.row != nil && provider.row.EnableProxy
+}
+
+// embedNetworkPolicyAudit records a proxy trust-boundary change. Only a
+// host:port summary of the configured provider endpoint is included; full URLs
+// and proxy environment values may contain credentials or internal topology.
+func (s *UnifiedService) embedNetworkPolicyAudit(
+	ctx context.Context, tx appuow.UnitOfWork, provider *Provider, actorID string,
+	previousEnabled, enabled bool, operation string,
+) error {
+	payload := map[string]any{
+		"family":           string(provider.Registration.Family),
+		"policy":           "enable_proxy",
+		"previous_enabled": previousEnabled,
+		"enabled":          enabled,
+		"operation":        operation,
+	}
+	if provider.row != nil {
+		if host := safeEndpointHost(provider.row.ProviderURL); host != "" {
+			payload["endpoint_host"] = host
+		}
+	}
+	return s.embedAudit(ctx, tx, provider, actorID, "network_policy", payload)
+}
+
 func (s *UnifiedService) embedAudit(ctx context.Context, tx appuow.UnitOfWork, provider *Provider, actorID, action string, payload map[string]any) error {
 	if payload == nil {
 		payload = map[string]any{}
 	}
 	eventType := fmt.Sprintf("provider.%s.%s", provider.Registration.Family, action)
+	switch action {
+	case "private_probe":
+		// One security event covers all provider families; family remains in
+		// metadata so registry and alert rules do not need four near-duplicates.
+		eventType = "provider.private_probe"
+	case "network_policy":
+		eventType = "provider.network_policy.changed"
+	}
 	return audit.EmbedAuditEvent(
 		s.Clock, tx, ctx,
 		"", "", "", "", "",

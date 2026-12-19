@@ -10,6 +10,7 @@ import (
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	recordsdomain "github.com/guliangiam/guliangiam/internal/domain/records"
 	sessiondomain "github.com/guliangiam/guliangiam/internal/domain/sessions"
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -74,13 +75,22 @@ type perfUOW struct {
 	audituow.AuditUOW
 	sessions sessiondomain.Repository
 	orgs     orgdomain.Repository
+	users    userdomain.Repository
 	cached   *sessiondomain.Session
 	txCount  int
 }
 
 func (u *perfUOW) Sessions() sessiondomain.Repository  { return u.sessions }
 func (u *perfUOW) Organizations() orgdomain.Repository { return u.orgs }
-func (u *perfUOW) Records() recordsdomain.Repository   { return u.RecordsOrNoop(nil) }
+func (u *perfUOW) Users() userdomain.Repository {
+	if u.users != nil {
+		return u.users
+	}
+	return &loginTestUserRepository{users: map[string]*userdomain.User{
+		"user-perf-1": {ID: "user-perf-1", OrganizationID: "org-perf-1", Status: "active"},
+	}}
+}
+func (u *perfUOW) Records() recordsdomain.Repository { return u.RecordsOrNoop(nil) }
 func (u *perfUOW) CachedSession(_ context.Context, id string) (*sessiondomain.Session, bool) {
 	if u.cached != nil && (u.cached.ID == id || u.cached.TokenHash == id) {
 		return u.cached, true
@@ -192,4 +202,37 @@ func TestResolveSessionContext_ActivityTouchUsesItsOwnTransaction(t *testing.T) 
 	assert.Equal(t, 2, uow.txCount, "policy-read transaction plus the dedicated touch transaction")
 	assert.Equal(t, 1, sessionRepo.touchCalls)
 	assert.Equal(t, 0, sessionRepo.getByIDCalls, "session row still comes from cache")
+}
+
+func TestMergeAuthoritativeActivity_OverlaysPrivilegeState(t *testing.T) {
+	tests := []struct {
+		name           string
+		cached         sessiondomain.Session
+		authoritative  sessiondomain.Session
+		wantPrivileged bool
+		wantLifecycle  string
+		wantTicket     string
+	}{
+		{
+			name:           "new elevation becomes visible",
+			cached:         sessiondomain.Session{IsPrivileged: false},
+			authoritative:  sessiondomain.Session{IsPrivileged: true, LifecycleID: "lc-1", TicketID: "ticket-1"},
+			wantPrivileged: true, wantLifecycle: "lc-1", wantTicket: "ticket-1",
+		},
+		{
+			name:           "revoked elevation is cleared",
+			cached:         sessiondomain.Session{IsPrivileged: true, LifecycleID: "lc-1", TicketID: "ticket-1"},
+			authoritative:  sessiondomain.Session{IsPrivileged: false, LifecycleID: "", TicketID: ""},
+			wantPrivileged: false, wantLifecycle: "", wantTicket: "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cached := tt.cached
+			mergeAuthoritativeActivity(&cached, &tt.authoritative)
+			assert.Equal(t, tt.wantPrivileged, cached.IsPrivileged)
+			assert.Equal(t, tt.wantLifecycle, cached.LifecycleID)
+			assert.Equal(t, tt.wantTicket, cached.TicketID)
+		})
+	}
 }

@@ -75,6 +75,10 @@ type ChangeProviderStatusCommand struct {
 type RotateProviderSecretCommand struct {
 	ID     string
 	Family string
+	// OrganizationID optionally binds the lookup and ownership assertion to a
+	// trusted request tenant. Empty preserves internal/system callers; every
+	// management transport path should supply it through the parent command.
+	OrganizationID string
 	// ActorID is the operator user id (empty for system actions).
 	ActorID     string
 	SecretType  string

@@ -11,7 +11,9 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	domain "github.com/guliangiam/guliangiam/internal/domain/transactions"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // ── 基础设施 ────────────────────────────────────────────────────
@@ -191,7 +193,7 @@ func TestRepository_Update(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectExec(regexp.QuoteMeta(queryUpdateTransaction)).
-		WithArgs("completed", `{}`, fixedNow, testTxID, testOrgID).
+		WithArgs("completed", `{}`, fixedNow, int64(2), testTxID, testOrgID, int64(1)).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
 	r := NewRepository(db)
@@ -200,8 +202,68 @@ func TestRepository_Update(t *testing.T) {
 		OrganizationID: testOrgID,
 		Status:         "completed",
 		UpdatedAt:      fixedNow,
+		Revision:       2,
 	})
 	assert.NoError(t, err)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_Update_ZeroRowsStaleRevisionIsPreconditionFailed(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+
+	mock.ExpectExec(regexp.QuoteMeta(queryUpdateTransaction)).
+		WithArgs("completed", `{}`, fixedNow, int64(2), testTxID, testOrgID, int64(1)).
+		WillReturnResult(sqlmock.NewResult(1, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectRevision)).
+		WithArgs(testTxID, testOrgID).
+		WillReturnRows(sqlmock.NewRows([]string{"revision"}).AddRow(int64(7)))
+
+	err := NewRepository(db).Update(context.Background(), &domain.Transaction{
+		ID: testTxID, OrganizationID: testOrgID, Status: "completed", UpdatedAt: fixedNow, Revision: 2,
+	})
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, apperrors.CodePreconditionFailed, appErr.Code)
+	assert.Equal(t, 412, appErr.HTTPStatus())
+	assert.Equal(t, int64(7), appErr.Meta["revision"])
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_Update_ZeroRowsIsNotFound(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+
+	mock.ExpectExec(regexp.QuoteMeta(queryUpdateTransaction)).
+		WithArgs("completed", `{}`, fixedNow, int64(2), testTxID, testOrgID, int64(1)).
+		WillReturnResult(sqlmock.NewResult(1, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectRevision)).
+		WithArgs(testTxID, testOrgID).
+		WillReturnError(sql.ErrNoRows)
+
+	err := NewRepository(db).Update(context.Background(), &domain.Transaction{
+		ID: testTxID, OrganizationID: testOrgID, Status: "completed", UpdatedAt: fixedNow, Revision: 2,
+	})
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, apperrors.CodeNotFound, appErr.Code)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_Update_ZeroRowsSameRevisionIsNoOpSuccess(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+
+	mock.ExpectExec(regexp.QuoteMeta(queryUpdateTransaction)).
+		WillReturnResult(sqlmock.NewResult(1, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectRevision)).
+		WithArgs(testTxID, testOrgID).
+		WillReturnRows(sqlmock.NewRows([]string{"revision"}).AddRow(int64(1)))
+
+	err := NewRepository(db).Update(context.Background(), &domain.Transaction{
+		ID: testTxID, OrganizationID: testOrgID, Status: "completed", UpdatedAt: fixedNow, Revision: 2,
+	})
+	require.NoError(t, err)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 

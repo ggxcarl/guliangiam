@@ -27,6 +27,27 @@ func (r Repository) GetByIDForOrganization(ctx context.Context, id, organization
 	return r.loadAggregate(ctx, row)
 }
 
+// GetLivenessByIDForOrganization is the narrow MySQL projection used on the
+// authenticated request path. Nullable deleted_at is scanned explicitly.
+func (r Repository) GetLivenessByIDForOrganization(ctx context.Context, id, organizationID string) (*domain.User, error) {
+	var (
+		user      domain.User
+		deletedAt sql.NullTime
+	)
+	err := r.db.QueryRowContext(ctx, queryGetUserLivenessByIDForOrganization, id, organizationID).
+		Scan(&user.ID, &user.OrganizationID, &user.Status, &user.IsForbidden, &user.IsDeleted, &deletedAt)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, apperrors.NewNotFound("user not found")
+		}
+		return nil, err
+	}
+	if deletedAt.Valid {
+		user.DeletedAt = &deletedAt.Time
+	}
+	return &user, nil
+}
+
 // LockByID takes a row-level lock on the user row for the remainder of the
 // current transaction. See domain.Repository.LockByID for why the anchor is the
 // user row rather than the session rows.
@@ -181,6 +202,67 @@ func (r Repository) GetByLoginIdentifier(ctx context.Context, organizationID, id
 		}
 		return nil, apperrors.NewNotFound("user not found")
 	}
+}
+
+func (r Repository) CountLoginEmailUsers(ctx context.Context, organizationID, email string) (int64, error) {
+	return r.countLoginContactRows(ctx, queryCountLoginEmailUsers+" FOR UPDATE", organizationID, organizationID, strings.TrimSpace(email))
+}
+
+func (r Repository) CountLoginPhoneUsers(ctx context.Context, organizationID string, phones []string) (int64, error) {
+	normalized := normalizePhoneCandidates(phones)
+	if len(normalized) == 0 {
+		return 0, nil
+	}
+	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(normalized)), ",")
+	// Locking aggregate COUNT(*) with FOR UPDATE does not reliably turn the
+	// count into a current read on MySQL REPEATABLE READ. Select the matching
+	// user ids with FOR UPDATE and count those rows instead; this both observes
+	// the latest committed duplicates and holds their locks until the caller's
+	// proof transaction commits.
+	query := queryCountLoginPhoneUsersPrefix + placeholders + ") FOR UPDATE"
+	args := make([]any, 0, len(normalized)+2)
+	args = append(args, organizationID, organizationID)
+	for _, phone := range normalized {
+		args = append(args, phone)
+	}
+	return r.countLoginContactRows(ctx, query, args...)
+}
+
+func (r Repository) countLoginContactRows(ctx context.Context, query string, args ...any) (int64, error) {
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	seen := make(map[string]struct{})
+	for rows.Next() {
+		var userID string
+		if err := rows.Scan(&userID); err != nil {
+			return 0, err
+		}
+		seen[userID] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	return int64(len(seen)), nil
+}
+
+func normalizePhoneCandidates(phones []string) []string {
+	result := make([]string, 0, len(phones))
+	seen := make(map[string]struct{}, len(phones))
+	for _, phone := range phones {
+		phone = strings.TrimSpace(phone)
+		if phone == "" {
+			continue
+		}
+		if _, ok := seen[phone]; ok {
+			continue
+		}
+		seen[phone] = struct{}{}
+		result = append(result, phone)
+	}
+	return result
 }
 
 func (r Repository) loadAggregate(ctx context.Context, base userRow) (*domain.User, error) {

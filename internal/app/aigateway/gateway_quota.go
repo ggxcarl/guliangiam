@@ -110,7 +110,14 @@ func (s *GatewayService) enforceQuota(ctx context.Context, key *domain.LlmApiKey
 				if meterErr != nil {
 					return apperrors.WrapUnavailable(meterErr, "quota meter unavailable")
 				}
-				if err := p.CheckLimit(float64(cur)); err != nil {
+				usage := float64(cur)
+				if p.LimitType == domain.LimitTypeCost {
+					// Redis cost counters share the API-key monthly budget unit:
+					// integer cents. QuotaPolicy.limitValue is a decimal major
+					// currency unit (UI step 0.01), so convert before comparison.
+					usage /= 100
+				}
+				if err := p.CheckLimit(usage); err != nil {
 					errStr = err.Error()
 				}
 			}
@@ -181,15 +188,16 @@ func policyApplies(p *domain.LlmQuotaPolicy, key *domain.LlmApiKey, alias string
 //
 // 成功后计数错误不能被伪装成完整成功计量；返回明确错误供非流式调用返回
 // 503、流式调用记录可观测失败。nil Meter 仍是显式未配置。
-func (s *GatewayService) incrementCounters(ctx context.Context, key *domain.LlmApiKey, resolution *domain.RouteResolution, resp *domain.CanonicalResponse) error {
+func (s *GatewayService) incrementCounters(ctx context.Context, key *domain.LlmApiKey, alias string, resolution *domain.RouteResolution, resp *domain.CanonicalResponse) error {
 	if s.Meter == nil || key == nil || resp == nil {
 		return nil
 	}
 
+	now := s.Clock.Now()
 	nowMin := nowMinute()
-
-	// ── TPM + actual tokens（实际消耗，只有 upstream 返回后才知道）──
 	totalTokens := int64(resp.InputTokens + resp.OutputTokens)
+	var costCents int64
+
 	if totalTokens > 0 {
 		tpmKey := fmt.Sprintf("tpm:api_key:%s:%d", key.ID, nowMin)
 		if _, err := s.Meter.Incr(ctx, tpmKey, totalTokens, time.Minute); err != nil {
@@ -197,26 +205,47 @@ func (s *GatewayService) incrementCounters(ctx context.Context, key *domain.LlmA
 		}
 	}
 
-	// ── Monthly cost + cost_cents ──
-	// 与 recordUsage 同样的成本计算逻辑，避免 CanonicalResponse 引入 CostAmount 字段。
 	if resolution != nil && resolution.Model != nil && s.Prices != nil {
 		pv, err := s.Prices.GetByModel(ctx, resolution.Model.ID)
 		if err != nil {
 			return apperrors.WrapUnavailable(err, "lookup quota cost price version")
 		}
 		if pv != nil {
-			costCents := int64(pv.CalculateCost(resp.InputTokens, resp.OutputTokens) * 100)
+			costCents = int64(pv.CalculateCost(resp.InputTokens, resp.OutputTokens) * 100)
 			if costCents > 0 {
-				now := s.Clock.Now()
 				monthKey := fmt.Sprintf("cost:api_key:%s:%s", key.ID, now.Format("2006-01"))
-				// TTL 覆盖到下个自然月开始 + 1 天缓冲，避免固定 30 天在
-				// 31 天月份提前过期导致预算计数清零（BE-C-16）。
 				nextMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location()).AddDate(0, 1, 1)
 				ttl := nextMonth.Sub(now)
 				if _, err := s.Meter.Incr(ctx, monthKey, costCents, ttl); err != nil {
 					return apperrors.WrapUnavailable(err, "increment monthly cost quota counter")
 				}
 			}
+		}
+	}
+
+	if s.Quotas == nil {
+		return nil
+	}
+	policies, err := s.listEnforceablePolicies(ctx, key.OrganizationID)
+	if err != nil {
+		return apperrors.WrapUnavailable(err, "load quota policies for post-call accounting")
+	}
+	for _, p := range policies {
+		if !policyApplies(p, key, alias) || p.LimitType == domain.LimitTypeRPM {
+			continue
+		}
+		delta := totalTokens
+		ttl := time.Minute
+		if p.LimitType == domain.LimitTypeCost {
+			delta = costCents
+			nextMonth := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location()).AddDate(0, 1, 1)
+			ttl = nextMonth.Sub(now)
+		}
+		if delta <= 0 {
+			continue
+		}
+		if _, err := s.Meter.Incr(ctx, buildQuotaKey(p, now), delta, ttl); err != nil {
+			return apperrors.WrapUnavailable(err, "increment organization quota counter")
 		}
 	}
 	return nil

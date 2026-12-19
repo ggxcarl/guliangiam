@@ -16,6 +16,8 @@ import (
 	sessiondomain "github.com/guliangiam/guliangiam/internal/domain/sessions"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
 )
 
@@ -35,8 +37,17 @@ const rotationTestSocialProviderID = "social-provider-1"
 type recordingSessionRepository struct {
 	*loginTestSessionRepository
 	revokeErr      error
+	getByIDErr     error
+	createErr      error
 	revokeCalls    []string
 	getByIDSession *sessiondomain.Session
+}
+
+func (r *recordingSessionRepository) Create(ctx context.Context, session *sessiondomain.Session) error {
+	if r.createErr != nil {
+		return r.createErr
+	}
+	return r.loginTestSessionRepository.Create(ctx, session)
 }
 
 func (r *recordingSessionRepository) Revoke(ctx context.Context, id string, revokedAt time.Time) error {
@@ -49,6 +60,9 @@ func (r *recordingSessionRepository) Revoke(ctx context.Context, id string, revo
 
 // getByIDSession 供需要先读取旧会话的入口（推送 MFA）使用。
 func (r *recordingSessionRepository) GetByID(ctx context.Context, id string) (*sessiondomain.Session, error) {
+	if r.getByIDErr != nil {
+		return nil, r.getByIDErr
+	}
 	if r.getByIDSession != nil && r.getByIDSession.ID == id {
 		return r.getByIDSession, nil
 	}
@@ -261,6 +275,46 @@ func TestLoginWithLDAP_AutoRegisterPersistsIdentity(t *testing.T) {
 	identity := base.userRepo.createdIdentities[0]
 	if identity.ProviderID != rotationTestLdapID || identity.Subject != "new-ldap-user" || identity.UserID != base.userRepo.created[0].ID {
 		t.Fatalf("unexpected identity: %+v", identity)
+	}
+}
+
+func TestLoginWithLDAP_PreservesProvisioningConflict(t *testing.T) {
+	originalBind := ldapBindAndSearchFunc
+	ldapBindAndSearchFunc = func(ctx context.Context, host string, port int, bindDN, bindPassword, baseDN string, useTLS bool, username, password, filter, attributeName string) (*LdapUserInfo, error) {
+		return &LdapUserInfo{UID: "new-ldap-conflict", CommonName: "LDAP Conflict", Email: "conflict@example.com"}, nil
+	}
+	t.Cleanup(func() { ldapBindAndSearchFunc = originalBind })
+
+	org := newTestOrg()
+	existing := newTestUser()
+	app := newTestApp()
+	base := newTestUow(org, existing, app)
+	base.userRepo.usersByOrg[org.ID] = map[string]*userdomain.User{}
+	base.userRepo.createErr = apperrors.NewWithMeta(apperrors.CodeConflict,
+		"email already exists in this organization",
+		map[string]any{"reason": "email_conflict", "field": "email"})
+	sess := &recordingSessionRepository{loginTestSessionRepository: base.sessRepo}
+	base.sessRepo = nil
+	uow := rotationTestUnitOfWork{
+		loginTestUnitOfWork: base,
+		sessRepo:            sess,
+		ldapRepo: &staticLdapRepository{ldap: &ldapdomain.Ldap{
+			ID: rotationTestLdapID, OrganizationID: testOrgID, Host: "ldap.example.com",
+			Port: 389, BaseDN: "dc=example,dc=com", IsEnabled: true,
+		}},
+	}
+	svc := newRotationTestService(uow)
+
+	_, err := svc.LoginWithLDAP(context.Background(), LdapLoginCommand{
+		OrganizationSlug: testOrgSlug, Username: "new-ldap-conflict", Password: "ldap-secret",
+		LdapID: rotationTestLdapID, ApplicationID: testAppID,
+	})
+	if err == nil || apperrors.FromError(err).Code != apperrors.CodeConflict {
+		t.Fatalf("LoginWithLDAP() error = %v, want conflict", err)
+	}
+	appErr := apperrors.FromError(err)
+	if appErr.Meta["reason"] != "email_conflict" {
+		t.Fatalf("conflict metadata = %#v, want email_conflict", appErr.Meta)
 	}
 }
 
@@ -510,6 +564,182 @@ func TestLoginWithProvider_RevokePreviousSessionFails_RollsBackRotation(t *testi
 	}
 	if len(repo.sessions) != 0 {
 		t.Fatalf("sessions = %d, want 0 after rollback", len(repo.sessions))
+	}
+}
+
+func TestLoginWithProviderIdentityLinkFailureDoesNotIssueSession(t *testing.T) {
+	originalExchange := exchangeSocialCode
+	exchangeSocialCode = func(context.Context, SocialProviderConfig, string) (*SocialUserInfo, error) {
+		return &SocialUserInfo{ID: "new-subject", Username: testUsername, Email: "testuser@example.com"}, nil
+	}
+	t.Cleanup(func() { exchangeSocialCode = originalExchange })
+
+	uow, sessions := newRotationTestUow(t, nil)
+	uow.providerRepo = rotationTestProviderRepository{provider: &providerdomain.Provider{
+		ID: rotationTestSocialProviderID, OrganizationID: testOrgID, Name: "corp-github",
+		Category: providerdomain.CategoryOAuth, ProviderType: providerdomain.ProviderGitHub, Enabled: true,
+	}}
+	// The subject resolves to a local account and already carries this identity;
+	// the subsequent targeted profile update must fail the login.
+	providerUser := newTestUser()
+	providerUser.Identities = []userdomain.UserIdentity{{
+		ID: "identity-1", UserID: testUserID, ProviderID: rotationTestSocialProviderID, Subject: "new-subject",
+	}}
+	uow.userRepo.providerIdentityUser = providerUser
+	uow.userRepo.createIdentityErr = errors.New("identity storage unavailable")
+	svc := newRotationTestService(uow)
+
+	result, err := svc.LoginWithProvider(context.Background(), SocialLoginCommand{
+		OrganizationSlug: testOrgSlug, ProviderID: rotationTestSocialProviderID,
+		Code: "authorization-code", ApplicationID: testAppID,
+	})
+	require.Error(t, err)
+	assert.Nil(t, result)
+	assert.Empty(t, sessions.sessions, "no session may survive a failed identity link")
+}
+
+func TestLoginWithProviderUnverifiedEmailDoesNotUseLocalAccount(t *testing.T) {
+	originalExchange := exchangeSocialCode
+	verified := false
+	exchangeSocialCode = func(context.Context, SocialProviderConfig, string) (*SocialUserInfo, error) {
+		return &SocialUserInfo{
+			ID: "unverified-subject", Username: "unverified-user",
+			Email: "testuser@example.com", EmailVerified: &verified,
+		}, nil
+	}
+	t.Cleanup(func() { exchangeSocialCode = originalExchange })
+
+	uow, _ := newRotationTestUow(t, nil)
+	uow.providerRepo = rotationTestProviderRepository{provider: &providerdomain.Provider{
+		ID: rotationTestSocialProviderID, OrganizationID: testOrgID, Name: "corp-oidc",
+		Category: providerdomain.CategoryOAuth, ProviderType: providerdomain.ProviderGitHub, Enabled: true,
+	}}
+	svc := newRotationTestService(uow)
+	result, err := svc.LoginWithProvider(context.Background(), SocialLoginCommand{
+		OrganizationSlug: testOrgSlug, ProviderID: rotationTestSocialProviderID,
+		Code: "authorization-code", ApplicationID: testAppID,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, result)
+	require.Len(t, uow.userRepo.created, 1, "must provision a separate identity rather than link by unverified email")
+	created := uow.userRepo.created[0]
+	assert.NotEqual(t, testUserID, created.ID)
+	assert.Empty(t, created.Profile.Email)
+	assert.False(t, created.Profile.EmailVerified)
+	require.NotNil(t, result.Response.Account)
+	assert.Equal(t, created.ID, result.Response.Account.ID)
+}
+
+func TestLoginWithLDAPIdentityFailuresAreNotTreatedAsMissing(t *testing.T) {
+	newLDAPFixture := func(t *testing.T) (rotationTestUnitOfWork, *recordingSessionRepository) {
+		t.Helper()
+		uow, sessions := newRotationTestUow(t, nil)
+		uow.ldapRepo = &staticLdapRepository{ldap: &ldapdomain.Ldap{
+			ID: rotationTestLdapID, OrganizationID: testOrgID, Host: "ldap.example.com",
+			Port: 389, BaseDN: "dc=example,dc=com", IsEnabled: true,
+		}}
+		return uow, sessions
+	}
+	originalBind := ldapBindAndSearchFunc
+	ldapBindAndSearchFunc = func(context.Context, string, int, string, string, string, bool, string, string, string, string) (*LdapUserInfo, error) {
+		return &LdapUserInfo{UID: testUsername, CommonName: testUsername}, nil
+	}
+	t.Cleanup(func() { ldapBindAndSearchFunc = originalBind })
+	command := LdapLoginCommand{
+		OrganizationSlug: testOrgSlug, Username: testUsername, Password: "ldap-secret",
+		LdapID: rotationTestLdapID, ApplicationID: testAppID,
+	}
+
+	t.Run("provider identity lookup database error stops login", func(t *testing.T) {
+		uow, sessions := newLDAPFixture(t)
+		uow.userRepo.getByProviderIdentityErr = errors.New("database unavailable")
+		svc := newRotationTestService(uow)
+		_, err := svc.LoginWithLDAP(context.Background(), command)
+		require.Error(t, err)
+		assert.Empty(t, uow.userRepo.created)
+		assert.Empty(t, sessions.sessions)
+	})
+
+	t.Run("username lookup database error stops provisioning", func(t *testing.T) {
+		uow, sessions := newLDAPFixture(t)
+		uow.userRepo.getByUsernameErr = errors.New("database unavailable")
+		svc := newRotationTestService(uow)
+		_, err := svc.LoginWithLDAP(context.Background(), command)
+		require.Error(t, err)
+		assert.Empty(t, uow.userRepo.created, "a failed lookup must not trigger auto-registration")
+		assert.Empty(t, sessions.sessions)
+	})
+
+	t.Run("identity link write error rolls back session", func(t *testing.T) {
+		uow, sessions := newLDAPFixture(t)
+		uow.userRepo.createIdentityErr = errors.New("identity storage unavailable")
+		svc := newRotationTestService(uow)
+		_, err := svc.LoginWithLDAP(context.Background(), command)
+		require.Error(t, err)
+		assert.Empty(t, sessions.sessions)
+	})
+}
+
+func TestEnablePushMfa_LookupPreviousSessionDatabaseErrorIsNotIgnored(t *testing.T) {
+	uow, repo := newRotationTestUow(t, nil)
+	repo.getByIDErr = errors.New("session database unavailable")
+	uow.notificationProviders = &pushNativeProviderRepository{provider: &notificationproviderdomain.NotificationProvider{
+		ID: rotationTestPushProviderID, OrganizationID: testOrgID, ProviderType: "pushbullet",
+		AccessToken: "synthetic-native-token", IsEnabled: true,
+	}}
+	svc := newRotationTestService(uow)
+
+	newSessionID, credential, err := svc.EnablePushMfa(context.Background(), EnablePushMfaCommand{
+		UserID: testUserID, MfaPushReceiver: "push@example.com", MfaPushProvider: rotationTestPushProviderID,
+		PreviousSessionID: previousSessionID,
+	})
+	if err == nil {
+		t.Fatal("EnablePushMfa() error = nil for a real session lookup failure")
+	}
+	if newSessionID != "" || credential != "" {
+		t.Fatalf("rotation returned session %q / credential non-empty after lookup failure", newSessionID)
+	}
+}
+
+func TestPushMfaSessionRotationFailureMatrix(t *testing.T) {
+	for _, operation := range []string{"enable", "disable"} {
+		for _, failure := range []string{"lookup", "create"} {
+			t.Run(operation+"/"+failure, func(t *testing.T) {
+				uow, repo := newRotationTestUow(t, nil)
+				repo.getByIDSession = &sessiondomain.Session{
+					ID: previousSessionID, UserID: testUserID, Username: testUsername, OrganizationID: testOrgID,
+				}
+				if failure == "lookup" {
+					repo.getByIDErr = errors.New("session database unavailable")
+				} else {
+					repo.createErr = errors.New("session create unavailable")
+				}
+				uow.notificationProviders = &pushNativeProviderRepository{provider: &notificationproviderdomain.NotificationProvider{
+					ID: rotationTestPushProviderID, OrganizationID: testOrgID, ProviderType: "pushbullet",
+					AccessToken: "synthetic-native-token", IsEnabled: true,
+				}}
+				uow.tokenRepo = &testTokenRepository{}
+				svc := newRotationTestService(uow)
+				var err error
+				var credential string
+				if operation == "enable" {
+					_, credential, err = svc.EnablePushMfa(context.Background(), EnablePushMfaCommand{
+						UserID: testUserID, MfaPushReceiver: "push@example.com", MfaPushProvider: rotationTestPushProviderID,
+						PreviousSessionID: previousSessionID,
+					})
+				} else {
+					_, credential, err = svc.DisablePushMfa(context.Background(), DisablePushMfaCommand{
+						UserID: testUserID, PreviousSessionID: previousSessionID,
+					})
+				}
+				if err == nil {
+					t.Fatalf("%s %s returned nil error", operation, failure)
+				}
+				if credential != "" {
+					t.Fatalf("%s %s returned replacement credential after failure", operation, failure)
+				}
+			})
+		}
 	}
 }
 

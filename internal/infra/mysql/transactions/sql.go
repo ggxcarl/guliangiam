@@ -68,11 +68,14 @@ WHERE (CASE WHEN ? = '' THEN TRUE ELSE organization_id = ? END)
 const queryInsertTransaction = `
 INSERT INTO ` + btTransactions + ` (id, organization_id, user_id, order_id, payment_id, transaction_type, amount, currency, status, provider_type, provider_id, metadata, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-// queryUpdateTransaction: status(1), metadata(1), updated_at(1), id(1), organization_id(1) → 5
+// queryUpdateTransaction: status, metadata, updated_at, revision SET + id, organization_id, expected revision WHERE → 7
 const queryUpdateTransaction = `
 UPDATE ` + btTransactions + `
-SET status = ?, metadata = ?, updated_at = ?
-WHERE id = ? AND organization_id = ?`
+SET status = ?, metadata = ?, updated_at = ?, revision = ?
+WHERE id = ? AND organization_id = ? AND revision = ?`
+
+// querySelectRevision 在零行后探测同租户当前版本：id(1)、organization_id(2)。
+const querySelectRevision = `SELECT revision FROM ` + btTransactions + ` WHERE id = ? AND organization_id = ?`
 
 // queryDeleteTransaction: id(1), organization_id(1)
 const queryDeleteTransaction = `

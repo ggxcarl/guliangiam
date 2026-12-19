@@ -9,6 +9,8 @@ import (
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/platform/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // ─── stub payments repo (already in callback_pipeline_test.go) ────────────
@@ -16,10 +18,16 @@ import (
 
 // stubRefundsRepo
 type stubRefundsRepo struct {
-	createErr error
-	updateErr error
-	created   *domain.Refund
-	updated   *domain.Refund
+	createErr         error
+	updateErr         error
+	transitionChanged *bool
+	claimChanged      *bool
+	current           *domain.Refund
+	created           *domain.Refund
+	updated           *domain.Refund
+	byOutRefundNo     *domain.Refund
+	fromStates        []string
+	transitionCalls   int
 }
 
 func (s *stubRefundsRepo) Create(ctx context.Context, r *domain.Refund) error {
@@ -30,10 +38,19 @@ func (s *stubRefundsRepo) GetByID(ctx context.Context, id string) (*domain.Refun
 	return nil, errors.New("not found")
 }
 func (s *stubRefundsRepo) GetByIDForOrganization(ctx context.Context, id, organizationID string) (*domain.Refund, error) {
+	if s.current != nil {
+		return s.current, nil
+	}
 	return nil, errors.New("not found")
 }
 func (s *stubRefundsRepo) GetByOutRefundNo(ctx context.Context, channel, outRefundNo string) (*domain.Refund, error) {
 	return nil, errors.New("not found")
+}
+func (s *stubRefundsRepo) GetByOutRefundNoForOrganization(_ context.Context, _, _, _ string) (*domain.Refund, error) {
+	if s.byOutRefundNo != nil {
+		return s.byOutRefundNo, nil
+	}
+	return nil, apperrors.NewNotFound("not found")
 }
 func (s *stubRefundsRepo) ListByPayment(ctx context.Context, paymentID string) ([]*domain.Refund, error) {
 	return nil, nil
@@ -47,6 +64,18 @@ func (s *stubRefundsRepo) List(ctx context.Context, orgID string, limit, offset 
 func (s *stubRefundsRepo) Update(ctx context.Context, r *domain.Refund) error {
 	s.updated = r
 	return s.updateErr
+}
+func (s *stubRefundsRepo) TransitionStateFrom(ctx context.Context, r *domain.Refund, fromState string) (bool, error) {
+	s.updated = r
+	s.fromStates = append(s.fromStates, fromState)
+	s.transitionCalls++
+	if fromState == domain.RefundStateRequested && s.claimChanged != nil {
+		return *s.claimChanged, s.updateErr
+	}
+	if fromState == domain.RefundStateProcessing && s.transitionChanged != nil {
+		return *s.transitionChanged, s.updateErr
+	}
+	return true, s.updateErr
 }
 
 // ─── ChargeOrchestrator ────────────────────────────────────────────────────
@@ -111,7 +140,8 @@ func TestChargeOrchestrator_ChannelUnavailable(t *testing.T) {
 // ─── RefundOrchestrator ────────────────────────────────────────────────────
 
 func TestRefundOrchestrator_InvalidAmount(t *testing.T) {
-	o := &RefundOrchestrator{}
+	o := &RefundOrchestrator{
+		IdempotencyKey: "refund-test-key-refund_test-1"}
 	_, err := o.Execute(context.Background(), "pay-1", "org-1", 0, "")
 	if err == nil {
 		t.Fatal("expected error for zero amount")
@@ -123,9 +153,33 @@ func TestRefundOrchestrator_InvalidAmount(t *testing.T) {
 	}
 }
 
+func TestRefundOrchestrator_MissingIdempotencyKeyFailsClosed(t *testing.T) {
+	lockCalled := false
+	refs := &stubRefundsRepo{}
+	o := &RefundOrchestrator{
+		Payments: refundOrgPayments("org-1"), Refunds: refs,
+		LockPayment: func(context.Context, string) (*domain.LockedPayment, error) {
+			lockCalled = true
+			return nil, nil
+		},
+	}
+	_, err := o.Execute(context.Background(), "pay-1", "org-1", 10, "")
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodePreconditionRequired, apperrors.FromError(err).Code)
+	assert.False(t, lockCalled)
+	assert.Nil(t, refs.created)
+
+	prepared, err := o.PrepareLocal(context.Background(), "pay-1", "org-1", 10, "", "")
+	require.Error(t, err)
+	assert.Nil(t, prepared)
+	assert.Equal(t, apperrors.CodePreconditionRequired, apperrors.FromError(err).Code)
+	assert.False(t, lockCalled)
+}
+
 func TestRefundOrchestrator_LockPaymentError(t *testing.T) {
 	lockCalled := false
 	o := &RefundOrchestrator{
+		IdempotencyKey: "refund-test-key-refund_test-2",
 		LockPayment: func(ctx context.Context, paymentID string) (*domain.LockedPayment, error) {
 			lockCalled = true
 			return nil, errors.New("lock failed")
@@ -142,7 +196,8 @@ func TestRefundOrchestrator_LockPaymentError(t *testing.T) {
 
 func TestRefundOrchestrator_NonSettledPayment(t *testing.T) {
 	o := &RefundOrchestrator{
-		Payments: refundOrgPayments("org-1"),
+		IdempotencyKey: "refund-test-key-refund_test-3",
+		Payments:       refundOrgPayments("org-1"),
 		LockPayment: func(ctx context.Context, paymentID string) (*domain.LockedPayment, error) {
 			return &domain.LockedPayment{Price: 100, Status: domain.StateProcessing}, nil
 		},
@@ -155,7 +210,9 @@ func TestRefundOrchestrator_NonSettledPayment(t *testing.T) {
 
 func TestRefundOrchestrator_ExceedsAvailable(t *testing.T) {
 	o := &RefundOrchestrator{
-		Payments: refundOrgPayments("org-1"),
+		IdempotencyKey: "refund-test-key-refund_test-4",
+		Payments:       refundOrgPayments("org-1"),
+		Refunds:        &stubRefundsRepo{},
 		LockPayment: func(ctx context.Context, paymentID string) (*domain.LockedPayment, error) {
 			return &domain.LockedPayment{RefundedAmount: 30, RefundingAmount: 5, Price: 100, Status: domain.StateSucceeded}, nil // 可用额度 65
 		},
@@ -171,11 +228,12 @@ func TestRefundOrchestrator_Success(t *testing.T) {
 	reg := NewGatewayRegistry()
 	reg.Register("stripe", &stubGateway{})
 	o := &RefundOrchestrator{
-		UUID:     uuid.V7Generator{},
-		Clock:    clock.SystemClock{},
-		Payments: refundOrgPayments("org-1"),
-		Refunds:  refs,
-		Registry: reg,
+		IdempotencyKey: "refund-test-key-refund_test-5",
+		UUID:           uuid.V7Generator{},
+		Clock:          clock.SystemClock{},
+		Payments:       refundOrgPayments("org-1"),
+		Refunds:        refs,
+		Registry:       reg,
 		LockPayment: func(ctx context.Context, paymentID string) (*domain.LockedPayment, error) {
 			return &domain.LockedPayment{
 				RefundedAmount: 30, RefundingAmount: 5, Price: 100,
@@ -208,20 +266,69 @@ func TestRefundOrchestrator_Success(t *testing.T) {
 	}
 }
 
+func TestRefundOrchestrator_StaleResultReturnsConflictAndCurrentRefund(t *testing.T) {
+	changed := false
+	current := &domain.Refund{ID: "current-refund", OrganizationID: "org-1", State: domain.RefundStateProcessing, Revision: 4}
+	refs := &stubRefundsRepo{transitionChanged: &changed, current: current}
+	reg := NewGatewayRegistry()
+	reg.Register("stripe", &stubGateway{})
+	o := &RefundOrchestrator{
+		IdempotencyKey: "refund-test-key-refund_test-6",
+		UUID:           uuid.V7Generator{}, Clock: clock.SystemClock{},
+		Payments: refundOrgPayments("org-1"), Refunds: refs, Registry: reg,
+		LockPayment: func(ctx context.Context, paymentID string) (*domain.LockedPayment, error) {
+			return &domain.LockedPayment{Price: 100, Status: domain.StateSucceeded, Provider: "stripe"}, nil
+		},
+	}
+	refund, err := o.Execute(context.Background(), "pay-1", "org-1", 20, "")
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodePreconditionFailed, apperrors.FromError(err).Code)
+	assert.Same(t, current, refund, "lost transition must not return the stale channel result as success")
+	assert.Equal(t, int64(4), apperrors.FromError(err).Meta["revision"])
+}
+
+func TestRefundOrchestrator_TransitionTypedErrorPreservesStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code apperrors.Code
+	}{
+		{name: "revision conflict", err: apperrors.NewRevisionMismatch("refund", 4), code: apperrors.CodePreconditionFailed},
+		{name: "cross tenant or missing", err: apperrors.NewNotFound("refund not found"), code: apperrors.CodeNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			refs := &stubRefundsRepo{updateErr: tc.err}
+			reg := NewGatewayRegistry()
+			reg.Register("stripe", &stubGateway{})
+			o := &RefundOrchestrator{
+				IdempotencyKey: "refund-test-key-refund_test-7",
+				UUID:           uuid.V7Generator{}, Clock: clock.SystemClock{},
+				Payments: refundOrgPayments("org-1"), Refunds: refs, Registry: reg,
+				LockPayment: func(ctx context.Context, paymentID string) (*domain.LockedPayment, error) {
+					return &domain.LockedPayment{Price: 100, Status: domain.StateSucceeded, Provider: "stripe"}, nil
+				},
+			}
+			_, err := o.Execute(context.Background(), "pay-1", "org-1", 20, "")
+			assert.Equal(t, tc.code, apperrors.FromError(err).Code)
+		})
+	}
+}
+
 func TestRefundOrchestrator_ChannelFailureMarksRefundFailed(t *testing.T) {
 	refs := &stubRefundsRepo{}
 	reg := NewGatewayRegistry()
 	reg.Register("stripe", &stubGateway{
 		refundFunc: func(ctx context.Context, req domain.RefundRequest) (*domain.RefundResult, *domain.ChannelError) {
-			return nil, &domain.ChannelError{Code: "INSUFFICIENT_FUNDS", Message: "balance too low"}
+			return nil, &domain.ChannelError{Code: "INSUFFICIENT_FUNDS", Message: "balance too low", Category: domain.ErrorCategoryPermanent}
 		},
 	})
 	o := &RefundOrchestrator{
-		UUID:     uuid.V7Generator{},
-		Clock:    clock.SystemClock{},
-		Payments: refundOrgPayments("org-1"),
-		Refunds:  refs,
-		Registry: reg,
+		IdempotencyKey: "refund-test-key-refund_test-8",
+		UUID:           uuid.V7Generator{},
+		Clock:          clock.SystemClock{},
+		Payments:       refundOrgPayments("org-1"),
+		Refunds:        refs,
+		Registry:       reg,
 		LockPayment: func(ctx context.Context, paymentID string) (*domain.LockedPayment, error) {
 			return &domain.LockedPayment{Price: 100, Status: domain.StateSucceeded, Provider: "stripe"}, nil
 		},
@@ -245,9 +352,10 @@ func TestRefundOrchestrator_ChannelFailureMarksRefundFailed(t *testing.T) {
 
 func TestRefundOrchestrator_ChannelUnavailable(t *testing.T) {
 	o := &RefundOrchestrator{
-		Payments: refundOrgPayments("org-1"),
-		Refunds:  &stubRefundsRepo{},
-		Registry: NewGatewayRegistry(),
+		IdempotencyKey: "refund-test-key-refund_test-9",
+		Payments:       refundOrgPayments("org-1"),
+		Refunds:        &stubRefundsRepo{},
+		Registry:       NewGatewayRegistry(),
 		LockPayment: func(ctx context.Context, paymentID string) (*domain.LockedPayment, error) {
 			return &domain.LockedPayment{Price: 100, Status: domain.StateSucceeded, Provider: "unknown"}, nil
 		},

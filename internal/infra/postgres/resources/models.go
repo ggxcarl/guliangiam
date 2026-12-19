@@ -5,6 +5,7 @@ import "time"
 type resourceRow struct {
 	ID             string
 	OrganizationID string
+	CreatedBy      string
 	ApplicationID  string
 	Name           string
 	DisplayName    string

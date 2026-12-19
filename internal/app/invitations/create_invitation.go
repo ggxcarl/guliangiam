@@ -79,6 +79,29 @@ func (s *Service) CreateInvitation(ctx context.Context, command CreateInvitation
 	}
 
 	return invitation, runInTx(ctx, s.UOW, func(ctx context.Context, tx appuow.UnitOfWork) error {
+		// Invitation role/group IDs are persisted and later consumed by public
+		// acceptance. Resolve every reference under the trusted organization
+		// before inserting the invitation so a foreign or missing ID cannot
+		// create a broken/privileged invitation. Nil repository accessors keep
+		// legacy narrow test doubles compatible; production UoWs return stores.
+		if len(roleIDs) > 0 {
+			if roles := tx.Roles(); roles != nil {
+				for _, roleID := range roleIDs {
+					if _, err := roles.GetByIDForOrganization(ctx, roleID, command.OrganizationID); err != nil {
+						return err
+					}
+				}
+			}
+		}
+		if len(groupIDs) > 0 {
+			if groups := tx.Groups(); groups != nil {
+				for _, groupID := range groupIDs {
+					if _, err := groups.GetByIDForOrganization(ctx, groupID, command.OrganizationID); err != nil {
+						return err
+					}
+				}
+			}
+		}
 		if invitedBy != "" {
 			if _, err := tx.Users().GetByIDForOrganization(ctx, invitedBy, command.OrganizationID); err != nil {
 				var appErr *apperrors.Error

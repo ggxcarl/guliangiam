@@ -8,6 +8,8 @@ import (
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/platform/scopeauthorizer"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
+	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
 )
 
 type ListOrganizationsQuery struct {
@@ -29,9 +31,17 @@ func (s *Service) ListOrganizations(ctx context.Context, query ListOrganizations
 		return []OrganizationListItem{toListItem(organizations[0])}, 1, nil
 	}
 
-	// 管理后台与 OrganizationSelect 的数据源：SQL 无 org 条件，普通会话只返回本 org（RLS），
-	// all 作用域 platform_admin 会话返回全部。
-	organizations, total, err := s.UOW.Organizations().List(ctx, orgdomain.ListQuery(query))
+	organizationID, err := s.organizationListBoundary(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+
+	// 管理后台与 OrganizationSelect 的数据源：普通/cross 会话显式携带可信
+	// 组织谓词，不能只依赖 PG RLS；all-scope/system 才允许空值全量查询。
+	organizations, total, err := s.UOW.Organizations().List(ctx, orgdomain.ListQuery{
+		Page: query.Page, PageSize: query.PageSize, Keyword: query.Keyword,
+		Status: query.Status, OrganizationID: organizationID,
+	})
 	if err != nil {
 		return nil, 0, err
 	}
@@ -42,6 +52,61 @@ func (s *Service) ListOrganizations(ctx context.Context, query ListOrganizations
 	}
 
 	return items, total, nil
+}
+
+// organizationListBoundary derives the only organization ID a collection may
+// read without an all-scope decision. The request itself never supplies this
+// value. A missing scope is rejected rather than interpreted as all tenants.
+func (s *Service) organizationListBoundary(ctx context.Context) (string, error) {
+	scope := tenantctx.TenantScopeFromContext(ctx)
+	// An authorized explicit target is always a single-tenant boundary.
+	if scope.Mode == tenantctx.TenantFilterCross {
+		return s.normalizeOrganizationID(ctx, scope.OrganizationID)
+	}
+	// super_admin/system is the actual RLS/bypass decision. It intentionally
+	// ignores the source organization ID carried by an all-scope session. A mere
+	// AdminScopeAll annotation without this mode must not widen an optional
+	// MySQL query to every tenant.
+	if scope.Mode == tenantctx.TenantFilterSuperAdmin || scope.Mode == tenantctx.TenantFilterSystem {
+		return "", nil
+	}
+	if organizationID := strings.TrimSpace(scope.OrganizationID); organizationID != "" {
+		resolved, err := s.normalizeOrganizationID(ctx, organizationID)
+		if err == nil || scope.Mode == tenantctx.TenantFilterCross {
+			return resolved, err
+		}
+		// Synthetic/legacy test and embedded sessions can carry a non-UUID
+		// organization ID while the same trusted scope carries its slug. Only
+		// the home-tenant path gets this fallback; an explicit cross target
+		// must never be replaced by the source organization name.
+		if organizationName := strings.TrimSpace(scope.OrganizationName); organizationName != "" &&
+			organizationName != organizationID {
+			return s.normalizeOrganizationID(ctx, organizationName)
+		}
+		return "", err
+	}
+	return "", apperrors.NewForbidden("organization context is required")
+}
+
+// normalizeOrganizationID preserves UUID boundaries and resolves the legacy
+// session fallback that carries an organization slug. MySQL cannot compare a
+// UUID primary key to that slug directly.
+func (s *Service) normalizeOrganizationID(ctx context.Context, organizationID string) (string, error) {
+	if platformuuid.IsValid(organizationID) {
+		return organizationID, nil
+	}
+	organization, err := s.UOW.Organizations().GetBySlug(ctx, organizationID)
+	if err != nil {
+		return "", err
+	}
+	if organization == nil || strings.TrimSpace(organization.ID) == "" {
+		return "", apperrors.NewForbidden("organization context is invalid")
+	}
+	// The ID comes from the repository row selected by the trusted slug lookup,
+	// not directly from request input. Requiring UUID here would reject valid
+	// legacy/embedded organization keys even though the stored primary key is
+	// the value the repository must compare.
+	return organization.ID, nil
 }
 
 // listOrganizationsInAdminScope 返回本次请求允许平台管理员看到的组织集合。

@@ -11,6 +11,7 @@ import { getOrganizationOptions } from "@/shared/api/iam/organization";
 import { getApplicationOptions } from "@/shared/api/iam/application";
 import { queryKeys } from "@/shared/api/query-keys";
 import { checkPasswordComplexity, usePasswordRules } from "@/shared/ui/PasswordChecker";
+import { usePermissions } from "@/shared/hooks/usePermissions";
 import { buildUserCreatePayload } from "./user-create-payload";
 import {
   getGenderOptions,
@@ -31,6 +32,8 @@ export function useUserCreatePageController() {
   const queryClient = useQueryClient();
   const organization = useSessionStore((state) => state.organization);
   const passwordRules = usePasswordRules();
+  const { hasAction } = usePermissions();
+  const canGrantAdmin = hasAction("users:admin");
   const [form] = Form.useForm<UserCreateFormValues>();
 
   const organizationId = Form.useWatch("organizationId", form) ?? organization?.id ?? "";
@@ -77,7 +80,8 @@ export function useUserCreatePageController() {
 
   // ─── Mutation ────────────────────────────────────────────────
   const createMutation = useMutation({
-    mutationFn: (values: UserCreateFormValues) => createUser(buildUserCreatePayload(values)),
+    mutationFn: (values: UserCreateFormValues) =>
+      createUser(buildUserCreatePayload(values, { includeAdminFlag: canGrantAdmin })),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.users.all });
       message.success(tc("createSuccess"));
@@ -87,7 +91,7 @@ export function useUserCreatePageController() {
 
   // ─── Handlers ────────────────────────────────────────────────
   const handleUserTypeChange = (value: string) => {
-    if (value === "manager") {
+    if (value === "manager" && canGrantAdmin) {
       form.setFieldValue("isAdmin", true);
     }
   };
@@ -175,5 +179,6 @@ export function useUserCreatePageController() {
     handleOpenPasswordModal,
     handlePasswordConfirm,
     handleOrganizationChange,
+    canGrantAdmin,
   };
 }

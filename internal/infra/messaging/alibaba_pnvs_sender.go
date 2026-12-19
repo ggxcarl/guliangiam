@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"sort"
@@ -19,6 +18,7 @@ import (
 	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 // AlibabaPNVSSender implements phone number verification service via Alibaba Cloud PNVS.
@@ -138,7 +138,7 @@ func (s *AlibabaPNVSSender) VerifyPhone(ctx context.Context, token string) (stri
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxMessagingResponseBodyBytes)
 	if err != nil {
 		return "", apperrors.WrapInternalf(err, "alibaba PNVS: read response")
 	}
@@ -181,7 +181,7 @@ func (s *AlibabaPNVSSender) call(ctx context.Context, params map[string]string) 
 	}
 	defer response.Body.Close()
 
-	body, err := io.ReadAll(response.Body)
+	body, err := httpbody.ReadLimited(response.Body, maxMessagingResponseBodyBytes)
 	if err != nil {
 		return apperrors.WrapInternalf(err, "alibaba PNVS: read response")
 	}

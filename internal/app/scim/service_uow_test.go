@@ -10,6 +10,7 @@ import (
 	domaingroups "github.com/guliangiam/guliangiam/internal/domain/groups"
 	groupmock "github.com/guliangiam/guliangiam/internal/domain/groups/mock"
 	sessionsmock "github.com/guliangiam/guliangiam/internal/domain/sessions/mock"
+	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	tokensmock "github.com/guliangiam/guliangiam/internal/domain/tokens/mock"
 	domainusers "github.com/guliangiam/guliangiam/internal/domain/users"
 	usermock "github.com/guliangiam/guliangiam/internal/domain/users/mock"
@@ -147,6 +148,7 @@ func TestService_DeleteUser(t *testing.T) {
 	sessionsRepo.EXPECT().RevokeByUserExcept(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(1), nil)
 	tokensRepo := tokensmock.NewMockRepository(ctrl)
 	uowMock.EXPECT().Tokens().Return(tokensRepo)
+	tokensRepo.EXPECT().RevokeRefreshByUser(gomock.Any(), "user-1", gomock.Any()).Return(int64(1), nil)
 	tokensRepo.EXPECT().RevokeByQuery(gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(1), nil)
 
 	err := svc.DeleteUser(context.Background(), "org-1", "user-1")
@@ -324,6 +326,13 @@ func TestService_PatchUser_BumpsRevisionOnFullAggregate(t *testing.T) {
 		writtenProfile = profile
 		return nil
 	})
+	sessionsRepo := sessionsmock.NewMockRepository(ctrl)
+	uowMock.EXPECT().Sessions().Return(sessionsRepo)
+	sessionsRepo.EXPECT().RevokeByUserExcept(gomock.Any(), "user-1", "", gomock.Any()).Return(int64(1), nil)
+	tokensRepo := tokensmock.NewMockRepository(ctrl)
+	uowMock.EXPECT().Tokens().Return(tokensRepo)
+	tokensRepo.EXPECT().RevokeRefreshByUser(gomock.Any(), "user-1", gomock.Any()).Return(int64(1), nil)
+	tokensRepo.EXPECT().RevokeByQuery(gomock.Any(), tokendomain.RevokeQuery{UserID: "user-1"}, gomock.Any()).Return(int64(1), nil)
 
 	_, err := svc.PatchUser(context.Background(), "org-1", "user-1", ScimPatchOp{
 		Operations: []ScimOperation{{Op: "replace", Path: "active", Value: false}},
@@ -360,6 +369,7 @@ func TestService_DeleteUser_DisablesAggregateWithoutZeroingSubtables(t *testing.
 	sessionsRepo.EXPECT().RevokeByUserExcept(gomock.Any(), gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(1), nil)
 	tokensRepo := tokensmock.NewMockRepository(ctrl)
 	uowMock.EXPECT().Tokens().Return(tokensRepo)
+	tokensRepo.EXPECT().RevokeRefreshByUser(gomock.Any(), "user-1", gomock.Any()).Return(int64(1), nil)
 	tokensRepo.EXPECT().RevokeByQuery(gomock.Any(), gomock.Any(), gomock.Any()).Return(int64(1), nil)
 
 	require.NoError(t, svc.DeleteUser(context.Background(), "org-1", "user-1"))

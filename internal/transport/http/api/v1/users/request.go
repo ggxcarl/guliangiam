@@ -18,6 +18,12 @@ type ContactVerificationSendRequest struct {
 	Channel      string `json:"channel"`
 	CaptchaToken string `json:"captchaToken,omitempty"`
 	CaptchaID    string `json:"captchaId,omitempty"`
+	// Destination is optional. When supplied by the management "reset contact"
+	// ceremony it names the NEW address to prove; empty verifies the address
+	// currently stored on the target profile. The server never trusts a userId
+	// from this body: the route id remains the target subject.
+	Destination string `json:"destination,omitempty"`
+	CountryCode string `json:"countryCode,omitempty"`
 }
 
 // ContactVerificationVerifyRequest consumes a code for the stored contact.
@@ -158,6 +164,8 @@ type UpdateUserProfileRequest struct {
 	AvatarURL             string         `json:"avatarUrl,omitempty"`
 	Email                 string         `json:"email,omitempty"`
 	Phone                 string         `json:"phone,omitempty"`
+	VerificationCode      string         `json:"verificationCode,omitempty"`
+	VerificationChannel   string         `json:"verificationChannel,omitempty"`
 	CountryCode           string         `json:"countryCode,omitempty"`
 	Region                string         `json:"region,omitempty"`
 	Location              string         `json:"location,omitempty"`
@@ -184,6 +192,9 @@ type UpdateUserProfileRequest struct {
 	IDCardWithPerson      string         `json:"idCardWithPerson,omitempty"`
 	Language              string         `json:"language,omitempty"`
 	Properties            map[string]any `json:"properties,omitempty"`
+	// Revision is optional for backwards compatibility with older clients.
+	// When supplied, the full profile replacement is compare-and-swap guarded.
+	Revision int64 `json:"revision,omitempty"`
 }
 
 // UpdateSelfProfileRequest is the session-bound partial-merge DTO for
@@ -267,6 +278,11 @@ type ReplaceUserMfaMethodsRequest struct {
 	// instead of overwriting a concurrent change.
 	Revision int64                             `json:"revision"`
 	Items    []ReplaceUserMfaMethodItemRequest `json:"items"`
+	// StepUpChallengeID is the one-time approved challenge id returned by
+	// /api/v1/auth/step-up/finish. It is required only when the replacement
+	// removes or disables an existing verified factor; the challenge is
+	// atomically consumed by the write and cannot be replayed.
+	StepUpChallengeID string `json:"stepUpChallengeId,omitempty"`
 }
 
 type UpdateUserPreferredMfaRequest struct {
@@ -277,6 +293,16 @@ type UpdateUserPreferredMfaRequest struct {
 type InitiateUserMfaSetupRequest struct {
 	MfaType    string `json:"mfaType"`
 	ProviderID string `json:"providerId,omitempty"`
+}
+
+// SendUserMfaSetupCodeRequest carries only delivery inputs. Purpose and the
+// target user come from server-side route/context, never this body.
+type SendUserMfaSetupCodeRequest struct {
+	MfaType      string `json:"mfaType"`
+	Dest         string `json:"dest,omitempty"`
+	CountryCode  string `json:"countryCode,omitempty"`
+	CaptchaID    string `json:"captchaId,omitempty"`
+	CaptchaToken string `json:"captchaToken,omitempty"`
 }
 
 type VerifyUserMfaSetupRequest struct {
@@ -519,6 +545,8 @@ func (r UpdateUserProfileRequest) toCommand(userID string) appusers.UpdateUserPr
 		AvatarURL:             r.AvatarURL,
 		Email:                 r.Email,
 		Phone:                 r.Phone,
+		VerificationCode:      r.VerificationCode,
+		VerificationChannel:   r.VerificationChannel,
 		CountryCode:           r.CountryCode,
 		Region:                r.Region,
 		Location:              r.Location,
@@ -537,6 +565,7 @@ func (r UpdateUserProfileRequest) toCommand(userID string) appusers.UpdateUserPr
 		DriverLicenseFrontURL: r.DriverLicenseFrontURL,
 		DriverLicenseBackURL:  r.DriverLicenseBackURL,
 		Properties:            properties,
+		Revision:              r.Revision,
 	}
 }
 

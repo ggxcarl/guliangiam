@@ -7,6 +7,10 @@ import "context"
 const (
 	ScoreScale0To1   = "0-1"
 	ScoreScale0To100 = "0-100"
+
+	// maxFaceVerificationResponseBodyBytes bounds synchronous JSON/provider
+	// error responses from face verification vendors.
+	maxFaceVerificationResponseBodyBytes int64 = 1 << 20
 )
 
 // LivenessResult represents the result of a liveness detection check.

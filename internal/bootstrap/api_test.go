@@ -2197,6 +2197,13 @@ func TestV1UsersRoutes(t *testing.T) {
 		t.Fatalf("user isForbidden = false, want true")
 	}
 
+	// Disabling user-1 revokes its sessions (and live liveness rejects it), so
+	// the remaining administrator assertions must use the independent
+	// session-7 operator, just like the delete/credential checks below.
+	performJSONRequest := func(_ *testing.T, _ http.Handler, method, target string, body any) *httptest.ResponseRecorder {
+		return performJSONRequestWithSession(t, router, method, target, body, "session-7")
+	}
+
 	invalidPatchRecorder := performJSONRequest(t, router, http.MethodPatch, "/api/v1/users/user-1", map[string]any{
 		"status":   "   ",
 		"revision": float64(2),
@@ -2290,7 +2297,28 @@ func TestV1UsersRoutes(t *testing.T) {
 		Verified:    true,
 		DisplayName: "Primary TOTP",
 	})
-	mfaMethodsBody := map[string]any{
+	// SEC-INFO-004 / OPEN-API-108 full-stack wiring assertion: the seeded
+	// verified RADIUS factor (row + legacy radius material) is dropped by a
+	// TOTP-only replacement, so without a one-time step-up proof the write
+	// must fail closed with the precise reason/scope and mutate nothing.
+	assertStepUpRequired := func(rec *httptest.ResponseRecorder) {
+		t.Helper()
+		var body struct {
+			Error struct {
+				Details map[string]any `json:"details"`
+			} `json:"error"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("step-up error body is not JSON: %v: %s", err, rec.Body.String())
+		}
+		if got := body.Error.Details["reason"]; got != "step_up_required" {
+			t.Fatalf("error.details.reason = %v, want step_up_required; body=%s", got, rec.Body.String())
+		}
+		if got := body.Error.Details["operationScope"]; got != "mfa.replace_methods:user-1" {
+			t.Fatalf("error.details.operationScope = %v, want mfa.replace_methods:user-1; body=%s", got, rec.Body.String())
+		}
+	}
+	dropRadiusRecorder := performJSONRequest(t, router, http.MethodPut, "/api/v1/users/user-1/mfa-methods", map[string]any{
 		"revision": float64(userRepo.items["user-1"].Revision),
 		"items": []map[string]any{{
 			"id":          "mfa-totp-1",
@@ -2298,14 +2326,46 @@ func TestV1UsersRoutes(t *testing.T) {
 			"enabled":     true,
 			"displayName": "Primary TOTP",
 		}},
+	})
+	assertStatus(t, dropRadiusRecorder, http.StatusUnauthorized)
+	assertStepUpRequired(dropRadiusRecorder)
+	if got := len(userRepo.items["user-1"].MfaMethods); got != 2 {
+		t.Fatalf("rejected destructive replace mutated mfa method count = %d, want 2", got)
+	}
+	if got := userRepo.items["user-1"].MfaRadiusProvider; got != "radius-main" {
+		t.Fatalf("rejected destructive replace cleared radius provider = %q, want radius-main", got)
+	}
+
+	// Preserving both verified factors is non-destructive and succeeds without
+	// a proof; this keeps the replacement/DTO/persistence mapping coverage.
+	mfaMethodsBody := map[string]any{
+		"revision": float64(userRepo.items["user-1"].Revision),
+		"items": []map[string]any{
+			{
+				"id":          "mfa-radius-1",
+				"methodType":  "radius",
+				"enabled":     true,
+				"displayName": "RADIUS",
+			},
+			{
+				"id":          "mfa-totp-1",
+				"methodType":  "totp",
+				"enabled":     true,
+				"displayName": "Primary TOTP",
+			},
+		},
 	}
 	mfaMethodsRecorder := performJSONRequest(t, router, http.MethodPut, "/api/v1/users/user-1/mfa-methods", mfaMethodsBody)
 	assertStatus(t, mfaMethodsRecorder, http.StatusOK)
-	if got := len(userRepo.items["user-1"].MfaMethods); got != 1 {
-		t.Fatalf("user mfa method count = %d, want %d", got, 1)
+	if got := len(userRepo.items["user-1"].MfaMethods); got != 2 {
+		t.Fatalf("user mfa method count = %d, want 2", got)
 	}
-	if got := userRepo.items["user-1"].MfaMethods[0].MethodType; got != "totp" {
-		t.Fatalf("user mfa method type = %q, want %q", got, "totp")
+	persistedTypes := map[string]bool{}
+	for _, method := range userRepo.items["user-1"].MfaMethods {
+		persistedTypes[method.MethodType] = true
+	}
+	if !persistedTypes["totp"] || !persistedTypes["radius"] {
+		t.Fatalf("user mfa method types = %v, want totp+radius", persistedTypes)
 	}
 
 	preferredMfaRecorder := performJSONRequest(t, router, http.MethodPut, "/api/v1/users/user-1/preferred-mfa", map[string]any{
@@ -2317,17 +2377,35 @@ func TestV1UsersRoutes(t *testing.T) {
 		t.Fatalf("user preferredMfaType = %q, want %q", got, "totp")
 	}
 
-	disableAllMfaRecorder := performJSONRequest(t, router, http.MethodPut, "/api/v1/users/user-1/mfa-methods", map[string]any{
+	// Disabling the preferred verified TOTP is the disable-without-delete
+	// destructive case: it must also be rejected without a one-time proof and
+	// must leave the preferred factor and its enabled state untouched. The
+	// successful proof-backed disable (including preferred clearing) is
+	// covered by app/users tests and the isolated-DB L6 closed loop.
+	disableTotpRecorder := performJSONRequest(t, router, http.MethodPut, "/api/v1/users/user-1/mfa-methods", map[string]any{
 		"revision": float64(userRepo.items["user-1"].Revision),
-		"items": []map[string]any{{
-			"id":         userRepo.items["user-1"].MfaMethods[0].ID,
-			"methodType": "totp",
-			"enabled":    false,
-		}},
+		"items": []map[string]any{
+			{
+				"id":         "mfa-totp-1",
+				"methodType": "totp",
+				"enabled":    false,
+			},
+			{
+				"id":         "mfa-radius-1",
+				"methodType": "radius",
+				"enabled":    true,
+			},
+		},
 	})
-	assertStatus(t, disableAllMfaRecorder, http.StatusOK)
-	if got := userRepo.items["user-1"].PreferredMfaType; got != "" {
-		t.Fatalf("user preferredMfaType after disabling MFA = %q, want empty", got)
+	assertStatus(t, disableTotpRecorder, http.StatusUnauthorized)
+	assertStepUpRequired(disableTotpRecorder)
+	if got := userRepo.items["user-1"].PreferredMfaType; got != "totp" {
+		t.Fatalf("preferredMfaType after rejected disable = %q, want totp", got)
+	}
+	for _, method := range userRepo.items["user-1"].MfaMethods {
+		if method.ID == "mfa-totp-1" && !method.Enabled {
+			t.Fatalf("rejected disable mutated mfa-totp-1 to enabled=false")
+		}
 	}
 
 	invalidPreferredMfaRecorder := performJSONRequest(t, router, http.MethodPut, "/api/v1/users/user-1/preferred-mfa", map[string]any{
@@ -2358,10 +2436,11 @@ func TestV1UsersRoutes(t *testing.T) {
 		"password": "NewPassword!2026",
 	})
 	assertStatus(t, setPasswordRecorder, http.StatusOK)
-	// 自改密保护是故意的生产行为：操作者（user-1）对自己重置口令 → 422。
-	selfResetRecorder := performJSONRequestAsPlatformAdmin(t, router, http.MethodPost, "/api/v1/users/user-1/set-password?organizationId=org-1", map[string]any{
+	// 自改密保护是故意的生产行为：操作者（session-7/user-2）对自己重置口令
+	// 会被拒绝；这里把目标改为同一操作者 user-2，避免禁用 user-1 后语义错位。
+	selfResetRecorder := performJSONRequestAsPlatformAdminSession(t, router, http.MethodPost, "/api/v1/users/user-2/set-password?organizationId=org-1", map[string]any{
 		"password": "NewPassword!2026",
-	})
+	}, "session-7")
 	assertStatus(t, selfResetRecorder, http.StatusUnprocessableEntity)
 	var credentialsResponse map[string]any
 	if err := json.Unmarshal(credentialsRecorder.Body.Bytes(), &credentialsResponse); err != nil {
@@ -2853,6 +2932,18 @@ func newTestV1RouterWithSessions(t *testing.T) (chi.Router, *fakeOrganizationRep
 					PasswordAlgo: "argon2id",
 				},
 			},
+			// session-7 belongs to this independent operator and must remain
+			// valid when user-1 is disabled/deleted by the route tests.
+			"user-2": {
+				ID:             "user-2",
+				OrganizationID: "org-1",
+				Username:       "operator",
+				UserType:       "standard",
+				Status:         "active",
+				CreatedAt:      fixedNow(),
+				UpdatedAt:      fixedNow(),
+				Revision:       1,
+			},
 		},
 	}
 	sessionRepo := &fakeSessionRepository{
@@ -3224,13 +3315,17 @@ func performJSONRequestWithSession(t *testing.T, router http.Handler, method str
 // readability, so a pinned non-UUID target would be misread by the app as an
 // unresolved slug - an artifact of the fixture, not of the trusted-tenant rule.
 func performJSONRequestAsPlatformAdmin(t *testing.T, router http.Handler, method string, target string, body any) *httptest.ResponseRecorder {
+	return performJSONRequestAsPlatformAdminSession(t, router, method, target, body, "session-1")
+}
+
+func performJSONRequestAsPlatformAdminSession(t *testing.T, router http.Handler, method string, target string, body any, sessionID string) *httptest.ResponseRecorder {
 	t.Helper()
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		t.Fatalf("json.Marshal() error = %v", err)
 	}
 	request := httptest.NewRequest(method, target, bytes.NewReader(encoded))
-	request.AddCookie(&http.Cookie{Name: authtransport.SessionCookieName, Value: "session-1"})
+	request.AddCookie(&http.Cookie{Name: authtransport.SessionCookieName, Value: sessionID})
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer test-token")
 	request = request.WithContext(tenantctx.WithTenantScope(request.Context(), "", "", tenantctx.TenantFilterSuperAdmin))
@@ -3828,8 +3923,12 @@ type fakeSessionRepository struct {
 }
 
 type fakeTokenRepository struct {
-	items        map[string]*tokendomain.Token
-	refreshItems map[string]*tokendomain.RefreshToken
+	items            map[string]*tokendomain.Token
+	refreshItems     map[string]*tokendomain.RefreshToken
+	getAccessErr     error
+	getRefreshErr    error
+	revokeErr        error
+	revokeRefreshErr error
 }
 
 type fakeMfaChallengeRepository struct {
@@ -4102,6 +4201,9 @@ func (r *fakeTokenRepository) GetByIDForOrganization(ctx context.Context, id, or
 }
 
 func (r *fakeTokenRepository) GetByTokenHash(ctx context.Context, tokenHash string) (*tokendomain.Token, error) {
+	if r.getAccessErr != nil {
+		return nil, r.getAccessErr
+	}
 	for _, item := range r.items {
 		if item.TokenHash == tokenHash {
 			return item, nil
@@ -4122,6 +4224,9 @@ func (r *fakeTokenRepository) GetByDeviceSecretHash(ctx context.Context, deviceS
 }
 
 func (r *fakeTokenRepository) GetRefreshByTokenHash(ctx context.Context, tokenHash string) (*tokendomain.RefreshToken, error) {
+	if r.getRefreshErr != nil {
+		return nil, r.getRefreshErr
+	}
 	for _, item := range r.refreshItems {
 		if item.RefreshTokenHash == tokenHash {
 			return item, nil
@@ -4168,6 +4273,9 @@ func (r *fakeTokenRepository) CreateRefresh(ctx context.Context, token *tokendom
 }
 
 func (r *fakeTokenRepository) Revoke(ctx context.Context, id string, revokedAt time.Time) error {
+	if r.revokeErr != nil {
+		return r.revokeErr
+	}
 	item, ok := r.items[id]
 	if !ok {
 		return apperrors.NewNotFound("token not found")
@@ -4182,6 +4290,9 @@ func (r *fakeTokenRepository) Revoke(ctx context.Context, id string, revokedAt t
 }
 
 func (r *fakeTokenRepository) RevokeRefresh(ctx context.Context, id string, revokedAt time.Time) error {
+	if r.revokeRefreshErr != nil {
+		return r.revokeRefreshErr
+	}
 	item, ok := r.refreshItems[id]
 	if !ok {
 		return apperrors.NewNotFound("refresh token not found")
@@ -4633,6 +4744,13 @@ func (r *fakeUserRepository) GetByLoginIdentifier(ctx context.Context, organizat
 	return r.GetByUsername(ctx, organizationID, identifier)
 }
 
+func (r *fakeUserRepository) CountLoginEmailUsers(context.Context, string, string) (int64, error) {
+	return 1, nil
+}
+func (r *fakeUserRepository) CountLoginPhoneUsers(context.Context, string, []string) (int64, error) {
+	return 1, nil
+}
+
 func (r *fakeUserRepository) List(ctx context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error) {
 	items := make([]*userdomain.User, 0, len(r.items))
 	for _, user := range r.items {
@@ -4671,13 +4789,23 @@ func (r *fakeUserRepository) UpdateProfile(ctx context.Context, profile *userdom
 	return nil
 }
 
-func (r *fakeUserRepository) SetContactVerifiedForOrganization(ctx context.Context, userID, organizationID string, emailVerified, phoneVerified bool) error {
+func (r *fakeUserRepository) MarkContactVerifiedForOrganization(ctx context.Context, userID, organizationID, channel, recipient string) error {
 	user, err := r.GetByIDForOrganization(ctx, userID, organizationID)
 	if err != nil {
 		return err
 	}
-	user.Profile.EmailVerified = emailVerified
-	user.Profile.PhoneVerified = phoneVerified
+	switch channel {
+	case "email":
+		if user.Profile.Email != recipient {
+			return apperrors.NewNotFound("contact no longer matches")
+		}
+		user.Profile.EmailVerified = true
+	case "phone":
+		if user.Profile.Phone != recipient {
+			return apperrors.NewNotFound("contact no longer matches")
+		}
+		user.Profile.PhoneVerified = true
+	}
 	return nil
 }
 
@@ -4724,6 +4852,10 @@ func (r *fakeUserRepository) ReplaceIdentities(ctx context.Context, userID strin
 		return err
 	}
 	user.Identities = identities
+	return nil
+}
+
+func (r *fakeUserRepository) UpdateIdentity(context.Context, *userdomain.UserIdentity) error {
 	return nil
 }
 
@@ -5030,11 +5162,11 @@ func (r *fakeVerificationRepository) UpdateStatus(ctx context.Context, id string
 	return nil
 }
 
-func (r *fakeVerificationRepository) GetActiveByRecipientAndCode(ctx context.Context, recipient string, code string, verificationType string) (*verificationsdomain.Verification, error) {
+func (r *fakeVerificationRepository) GetActiveByRecipientAndCode(ctx context.Context, organizationID, recipient string, code string, verificationType string) (*verificationsdomain.Verification, error) {
 	return nil, apperrors.NewNotFound("verification not found")
 }
 
-func (r *fakeVerificationRepository) GetActiveByRecipient(ctx context.Context, recipient string, verificationType string) (*verificationsdomain.Verification, error) {
+func (r *fakeVerificationRepository) GetActiveByRecipient(ctx context.Context, organizationID, recipient string, verificationType string) (*verificationsdomain.Verification, error) {
 	return nil, apperrors.NewNotFound("verification not found")
 }
 

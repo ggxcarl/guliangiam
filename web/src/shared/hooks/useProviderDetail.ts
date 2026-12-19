@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
 import type { FormInstance } from "antd";
@@ -8,6 +8,7 @@ import {
   createProvider,
   deleteProvider,
   enableProvider,
+  disableProvider,
   getProvider,
   getProviderConfig,
   updateProvider,
@@ -16,10 +17,14 @@ import {
   type CreateProviderPayload,
   type UpdateProviderPayload,
 } from "@/shared/api/iam/provider-extended";
-import { createIamCaptchaProvider } from "@/shared/api/iam/captcha-provider";
 import { getOrganizationOptions } from "@/shared/api/iam/organization";
-import { captchaUITypeToKind } from "@/shared/hooks/useProviderCategories";
-import { assembleCaptchaConfig } from "@/shared/ui/ProviderFields/captcha-constants";
+import { createIamCaptchaProvider } from "@/shared/api/iam/captcha-provider";
+import { createIamNotificationProvider } from "@/shared/api/iam/notification-provider";
+import { createIamFaceIdProvider } from "@/shared/api/iam/face-id-provider";
+import { uuidv7 } from "@/shared/lib/uuidv7";
+import { isHttpError } from "@/shared/api/http";
+import { buildDedicatedCreateRequest } from "@/pages/providers/provider-create-adapters";
+import type { UnifiedCreateFormValues } from "@/pages/providers/provider-create-adapters";
 import { useSessionStore } from "@/features/session/session-store";
 import { localizedError } from "@/shared/lib/server-error";
 
@@ -86,6 +91,21 @@ export type ProviderFormValues = {
   state: string;
   /** IDVerification 认证场景 ID（Aliyun CloudAuth SceneId），存于 provider_configs.config.idvSceneId。 */
   idvSceneId: string;
+  webhookUrl?: string;
+  accessToken?: string;
+  isEnabled?: boolean;
+  corpId?: string;
+  templateId?: string;
+  smtpHost?: string;
+  smtpPort?: string;
+  fromAddress?: string;
+  smtpUsername?: string;
+  accessKeyId?: string;
+  signName?: string;
+  templateCode?: string;
+  accessKeySecret?: string;
+  endpoint?: string;
+  notificationSource?: "unified" | "dedicated";
   signinHtml: string;
   customCss: string;
   customJs: string;
@@ -150,10 +170,44 @@ export function createDefaultProvider(organizationId: string): ProviderFormValue
     cert: "",
     state: "",
     idvSceneId: "",
+    webhookUrl: "",
+    accessToken: "",
+    isEnabled: true,
+    corpId: "",
+    templateId: "",
+    smtpHost: "",
+    smtpPort: "",
+    fromAddress: "",
+    smtpUsername: "",
+    accessKeyId: "",
+    signName: "",
+    templateCode: "",
+    accessKeySecret: "",
+    endpoint: "",
+    notificationSource: "unified",
     signinHtml: "",
     customCss: "",
     customJs: "",
   };
+}
+
+/**
+ * 播种默认值时保留更早的初始化写入方（子组件表单壳的草稿恢复 effect 先于本
+ * hook effect 执行）已放入 store 的值，避免整表重置清空同类别草稿 WIP。
+ * `undefined` 条目不覆盖默认值；草稿恢复已过滤敏感字段，合并不会引入密钥。
+ */
+export function mergeSeededDefaults(
+  defaults: ProviderFormValues,
+  existing: Partial<ProviderFormValues> | null | undefined,
+): ProviderFormValues {
+  if (!existing) return defaults;
+  const merged: ProviderFormValues = { ...defaults };
+  for (const [key, value] of Object.entries(existing)) {
+    if (value !== undefined) {
+      (merged as Record<string, unknown>)[key] = value;
+    }
+  }
+  return merged;
 }
 
 /** Convert API ProviderDetail to form values (secrets blanked) */
@@ -344,9 +398,13 @@ export function buildUpdatePayload(
 /** 主配置 PATCH 已落库、但其后的认证场景 ID config 写入失败（FE-B-08）。
  * 与整体保存失败区分：此时不能提示“保存失败”，否则用户会误以为主配置未生效。 */
 export class ProviderSavedConfigError extends Error {
-  constructor(message: string) {
+  /** Set when the main provider was created but the follow-up config failed. */
+  createdId?: string;
+
+  constructor(message: string, createdId?: string) {
     super(message);
     this.name = "ProviderSavedConfigError";
+    this.createdId = createdId;
   }
 }
 
@@ -372,8 +430,15 @@ export type UseProviderDetailReturn = {
   >;
   /** Mutation for saving (create or update) */
   saveMutation: ReturnType<typeof useMutation<string, Error, ProviderFormValues>>;
+  /** Main row exists; the current save only retries its extension config. */
+  createdConfigPending: boolean;
+  createdProviderId?: string;
+  /** A create POST returned an id; identity fields must not start another POST. */
+  createCommitted: boolean;
   /** Mutation for explicit activation after a successful probe */
   enableMutation: ReturnType<typeof useMutation<void, Error, void>>;
+  /** Mutation for explicit deactivation before deletion/pause */
+  disableMutation: ReturnType<typeof useMutation<void, Error, void>>;
   /** Mutation for deleting */
   deleteMutation: ReturnType<typeof useMutation<void, Error, void>>;
 };
@@ -393,6 +458,27 @@ export function useProviderDetail(options: UseProviderDetailOptions): UseProvide
   const queryClient = useQueryClient();
   const organization = useSessionStore((state) => state.organization);
   const isNew = providerId === "new";
+
+  // Creation intent survives retries inside this mounted page. The stable key
+  // lets the HTTP idempotency cache replay a successful POST after a lost
+  // response; it is intentionally reset only after a completed create or when
+  // the operator changes the logical create target (category/name/org).
+  const createIntentRef = useRef<{
+    key: string;
+    fingerprint: string;
+    createdId?: string;
+    configPending?: boolean;
+    target: {
+      organizationId: string;
+      name: string;
+      category: string;
+      providerType: string;
+      notificationSource?: "unified" | "dedicated";
+    };
+  } | null>(null);
+  const [createdProviderId, setCreatedProviderId] = useState<string | undefined>();
+  const [createdConfigPending, setCreatedConfigPending] = useState(false);
+  const createCommitted = Boolean(createdProviderId);
 
   // 平台管理员跨组织打开详情时，列表链接携带 ?organizationId=…；
   // 详情级端点不传会回落到会话组织导致 404。
@@ -426,13 +512,38 @@ export function useProviderDetail(options: UseProviderDetailOptions): UseProvide
   });
 
   // ── Populate form when data arrives ──
+  // New-provider defaults are seeded only once per create session. The unified
+  // create page applies deep-link category/type presets (e.g.
+  // /providers/new?category=Notification) in an effect declared after this
+  // hook; on a hard load the organization id resolves asynchronously, so
+  // re-running the full default mapper when organization?.id arrives would
+  // clobber that preset and silently fall back to OAuth. When the org id shows
+  // up later, fill only an empty organizationId and leave category/type/name
+  // and any operator selection untouched. The ref re-arms when leaving "new".
+  //
+  // The child form shell restores a category-scoped localStorage draft before
+  // this effect runs; merge defaults UNDER the current store so restored WIP
+  // survives while missing keys (switches, arrays) still receive defaults.
+  const newDefaultsSeededRef = useRef(false);
   useEffect(() => {
     if (isNew) {
-      form.setFieldsValue(createDefaultProvider(organization?.id ?? ""));
-    } else if (detailQuery.data) {
-      form.setFieldsValue(detailToFormValues(detailQuery.data));
+      const seedOrgId = orgIdFromQuery ?? organization?.id ?? "";
+      if (!newDefaultsSeededRef.current) {
+        newDefaultsSeededRef.current = true;
+        const currentValues = form.getFieldsValue(true) as Partial<ProviderFormValues>;
+        form.setFieldsValue(mergeSeededDefaults(createDefaultProvider(seedOrgId), currentValues));
+        return;
+      }
+      if (seedOrgId && !form.getFieldValue("organizationId")) {
+        form.setFieldsValue({ organizationId: seedOrgId });
+      }
+    } else {
+      newDefaultsSeededRef.current = false;
+      if (detailQuery.data) {
+        form.setFieldsValue(detailToFormValues(detailQuery.data));
+      }
     }
-  }, [form, isNew, detailQuery.data, organization?.id]);
+  }, [form, isNew, detailQuery.data, organization?.id, orgIdFromQuery]);
 
   // 认证场景 ID 由 config 端点回显；声明在详情填充 effect 之后，避免被
   // detailToFormValues 的 idvSceneId:"" 覆盖。
@@ -447,33 +558,117 @@ export function useProviderDetail(options: UseProviderDetailOptions): UseProvide
   const saveMutation = useMutation({
     mutationFn: async (values: ProviderFormValues) => {
       if (isNew) {
-        // Captcha rows live in the dedicated `captcha_providers` table; the
-        // unified endpoint rejects them (P1 422). Governance ruling: unified
-        // UI entry, dedicated API — route the submit to the captcha endpoint.
-        if (values.category === "Captcha") {
-          const kind = captchaUITypeToKind(values.providerType);
-          const created = (await createIamCaptchaProvider({
+        const unifiedValues = values as UnifiedCreateFormValues;
+        const dedicated = buildDedicatedCreateRequest(unifiedValues);
+        const fingerprint = JSON.stringify([
+          values.organizationId,
+          values.name,
+          values.category,
+          values.providerType,
+          unifiedValues.notificationSource,
+        ]);
+        if (!createIntentRef.current) {
+          createIntentRef.current = {
+            key: uuidv7(),
+            fingerprint,
+            target: {
+              organizationId: values.organizationId,
+              name: values.name,
+              category: values.category,
+              providerType: values.providerType,
+              notificationSource: unifiedValues.notificationSource,
+            },
+          };
+        }
+        const intent = createIntentRef.current;
+        if (!intent.createdId && intent.fingerprint !== fingerprint) {
+          // Before the main resource exists, correcting the logical target
+          // starts a new idempotency intent. After creation, target fields are
+          // immutable and the original target remains authoritative for every
+          // config retry; otherwise a rename/org/type edit could POST again.
+          intent.key = uuidv7();
+          intent.fingerprint = fingerprint;
+          intent.target = {
             organizationId: values.organizationId,
             name: values.name,
-            providerType: kind,
-            siteKey: values.clientId || undefined,
-            secretKey: values.clientSecret || undefined,
-            config: assembleCaptchaConfig(kind, values as unknown as Record<string, unknown>),
-            isEnabled: values.state !== "disabled",
-          })) as { id?: string } | undefined;
-          return created?.id ?? "";
+            category: values.category,
+            providerType: values.providerType,
+            notificationSource: unifiedValues.notificationSource,
+          };
+          setCreatedProviderId(undefined);
+          setCreatedConfigPending(false);
         }
-        // 创建接口直接返回新资源 id，不需要再按 name 回查列表。
-        const { id } = await createProvider(buildCreatePayload(values));
+
+        if (!intent.createdId) {
+          try {
+            if (dedicated?.source === "captcha") {
+              const created = (await createIamCaptchaProvider(
+                dedicated.payload as Parameters<typeof createIamCaptchaProvider>[0],
+                intent.key,
+              )) as { id?: string } | undefined;
+              intent.createdId = created?.id ?? "";
+            } else if (dedicated?.source === "notification") {
+              const created = (await createIamNotificationProvider(
+                dedicated.payload as Parameters<typeof createIamNotificationProvider>[0],
+                intent.key,
+              )) as { id?: string } | undefined;
+              intent.createdId = created?.id ?? "";
+            } else if (dedicated?.source === "face-id") {
+              const created = (await createIamFaceIdProvider(
+                dedicated.payload as Parameters<typeof createIamFaceIdProvider>[0],
+                intent.key,
+              )) as { id?: string } | undefined;
+              intent.createdId = created?.id ?? "";
+            } else {
+              // 创建接口直接返回新资源 id，不需要再按 name 回查列表。
+              const { id } = await createProvider(buildCreatePayload(values), intent.key);
+              intent.createdId = id;
+            }
+            setCreatedProviderId(intent.createdId || undefined);
+            await queryClient.invalidateQueries({ queryKey: ["providers"] });
+            if (dedicated?.source === "captcha") {
+              await queryClient.invalidateQueries({ queryKey: ["captcha-providers"] });
+            } else if (dedicated?.source === "notification") {
+              await queryClient.invalidateQueries({ queryKey: ["notification-providers"] });
+            } else if (dedicated?.source === "face-id") {
+              await queryClient.invalidateQueries({ queryKey: ["face-id-providers"] });
+            }
+          } catch (error) {
+            // Definite 4xx validation/permission responses must not pin the
+            // intent to a cached failure: the operator may correct fields and
+            // submit with a fresh key. Network/5xx/408/429 outcomes stay on
+            // the same key because a committed create may be ambiguous.
+            const definitiveClientError =
+              isHttpError(error) &&
+              error.status >= 400 &&
+              error.status < 500 &&
+              ![408, 409, 425, 429].includes(error.status);
+            if (definitiveClientError) intent.key = uuidv7();
+            throw error;
+          }
+        }
+
+        const id = intent.createdId;
+        const createdTarget = intent.target;
         // 认证场景 ID 走独立 config 端点：统一 create 请求体不含 config。
-        if (values.category === "IDVerification") {
-          await updateProviderConfig(
-            id,
-            { idvSceneId: values.idvSceneId ?? "" },
-            values.organizationId,
-          );
+        if (createdTarget.category === "IDVerification" && id) {
+          try {
+            await updateProviderConfig(
+              id,
+              { idvSceneId: values.idvSceneId ?? "" },
+              createdTarget.organizationId,
+            );
+          } catch {
+            intent.configPending = true;
+            setCreatedConfigPending(true);
+            await queryClient.invalidateQueries({ queryKey: ["providers"] });
+            await queryClient.invalidateQueries({ queryKey: ["provider", id] });
+            throw new ProviderSavedConfigError(tr("provider.savedButConfigFailed"), id);
+          }
         }
-        return id;
+        intent.configPending = false;
+        setCreatedConfigPending(false);
+        return id ?? "";
       }
       await updateProvider(
         providerId,
@@ -501,17 +696,46 @@ export function useProviderDetail(options: UseProviderDetailOptions): UseProvide
     onSuccess: async (id, values) => {
       await queryClient.invalidateQueries({ queryKey: ["providers"] });
       message.success(isNew ? tr("provider.providerCreated") : tr("provider.providerSaved"));
-      if (isNew && values.category === "Captcha") {
-        await queryClient.invalidateQueries({ queryKey: ["captcha-providers"] });
-        navigate("/providers?category=Captcha");
-        return;
+      const completedCreateTarget = isNew ? createIntentRef.current?.target : undefined;
+      if (isNew) {
+        const effectiveValues = completedCreateTarget
+          ? { ...values, ...completedCreateTarget }
+          : values;
+        const dedicated = buildDedicatedCreateRequest(effectiveValues as UnifiedCreateFormValues);
+        if (dedicated) {
+          const category =
+            dedicated.source === "face-id"
+              ? "FaceId"
+              : dedicated.source === "captcha"
+                ? "Captcha"
+                : "Notification";
+          await queryClient.invalidateQueries({
+            queryKey: [
+              dedicated.source === "captcha"
+                ? "captcha-providers"
+                : dedicated.source === "notification"
+                  ? "notification-providers"
+                  : "face-id-providers",
+            ],
+          });
+          createIntentRef.current = null;
+          navigate(`/providers?category=${category}`);
+          return;
+        }
+        createIntentRef.current = null;
       }
       if (id) {
+        const navigationValues = completedCreateTarget
+          ? { ...values, ...completedCreateTarget }
+          : values;
         await queryClient.invalidateQueries({ queryKey: ["provider", id] });
-        if (values.category === "IDVerification") {
+        if (navigationValues.category === "IDVerification") {
           await queryClient.invalidateQueries({ queryKey: ["provider-config", id] });
         }
-        navigate(`/providers/${id}${orgQuerySuffix}`);
+        const organizationQuery = navigationValues.organizationId
+          ? `?organizationId=${encodeURIComponent(navigationValues.organizationId)}`
+          : orgQuerySuffix;
+        navigate(`/providers/${id}${organizationQuery}`);
         return;
       }
       navigate("/providers");
@@ -540,6 +764,21 @@ export function useProviderDetail(options: UseProviderDetailOptions): UseProvide
     },
   });
 
+  // ── Disable mutation（active → disabled，与 enable 对称）──
+  const disableMutation = useMutation({
+    mutationFn: async () => {
+      await disableProvider(providerId, resolvedOrgId);
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["provider", providerId] });
+      await queryClient.invalidateQueries({ queryKey: ["providers"] });
+      message.success(tr("provider.providerDisabled"));
+    },
+    onError: (error) => {
+      message.error(localizedError(error, tr, "provider.disableFailed"));
+    },
+  });
+
   // ── Delete mutation ──
   const deleteMutation = useMutation({
     mutationFn: async () => {
@@ -560,7 +799,11 @@ export function useProviderDetail(options: UseProviderDetailOptions): UseProvide
     detailQuery,
     orgOptionsQuery,
     saveMutation,
+    createdConfigPending,
+    createdProviderId,
+    createCommitted,
     enableMutation,
+    disableMutation,
     deleteMutation,
   };
 }

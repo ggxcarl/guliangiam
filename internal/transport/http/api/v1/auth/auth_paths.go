@@ -131,6 +131,28 @@ func isRealPathSegment(segment string) bool {
 		!strings.Contains(segment, "}")
 }
 
+const paymentNotifyPrefix = "/api/v1/payments/notify/"
+
+// IsSignatureVerifiedServerCallback reports whether a mutating request is a
+// server-to-server payment provider notification. Such callers cannot present
+// a browser double-submit CSRF token; authenticity is established by the
+// provider signature over the raw body in the payment notify handler. Match
+// exactly one provider segment so sibling payment administration routes and
+// deep paths never inherit the exemption.
+func IsSignatureVerifiedServerCallback(method, path string) bool {
+	if method != http.MethodPost {
+		return false
+	}
+	provider, found := strings.CutPrefix(path, paymentNotifyPrefix)
+	if !found {
+		return false
+	}
+	if provider == "{providerType}" {
+		return true
+	}
+	return isRealPathSegment(provider) && !strings.Contains(provider, "/")
+}
+
 const idvCallbackPrefix = "/api/v1/idv/callback/"
 
 // isIDVCallbackPath matches exactly one provider segment after the callback
@@ -234,8 +256,8 @@ func PublicRule(path string) (string, PublicRuleKind) {
 		return "exact:/api/v1/system/health", PublicRuleExact
 	case path == "/api/v1/system/live":
 		return "exact:/api/v1/system/live", PublicRuleExact
-	case strings.HasPrefix(path, "/api/v1/payments/notify/"):
-		return "prefix:/api/v1/payments/notify/", PublicRuleFamily
+	case IsSignatureVerifiedServerCallback(http.MethodPost, path):
+		return "pattern:" + paymentNotifyPrefix + "{providerType}", PublicRulePattern
 	}
 	return "", PublicRuleNone
 }
@@ -308,8 +330,9 @@ func isTrulyPublicEndpoint(path string) bool {
 	case path == "/api/v1/system/health", path == "/api/v1/system/live":
 		return true
 
-	// Payment provider callback — 第三方通知用签名验证，不走 PEP
-	case strings.HasPrefix(path, "/api/v1/payments/notify/"):
+	// Payment provider callback — 第三方通知用签名验证，不走 PEP。
+	// 与 CSRF 豁免共用单段 provider 匹配，深路径不得借前缀匿名访问。
+	case IsSignatureVerifiedServerCallback(http.MethodPost, path) || path == "/api/v1/payments/notify/{providerType}":
 		return true
 
 	// Identity provider callback — 第三方 IDV 通知用 webhook 签名验证，不走 PEP。
@@ -469,6 +492,7 @@ func isAuthRequiringSession(path string) bool {
 		// 强制要求 session 存在但跳过 Casbin（无需 users:* 管理权限）。
 		// 注意：mfa-setup/* 与 mfa/push/* 均为精确匹配，互不串扰。
 		path == "/api/v1/auth/mfa-setup/initiate",
+		path == "/api/v1/auth/mfa-setup/send-code",
 		path == "/api/v1/auth/mfa-setup/verify",
 		path == "/api/v1/auth/mfa-setup/enable",
 		path == "/api/v1/auth/mfa-methods",

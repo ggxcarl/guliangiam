@@ -126,15 +126,16 @@ func (r Repository) Create(ctx context.Context, k *domain.Key) error {
 	return err
 }
 
-// Update 更新 Key。PG 版没有 RETURNING，MySQL 直接 ExecContext。
+// Update 按实体的新 revision 写入，并以其前一个 revision 作为乐观锁守卫。
 func (r Repository) Update(ctx context.Context, k *domain.Key) error {
 	privateKey, err := keyPrivateKeyForWrite(k)
 	if err != nil {
 		return err
 	}
+	expectedRevision := k.Revision - 1
 	res, err := r.db.ExecContext(ctx, queryUpdateKey,
 		k.DisplayName, k.PublicKey, privateKey, k.Algorithm, k.ExpiresAt,
-		k.IsEnabled, k.UpdatedAt, k.Revision, k.ID, k.OrganizationID,
+		k.IsEnabled, k.UpdatedAt, k.Revision, k.ID, k.OrganizationID, expectedRevision,
 	)
 	if err != nil {
 		return err
@@ -144,7 +145,10 @@ func (r Repository) Update(ctx context.Context, k *domain.Key) error {
 		return err
 	}
 	if affected == 0 {
-		return apperrors.NewNotFound("key not found")
+		return mysqlshared.ClassifyRevisionZeroRows(
+			ctx, r.db, querySelectRevision, "key", "key not found",
+			expectedRevision, k.ID, k.OrganizationID,
+		)
 	}
 	return nil
 }

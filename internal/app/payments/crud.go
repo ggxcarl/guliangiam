@@ -128,7 +128,7 @@ func (s Service) PatchPayment(ctx context.Context, organizationID string, c Patc
 		}
 		p.UpdatedAt = s.Clock.Now()
 		p.Revision++
-		if err := tx.Payments().Update(ctx, p); err != nil {
+		if err := tx.Payments().UpdateExpectedRevision(ctx, p); err != nil {
 			return err
 		}
 
@@ -214,7 +214,7 @@ func (s Service) InvoicePayment(ctx context.Context, organizationID string, cmd 
 		p.PersonPhone = cmd.PersonPhone
 		p.UpdatedAt = s.Clock.Now()
 		p.Revision++
-		return tx.Payments().Update(ctx, p)
+		return tx.Payments().UpdateExpectedRevision(ctx, p)
 	})
 }
 

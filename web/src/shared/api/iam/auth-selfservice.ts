@@ -69,10 +69,17 @@ export async function enableOwnMfaSetup(payload: EnableUserMfaSetupPayload): Pro
 export async function replaceOwnMfaMethods(
   revision: number,
   items: ReplaceUserMfaMethodItem[],
+  stepUpChallengeId?: string,
 ): Promise<void> {
   await requestDocumentJson(AUTH_MFA_METHODS, {
     method: "PUT",
-    body: JSON.stringify({ revision, items }),
+    // Required by the server for destructive replacements; the challenge is
+    // atomically consumed with this PUT and cannot be replayed.
+    body: JSON.stringify({
+      revision,
+      items,
+      ...(stepUpChallengeId?.trim() ? { stepUpChallengeId: stepUpChallengeId.trim() } : {}),
+    }),
     headers: jsonHeaders,
   });
 }

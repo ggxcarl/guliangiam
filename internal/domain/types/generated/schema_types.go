@@ -2134,6 +2134,7 @@ type RememberMeTokens struct {
 type Resources struct {
 	ID             string    `db:"id"`              // NOT NULL
 	OrganizationID string    `db:"organization_id"` // NOT NULL
+	CreatedBy      *string   `db:"created_by"`      // nullable
 	ApplicationID  *string   `db:"application_id"`  // nullable
 	Name           string    `db:"name"`            // NOT NULL
 	DisplayName    string    `db:"display_name"`    // NOT NULL
@@ -2726,6 +2727,7 @@ type UserPasswordHistory struct {
 // UserProfiles maps to guliangiam.user_profiles.
 type UserProfiles struct {
 	UserID                string     `db:"user_id"`                  // NOT NULL
+	OrganizationID        string     `db:"organization_id"`          // NOT NULL
 	DisplayName           *string    `db:"display_name"`             // nullable
 	FirstName             *string    `db:"first_name"`               // nullable
 	LastName              *string    `db:"last_name"`                // nullable
@@ -2820,6 +2822,8 @@ type Verifications struct {
 	ID             string    `db:"id"`              // NOT NULL
 	OrganizationID string    `db:"organization_id"` // NOT NULL
 	Type           string    `db:"type"`            // NOT NULL
+	Purpose        string    `db:"purpose"`         // NOT NULL
+	UserID         *string   `db:"user_id"`         // nullable
 	Recipient      string    `db:"recipient"`       // NOT NULL
 	Code           string    `db:"code"`            // NOT NULL
 	Status         string    `db:"status"`          // NOT NULL

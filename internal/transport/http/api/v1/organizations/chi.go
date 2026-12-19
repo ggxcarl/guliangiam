@@ -2,6 +2,7 @@ package organizations
 
 import (
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
@@ -57,8 +58,33 @@ func sameOrganizationID(a, b string) bool {
 	return errA == nil && errB == nil && parsedA == parsedB
 }
 
+// withCollectionTenantFallback preserves the trusted session organization for
+// lightweight/test routers that mount SessionContextMiddleware without
+// TenantFilterMiddleware. It never replaces an existing scope, including an
+// authorized cross-tenant target or an explicit super/system decision.
+func withCollectionTenantFallback(r *http.Request) *http.Request {
+	scope := tenantctx.TenantScopeFromContext(r.Context())
+	// An empty ID is meaningful for super/system and for fail-closed unknown
+	// admin scopes. Only a completely absent scope may use the session fallback.
+	if scope.Mode != "" || strings.TrimSpace(scope.OrganizationID) != "" {
+		return r
+	}
+	session, ok := authtransport.SessionContextFromContext(r.Context())
+	if !ok || strings.TrimSpace(session.OrganizationID) == "" {
+		return r
+	}
+	ctx := tenantctx.WithTenantScope(
+		r.Context(),
+		session.OrganizationID,
+		session.OrganizationSlug,
+		tenantctx.TenantFilterStrict,
+	)
+	return r.WithContext(ctx)
+}
+
 func RegisterChiRoutes(router chi.Router, handler Handler) {
 	router.Get("/api/v1/organizations", func(w http.ResponseWriter, r *http.Request) {
+		r = withCollectionTenantFallback(r)
 		request := ListOrganizationsRequest{
 			Page:     route.QueryInt(r, "page", 1),
 			PageSize: route.QueryInt(r, "pageSize", route.DefaultPageSize),
@@ -89,6 +115,20 @@ func RegisterChiRoutes(router chi.Router, handler Handler) {
 		}
 
 		route.WriteCreated(w, "/api/v1/organizations/"+response.ID, response)
+	})
+
+	router.Get("/api/v1/organizations/{id}/parent-move-constraints", func(w http.ResponseWriter, r *http.Request) {
+		organizationID, err := trustedOrganizationID(r)
+		if err != nil {
+			route.WriteError(w, r, err)
+			return
+		}
+		constraints, err := handler.GetParentMoveConstraints(r.Context(), organizationID)
+		if err != nil {
+			route.WriteError(w, r, err)
+			return
+		}
+		route.WriteJSON(w, http.StatusOK, constraints)
 	})
 
 	router.Get("/api/v1/organizations/{id}/policy-inheritance/preview", func(w http.ResponseWriter, r *http.Request) {
@@ -371,6 +411,7 @@ func RegisterChiRoutes(router chi.Router, handler Handler) {
 
 	// Get organization names (lightweight listing).
 	router.Get("/api/v1/organizations/names", func(w http.ResponseWriter, r *http.Request) {
+		r = withCollectionTenantFallback(r)
 		result, err := handler.GetOrganizationNames(r.Context())
 		if err != nil {
 			route.WriteError(w, r, err)

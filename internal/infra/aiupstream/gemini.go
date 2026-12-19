@@ -14,6 +14,7 @@ import (
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/aigateway"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 	"github.com/guliangiam/guliangiam/internal/platform/recover"
 )
 
@@ -233,9 +234,9 @@ func (a *GeminiGenerateContentAdapter) doRequest(ctx context.Context, method, pa
 	if resp.StatusCode >= 400 {
 		return nil, upstreamStatusError(resp.StatusCode)
 	}
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := httpbody.ReadLimited(resp.Body, maxUpstreamResponseBodyBytes)
 	if err != nil {
-		return nil, apperrors.NewUnavailablef("gemini: read body: %v", err)
+		return nil, apperrors.Wrapf(apperrors.CodeUnavailable, err, "gemini: read body")
 	}
 	return raw, nil
 }

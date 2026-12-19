@@ -3,6 +3,7 @@ package ldaps
 import (
 	"context"
 
+	"github.com/guliangiam/guliangiam/internal/app/jml"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	domain "github.com/guliangiam/guliangiam/internal/domain/ldaps"
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
@@ -18,6 +19,7 @@ type Service struct {
 	Scheduler  domain.SyncScheduler
 	LDAPClient domain.LDAPTestClient
 	LDAPSyncer domain.LDAPSyncer
+	JML        jml.LifecyclePort
 }
 
 func NewService(clk clock.Clock, uuidGenerator platformuuid.Generator, unitOfWork appuow.UnitOfWork) Service {

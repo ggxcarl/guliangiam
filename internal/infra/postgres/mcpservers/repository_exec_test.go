@@ -6,6 +6,8 @@ import (
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/mcpservers"
 	"github.com/guliangiam/guliangiam/internal/infra/postgres/shared"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -48,18 +50,74 @@ func TestMcpservers_Create_Error(t *testing.T) {
 
 func TestMcpservers_Update(t *testing.T) {
 	var capturedSQL string
+	var capturedArgs []any
 	db := &shared.MockDBTX{
 		ExecFn: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 			capturedSQL = sql
+			capturedArgs = args
 			return pgconn.NewCommandTag("UPDATE 1"), nil
 		},
 	}
 	repo := NewRepository(db)
 
-	item := &domain.McpServer{ID: "test-1"}
+	item := &domain.McpServer{ID: "test-1", OrganizationID: "org-1", Revision: 2}
 	err := repo.Update(t.Context(), item)
 	require.NoError(t, err)
-	assert.Contains(t, capturedSQL, "UPDATE")
+	assert.Contains(t, capturedSQL, "AND revision=$11")
+	require.Len(t, capturedArgs, 11)
+	assert.Equal(t, "org-1", capturedArgs[9])
+	assert.Equal(t, int64(1), capturedArgs[10])
+}
+
+func TestMcpservers_Update_ZeroRowsClassification(t *testing.T) {
+	tests := []struct {
+		name            string
+		currentRevision int64
+		noRows          bool
+		wantCode        apperrors.Code
+	}{
+		{name: "stale revision is 412 with current revision", currentRevision: 7, wantCode: apperrors.CodePreconditionFailed},
+		{name: "missing row is 404", noRows: true, wantCode: apperrors.CodeNotFound},
+		{name: "equal revision is a successful no-op", currentRevision: 1},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			selectCalls := 0
+			db := &shared.MockDBTX{
+				ExecFn: func(_ context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+					assert.Equal(t, QueryUpdate, sql)
+					require.Len(t, args, 11)
+					assert.Equal(t, int64(1), args[10])
+					return pgconn.NewCommandTag("UPDATE 0"), nil
+				},
+				QueryRowFn: func(_ context.Context, sql string, args ...any) pgx.Row {
+					selectCalls++
+					assert.Equal(t, querySelectRevision, sql)
+					assert.Equal(t, []any{"server-1", "org-1"}, args)
+					if tc.noRows {
+						return shared.NewMockRow(nil, pgx.ErrNoRows)
+					}
+					return shared.NewMockRow([]any{tc.currentRevision}, nil)
+				},
+			}
+
+			item := &domain.McpServer{ID: "server-1", OrganizationID: "org-1", Revision: 2}
+			err := NewRepository(db).Update(t.Context(), item)
+			if tc.wantCode == "" {
+				require.NoError(t, err)
+				assert.Equal(t, int64(2), item.Revision)
+			} else {
+				var appErr *apperrors.Error
+				require.ErrorAs(t, err, &appErr)
+				assert.Equal(t, tc.wantCode, appErr.Code)
+				if tc.wantCode == apperrors.CodePreconditionFailed {
+					assert.Equal(t, int64(7), appErr.Meta["revision"])
+				}
+			}
+			assert.Equal(t, 1, selectCalls)
+		})
+	}
 }
 
 func TestMcpservers_Update_Error(t *testing.T) {

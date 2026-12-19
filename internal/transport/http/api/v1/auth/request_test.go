@@ -260,7 +260,11 @@ func TestExchangeAuthorizationCodeRequest_ToCommand(t *testing.T) {
 			CodeVerifier: "verifier-001",
 			Resource:     "https://api.example.com",
 		}
-		cmd := r.toCommand(httptest.NewRequest(http.MethodPost, "/api/v1/auth/tokens/exchange", nil))
+		httpRequest := httptest.NewRequest(http.MethodPost, "https://iam.example.test/api/v1/auth/token", nil)
+		httpRequest.Header.Set("DPoP", "  proof-jwt  ")
+		cmd := r.toCommand(httpRequest)
+		assert.Equal(t, "proof-jwt", cmd.DPoPProof)
+		assert.Equal(t, "https://iam.example.test/api/v1/auth/token", cmd.DPoPURL)
 		assert.Equal(t, "authorization_code", cmd.GrantType)
 		assert.Equal(t, "client-001", cmd.ClientID)
 		assert.Equal(t, "secret-001", cmd.ClientSecret)
@@ -351,7 +355,7 @@ func TestDeviceTokenRequest_ToCommand(t *testing.T) {
 			ClientSecret: "secret-001",
 			DeviceCode:   "device-code-001",
 		}
-		cmd := r.toCommand()
+		cmd := r.toCommand(httptest.NewRequest(http.MethodPost, "/api/v1/auth/device/token", nil))
 		assert.Equal(t, "client-001", cmd.ClientID)
 		assert.Equal(t, "secret-001", cmd.ClientSecret)
 		assert.Equal(t, "device-code-001", cmd.DeviceCode)
@@ -364,7 +368,7 @@ func TestDeviceCancelRequest_ToCommand(t *testing.T) {
 			DeviceCode: "device-code-001",
 			ClientID:   "client-001",
 		}
-		cmd := r.toCommand()
+		cmd := r.toCommand(httptest.NewRequest(http.MethodPost, "/api/v1/auth/device/cancel", nil))
 		assert.Equal(t, "device-code-001", cmd.DeviceCode)
 		assert.Equal(t, "client-001", cmd.ClientID)
 	})
@@ -385,6 +389,17 @@ func TestJwtBearerTokenRequest_ToCommand(t *testing.T) {
 	})
 }
 
+func TestDecodeTokenExchangeRequest_JSONWithoutContentType(t *testing.T) {
+	body := `{"grant_type":"urn:ietf:params:oauth:grant-type:token-exchange","subject_token":"subject","subject_token_type":"urn:ietf:params:oauth:token-type:access_token","client_id":"client","client_secret":"secret"}`
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/tokens/token-exchange", strings.NewReader(body))
+	decoded, err := decodeTokenExchangeRequest(req)
+	assert.NoError(t, err)
+	assert.Equal(t, "subject", decoded.SubjectToken)
+	assert.Equal(t, "client", decoded.ClientID)
+	assert.Equal(t, "secret", decoded.ClientSecret)
+	assert.Equal(t, "client_secret_post", decoded.ClientAuthMethod)
+}
+
 func TestTokenExchangeRequest_ToCommand(t *testing.T) {
 	t.Run("maps_fields_correctly", func(t *testing.T) {
 		r := TokenExchangeRequest{
@@ -400,7 +415,7 @@ func TestTokenExchangeRequest_ToCommand(t *testing.T) {
 			ClientSecret:       "secret-001",
 			RequestedTokenType: "urn/ietf/params/oauth/token-type/access_token",
 		}
-		cmd := r.toCommand()
+		cmd := r.toCommand(httptest.NewRequest(http.MethodPost, "/api/v1/auth/tokens/token-exchange", nil))
 		assert.Equal(t, "urn/ietf/params/oauth/grant-type/token-exchange", cmd.GrantType)
 		assert.Equal(t, "subject-token-001", cmd.SubjectToken)
 		assert.Equal(t, "urn/ietf/params/oauth/token-type/access_token", cmd.SubjectTokenType)

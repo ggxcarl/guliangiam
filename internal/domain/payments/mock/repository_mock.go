@@ -159,6 +159,35 @@ func (mr *MockRepositoryMockRecorder) Update(ctx, payment any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockRepository)(nil).Update), ctx, payment)
 }
 
+// TransitionStateFrom mocks base method.
+func (m *MockRepository) TransitionStateFrom(ctx context.Context, payment *payments.Payment, fromState string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TransitionStateFrom", ctx, payment, fromState)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TransitionStateFrom indicates an expected call of TransitionStateFrom.
+func (mr *MockRepositoryMockRecorder) TransitionStateFrom(ctx, payment, fromState any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TransitionStateFrom", reflect.TypeOf((*MockRepository)(nil).TransitionStateFrom), ctx, payment, fromState)
+}
+
+// UpdateExpectedRevision mocks base method.
+func (m *MockRepository) UpdateExpectedRevision(ctx context.Context, payment *payments.Payment) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateExpectedRevision", ctx, payment)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// UpdateExpectedRevision indicates an expected call of UpdateExpectedRevision.
+func (mr *MockRepositoryMockRecorder) UpdateExpectedRevision(ctx, payment any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateExpectedRevision", reflect.TypeOf((*MockRepository)(nil).UpdateExpectedRevision), ctx, payment)
+}
+
 // MockCallbackReceiptsRepo is a mock of CallbackReceiptsRepo interface.
 type MockCallbackReceiptsRepo struct {
 	ctrl     *gomock.Controller
@@ -195,6 +224,21 @@ func (m *MockCallbackReceiptsRepo) Create(ctx context.Context, r *payments.Callb
 func (mr *MockCallbackReceiptsRepoMockRecorder) Create(ctx, r any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Create", reflect.TypeOf((*MockCallbackReceiptsRepo)(nil).Create), ctx, r)
+}
+
+// GetByPayloadHashForOrganization mocks base method.
+func (m *MockCallbackReceiptsRepo) GetByPayloadHashForOrganization(ctx context.Context, organizationID, channel, sha256 string) (*payments.CallbackReceipt, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetByPayloadHashForOrganization", ctx, organizationID, channel, sha256)
+	ret0, _ := ret[0].(*payments.CallbackReceipt)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetByPayloadHashForOrganization indicates an expected call of GetByPayloadHashForOrganization.
+func (mr *MockCallbackReceiptsRepoMockRecorder) GetByPayloadHashForOrganization(ctx, organizationID, channel, sha256 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByPayloadHashForOrganization", reflect.TypeOf((*MockCallbackReceiptsRepo)(nil).GetByPayloadHashForOrganization), ctx, organizationID, channel, sha256)
 }
 
 // GetByEventKey mocks base method.
@@ -255,6 +299,21 @@ func (m *MockCallbackReceiptsRepo) Update(ctx context.Context, r *payments.Callb
 func (mr *MockCallbackReceiptsRepoMockRecorder) Update(ctx, r any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockCallbackReceiptsRepo)(nil).Update), ctx, r)
+}
+
+// UpdateExpectedRevision mocks base method.
+func (m *MockCallbackReceiptsRepo) UpdateExpectedRevision(ctx context.Context, r *payments.CallbackReceipt) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "UpdateExpectedRevision", ctx, r)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// UpdateExpectedRevision indicates an expected call of UpdateExpectedRevision.
+func (mr *MockCallbackReceiptsRepoMockRecorder) UpdateExpectedRevision(ctx, r any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "UpdateExpectedRevision", reflect.TypeOf((*MockCallbackReceiptsRepo)(nil).UpdateExpectedRevision), ctx, r)
 }
 
 // MockAttemptsRepo is a mock of AttemptsRepo interface.
@@ -453,6 +512,21 @@ func (mr *MockRefundsRepoMockRecorder) GetByOutRefundNo(ctx, channel, outRefundN
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByOutRefundNo", reflect.TypeOf((*MockRefundsRepo)(nil).GetByOutRefundNo), ctx, channel, outRefundNo)
 }
 
+// GetByOutRefundNoForOrganization mocks base method.
+func (m *MockRefundsRepo) GetByOutRefundNoForOrganization(ctx context.Context, organizationID, channel, outRefundNo string) (*payments.Refund, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "GetByOutRefundNoForOrganization", ctx, organizationID, channel, outRefundNo)
+	ret0, _ := ret[0].(*payments.Refund)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// GetByOutRefundNoForOrganization indicates an expected call of GetByOutRefundNoForOrganization.
+func (mr *MockRefundsRepoMockRecorder) GetByOutRefundNoForOrganization(ctx, organizationID, channel, outRefundNo any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "GetByOutRefundNoForOrganization", reflect.TypeOf((*MockRefundsRepo)(nil).GetByOutRefundNoForOrganization), ctx, organizationID, channel, outRefundNo)
+}
+
 // List mocks base method.
 func (m *MockRefundsRepo) List(ctx context.Context, organizationID string, limit, offset int) ([]*payments.Refund, int64, error) {
 	m.ctrl.T.Helper()
@@ -511,6 +585,21 @@ func (m *MockRefundsRepo) Update(ctx context.Context, r *payments.Refund) error 
 func (mr *MockRefundsRepoMockRecorder) Update(ctx, r any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Update", reflect.TypeOf((*MockRefundsRepo)(nil).Update), ctx, r)
+}
+
+// TransitionStateFrom mocks base method.
+func (m *MockRefundsRepo) TransitionStateFrom(ctx context.Context, r *payments.Refund, fromState string) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "TransitionStateFrom", ctx, r, fromState)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// TransitionStateFrom indicates an expected call of TransitionStateFrom.
+func (mr *MockRefundsRepoMockRecorder) TransitionStateFrom(ctx, r, fromState any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "TransitionStateFrom", reflect.TypeOf((*MockRefundsRepo)(nil).TransitionStateFrom), ctx, r, fromState)
 }
 
 // MockChannelConfigsRepo is a mock of ChannelConfigsRepo interface.

@@ -3,11 +3,11 @@ package idp
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 // WeComInternalProvider implements WeCom (WeChat Work) Internal application login.
@@ -108,7 +108,7 @@ func (p *WeComInternalProvider) ExchangeCode(ctx context.Context, code string) (
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxOAuthResponseBodyBytes)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "read token response")
 	}
@@ -158,7 +158,7 @@ func (p *WeComInternalProvider) GetUserInfo(ctx context.Context, token *OAuthTok
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxOAuthResponseBodyBytes)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "read user id response")
 	}
@@ -198,7 +198,7 @@ func (p *WeComInternalProvider) GetUserInfo(ctx context.Context, token *OAuthTok
 	}
 	defer resp.Body.Close()
 
-	body, err = io.ReadAll(resp.Body)
+	body, err = httpbody.ReadLimited(resp.Body, maxOAuthResponseBodyBytes)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "read user detail response")
 	}

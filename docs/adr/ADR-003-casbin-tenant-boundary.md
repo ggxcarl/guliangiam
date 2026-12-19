@@ -1,33 +1,46 @@
-# ADR-003: Casbin 与租户边界分工
+---
+doc_id: GL-IAM-ADR-003
+title: Casbin 与租户边界分工
+version: 1.0.0
+status: draft
+owner: 架构负责人
+approver: null
+baseline: b90e114
+upstream: []
+downstream: []
+related: [internal/bootstrap/chi.go, internal/transport/http/api/v1/auth/auth_middleware.go, internal/transport/http/api/v1/auth/context.go, internal/platform/scopeauthorizer/allow_if_scoped.go, internal/infra/casbin/manager.go, internal/app/rebac/evaluator.go]
+classification: internal
+---
 
-- 状态：[Current] — 决策与 Casbin 端点级策略已落地；认证面路由白名单已收敛为「方法 + 路径模板」精确枚举并有启动期 fail-fast 自检（AC-PERM-004 已实现，见 `contracts/registries/security-readiness.yaml` S11）
-- 日期：2026-09-14
-- 关系：与 ADR-016（RLS 第三层）叠加；与 ADR-024（ReBAC 对象级叠加层）并存，不替换 Casbin；外部 PDP 替代须新 ADR 取代本 ADR
+# ADR-003：Casbin 与租户边界分工
+
+| 版本 | 日期 | 角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 架构负责人 | 重建认证、Casbin、ReBAC、Scope 与 RLS 的职责边界 | 待评审 |
+
+**决策状态：Current**——认证、Casbin、Scope 和租户链已接线；**Open**——敏感操作 AAL2/scope 执行点缺口见 `OPEN-API-108`，不得据此宣称全部高危操作已完成 step-up。
 
 ## 背景
-
-多租户 IAM 需要把“谁（主体）能对什么（资源）执行什么动作”策略化：不同租户、不同 enforcer 实例可能使用不同模型文本（RBAC/ABAC），策略还要能热更新而无需发版。纯代码硬编码无法满足；但反过来，若把租户隔离也全部托付给策略引擎，一次策略漏配或缓存失效就会造成跨租户泄露。因此必须在项目初期划清“策略决策”与“租户边界/业务状态”的职责线。
+粗粒度角色权限、对象级关系、租户范围和数据库行安全回答不同问题。若由 Casbin 单独识别组织归属，或让请求中的 `organizationId` 决定信任域，跨租户伪造和越权将不可避免。
 
 ## 决策
+- 先验证会话/令牌、用户状态、路由权限与 CSRF，再解析可信租户；query/body/header/path 中的组织字段只作为目标输入，不是信任根。
+- Casbin 负责主体到资源/动作的端点级策略；manager 为 nil、Enforce 错误、主体为空或解析失败均 fail-closed。
+- Casbin allow 后可叠加 ReBAC，ReBAC deny 覆盖 allow，引擎/namespace 故障返回 503；ReBAC 不替代租户隔离。
+- ScopeAuthorizer 决定平台管理员跨租户范围、成员关系、active scope 与高风险 operation ticket；TenantFilter 和 PG RLS 再限定数据面。
+- 业务状态、资源归属和禁用/删除仍由应用与仓储校验；公开、自助和标准协议端点走显式独立分支。
 
-Casbin 执行策略决策；App 层在调用策略引擎之前先完成身份认证、组织归属、资源所有权与业务状态（启用/禁用/软删除）校验。任何授权异常、策略加载失败或归属不明都不得默认放行（Fail-Closed）。
+## 理由与替代方案
+分层 PEP/PDP 使角色、关系、scope 和行过滤可独立测试，任何单点误配都不至于直接形成全库旁路。替代方案“Casbin 承担所有对象和租户判断”会膨胀策略且依赖不可信输入；“只靠 RLS”无法表达动作、审批和 scope；“ReBAC 替换 Casbin”会扩大迁移面并模糊端点权限。
 
-## 理由与后果
+## 后果
+调用链较长，权限缓存、组织解析和策略故障会影响可用性；必须保留拒绝审计与可定位错误。平台管理员无 target 的全租户总览仍是已登记的残余旁路。MySQL 无 RLS，更依赖显式谓词和跨租户回归。
 
-- 正面：策略可按租户/enforcer 配置与持久化（`enforcers`、`casbin_rules`），鉴权点统一收敛到 `CasbinManager` 端口；App 前置校验保证即使策略漏配，资源归属与状态仍由业务代码兜底，纵深防御的第三层为 RLS（ADR-016，已落地）。
-- 负面：策略配置不能替代租户隔离，每个资源查询仍必须显式注入组织范围并有越权测试；Casbin 策略缓存的失效一致性需要持续治理（`internal/infra/casbin/cache.go`）；两层校验意味着鉴权逻辑分布在 App 与策略两处，文档与测试必须明确分工。
-
-## 替代方案
-
-- **纯代码 RBAC（角色判断写死在 `if/switch` 中）**：放弃理由——策略无法按租户热更新、无法支持多模型文本，模型与规则变更都要发版，也无法满足“租户自带 enforcer”的产品形态。
-- **Casbin 作为唯一授权边界，App 不做归属/状态校验**：放弃理由——策略漏配即越权，而“资源是否已软删除、是否属于当前组织”并非纯策略问题；本项目选择 App 校验 + Casbin 决策 + RLS 兜底（已落地）的三层结构，不把全部安全押在单一组件上。
-
-## 验证证据（Current）
-
-- `grep casbin go.mod` → `github.com/casbin/casbin/v3`（版本以 go.mod 为准）。
-- `grep -rn '\.Enforce(' internal/app --include='*.go'`（排除测试）→ 仅 2 处且均经领域端口调用：`internal/app/permissions/service.go` 与 `internal/app/enforcers/service.go` 的 `s.CasbinManager.Enforce(...)`；适配器实现位于 `internal/infra/casbin/`，App/Domain 不直接依赖实现（check-layers Rule 3 为 0 违例，见 ADR-001）。
-- 路由白名单已按「方法 + chi 路径模板」精确枚举：`internal/bootstrap/public_route_whitelist.go`（`rootPublicRoutes` / `explicitPublicRouteExemptions`，同前缀新增兄弟路由不被覆盖）+ `internal/transport/http/api/v1/auth/auth_paths.go` 的认证面精确豁免（有意 exact 且 POST-only）；启动期自检对不上即 panic（fail-fast）。AC-PERM-004 已实现（`contracts/registries/security-readiness.yaml` S11「PEP fail-close（四类放行分支关闭 + 启动自检）」impl_status 已实现）。决策时按 `/api/v1/auth/` 前缀整体豁免的偏差已关闭，历史记录见 `CHANGELOG.md`。
+## 验证证据
+- 代码事实：`internal/bootstrap/chi.go` 中间件顺序；`auth.TrustedOrganizationID`；`allow_if_scoped.go`；`auth_middleware.go` 的 fail-closed 分支。
+- 目标复验：`go test ./internal/transport/http/api/v1/auth ./internal/platform/scopeauthorizer ./internal/bootstrap -run 'Authorization|Tenant|Scope|Route' -count=1`。
+- 跨租户仓储用例按域运行，并以隔离 PG/MySQL 分别取证；历史测试存在不等于当前所有模块矩阵完成。
+- `OPEN-API-107` 的组织移动全矩阵和 `OPEN-API-108` 的敏感操作保证仍开放；`OPEN-API-42` 已关闭的只是 C1 特定范围。
 
 ## 复审条件
-
-白名单枚举或启动自检语义变更时复核默认拒绝的实际覆盖面（AC-PERM-004 已验收，回归以启动自检与路由审计为准）；ADR-016 RLS 已落地，App/Casbin/RLS 三层职责按其现行机制划分；若未来引入外部 PDP（OPA 等）替代 Casbin，以新 ADR 取代本 ADR。复核注记：ADR-024 的 ReBAC 是对象级授权的叠加层，不取代本 ADR；Casbin 继续承载端点级策略。
+改变授权顺序、引入多租户集合 scope、收紧无 target 平台管理员总览、启用高危操作 AAL2 或替换策略引擎时复审。任何安全默认值收紧和错误契约变更须单独批准。

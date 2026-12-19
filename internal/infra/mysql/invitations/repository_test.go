@@ -137,6 +137,24 @@ func TestRepository_GetByCode_Found(t *testing.T) {
 
 // ── GetByEmail ───────────────────────────────────────────────────
 
+func TestRepository_GetByCode_NullOptionalIdentityColumns(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+
+	row := newInvitationRow()
+	row[8] = nil // accepted_at
+	row[9] = nil // invited_by
+	mock.ExpectQuery(regexp.QuoteMeta(queryGetInvitationByCode)).
+		WithArgs(testCode).
+		WillReturnRows(sqlmock.NewRows(invitationCols()).AddRow(row...))
+
+	inv, err := NewRepository(db).GetByCode(context.Background(), testCode)
+	require.NoError(t, err)
+	assert.Empty(t, inv.InvitedBy)
+	assert.Nil(t, inv.AcceptedAt)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestRepository_GetByEmail_Found(t *testing.T) {
 	db, mock := newMockDB(t)
 	defer db.Close()

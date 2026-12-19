@@ -1,4 +1,3 @@
-import { Input } from "antd";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemoryRouter, RouterProvider } from "react-router-dom";
@@ -6,11 +5,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestWrapper } from "@/test-utils/render";
 import i18n from "@/shared/i18n";
 import enCommon from "@/shared/i18n/locales/en/common.json";
-import NotificationProviderCreatePage from "./NotificationProviderCreatePage";
 import NotificationProviderDetailPage from "./NotificationProviderDetailPage";
 
 const api = vi.hoisted(() => ({
-  createIamNotificationProvider: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   getIamNotificationProvider: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   patchIamNotificationProvider: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   deleteIamNotificationProvider: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
@@ -28,12 +25,6 @@ vi.mock("@/shared/hooks/usePermissions", () => ({
 
 vi.mock("@/shared/ui/PermissionGuard", () => ({
   PermissionGuard: ({ children }: { children: React.ReactNode }) => <>{children}</>,
-}));
-
-vi.mock("@/shared/ui/OrganizationSelect", () => ({
-  OrganizationSelect: (props: { style?: React.CSSProperties }) => (
-    <Input aria-label="Organization" style={props.style} />
-  ),
 }));
 
 const channelCases = [
@@ -65,14 +56,6 @@ const channelCases = [
     ],
   },
 ];
-
-function renderCreatePage() {
-  const router = createMemoryRouter(
-    [{ path: "/notification-providers/new", element: <NotificationProviderCreatePage /> }],
-    { initialEntries: ["/notification-providers/new"] },
-  );
-  render(<RouterProvider router={router} />, { wrapper: createTestWrapper() });
-}
 
 function renderDetailPage(providerType: string) {
   api.getIamNotificationProvider.mockResolvedValue({
@@ -106,13 +89,6 @@ function renderDetailPage(providerType: string) {
   render(<RouterProvider router={router} />, { wrapper: createTestWrapper() });
 }
 
-async function chooseCreateChannel(user: ReturnType<typeof userEvent.setup>, type: string) {
-  await user.type(screen.getByLabelText("Organization"), "built-in");
-  await user.type(screen.getByLabelText(enCommon.name), "Demo provider");
-  await user.click(screen.getByLabelText("Provider Type"));
-  await user.click(await screen.findByTitle(type, { exact: true }));
-}
-
 async function expectLocalizedRequiredMessages(
   user: ReturnType<typeof userEvent.setup>,
   labels: string[],
@@ -135,17 +111,6 @@ describe("notification provider form localization", () => {
   });
 
   it.each(channelCases)(
-    "localizes required messages on create for $type",
-    async ({ type, labels, messages }) => {
-      expect.hasAssertions();
-      const user = userEvent.setup();
-      renderCreatePage();
-      await chooseCreateChannel(user, type);
-      await expectLocalizedRequiredMessages(user, labels, messages);
-    },
-  );
-
-  it.each(channelCases)(
     "localizes required messages on detail for $type",
     async ({ type, labels, messages }) => {
       expect.hasAssertions();
@@ -155,17 +120,6 @@ describe("notification provider form localization", () => {
       await expectLocalizedRequiredMessages(user, labels, messages);
     },
   );
-
-  it("uses the localized SMS signature placeholder on create", async () => {
-    const user = userEvent.setup();
-    renderCreatePage();
-    await chooseCreateChannel(user, "sms");
-    expect(screen.getByLabelText(enCommon.signName)).toHaveAttribute(
-      "placeholder",
-      enCommon.signName,
-    );
-    expect(screen.queryByPlaceholderText("签名名称")).not.toBeInTheDocument();
-  });
 
   it("uses the localized SMS signature placeholder on detail", async () => {
     renderDetailPage("sms");

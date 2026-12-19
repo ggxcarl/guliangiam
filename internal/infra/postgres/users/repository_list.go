@@ -104,6 +104,25 @@ func isAdminArg(isAdmin *bool) any {
 	return *isAdmin
 }
 
+// ListOrdinaryRoleIDs returns direct non-JIT binding IDs for graph expansion.
+// Disabled roles are included: the graph must know which branch to cut.
+func (r Repository) ListOrdinaryRoleIDs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := r.db.Query(ctx, queryListOrdinaryRoleIDsForUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (r Repository) ListRoleNames(ctx context.Context, userID string) ([]string, error) {
 	rows, err := r.db.Query(ctx, queryListRoleNamesForUser, userID)
 	if err != nil {
@@ -145,6 +164,12 @@ var userSortSpec = platformsorting.NewSpec(map[string]string{
 // Only whitelisted fields are allowed to prevent SQL injection.
 var allowedSearchFields = map[string]string{
 	"username": "u.username",
+	// Exact contact lookup for trusted server-side flows such as social
+	// account linking. Unlike the general keyword filter this is an equality
+	// predicate; callers that need a substring search keep SearchField empty.
+	"email": "p.email",
+	// Exact phone lookup for the same trusted social-binding flow.
+	"phone": "p.phone",
 }
 
 // buildColumnSearch constructs an AND clause for column-specific ILIKE search.
@@ -165,6 +190,12 @@ func buildColumnSearchAt(searchField, searchValue string, ordinal int) (clause s
 
 	if err := sqlguard.ValidColumnIdentifier(column); err != nil {
 		return "", nil // 降级为空，行为同 whitelist miss
+	}
+	if searchField == "email" {
+		return fmt.Sprintf("AND lower(%s) = lower($%d)", column, ordinal), searchValue
+	}
+	if searchField == "phone" {
+		return fmt.Sprintf("AND %s = $%d", column, ordinal), searchValue
 	}
 	return fmt.Sprintf("AND %s ILIKE '%%' || $%d || '%%'", column, ordinal), searchValue
 }

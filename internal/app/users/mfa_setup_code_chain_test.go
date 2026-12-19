@@ -15,6 +15,7 @@ import (
 type mfaCodeStage struct {
 	stage          string // "verify" (验证) or "consume" (启用)
 	organizationID string
+	userID         string
 	channel        string
 	recipient      string
 }
@@ -45,9 +46,12 @@ func (f *fakeMfaCodeStore) expire(channel, recipient string) {
 	f.expired[channel+"|"+recipient] = true
 }
 
-func (f *fakeMfaCodeStore) match(stage, organizationID, channel, recipient, code string, consume bool) error {
+func (f *fakeMfaCodeStore) match(stage, organizationID, userID, channel, recipient, code string, consume bool) error {
 	key := channel + "|" + recipient
-	f.stages = append(f.stages, mfaCodeStage{stage: stage, organizationID: organizationID, channel: channel, recipient: recipient})
+	f.stages = append(f.stages, mfaCodeStage{stage: stage, organizationID: organizationID, userID: userID, channel: channel, recipient: recipient})
+	if userID != "user-1" {
+		return apperrors.NewInvalidArgument("verification code is invalid or expired")
+	}
 	if stored, ok := f.issued[key]; !ok || f.consumed[key] || f.expired[key] || stored != code {
 		return apperrors.NewInvalidArgument("verification code is invalid or expired")
 	}
@@ -64,11 +68,11 @@ func (f *fakeMfaCodeStore) wire(t *testing.T) {
 		mfaCodeVerify, mfaCodeConsume = originalVerify, originalConsume
 	})
 	WireMfaCodeVerification(
-		func(_ context.Context, organizationID, channel, recipient, code string) error {
-			return f.match("verify", organizationID, channel, recipient, code, false)
+		func(_ context.Context, organizationID, channel, recipient, code, userID string) error {
+			return f.match("verify", organizationID, userID, channel, recipient, code, false)
 		},
-		func(_ context.Context, organizationID, channel, recipient, code string) error {
-			return f.match("consume", organizationID, channel, recipient, code, true)
+		func(_ context.Context, organizationID, channel, recipient, code, userID string) error {
+			return f.match("consume", organizationID, userID, channel, recipient, code, true)
 		},
 	)
 }
@@ -82,8 +86,8 @@ func wireAcceptAllMfaCodes(t *testing.T) {
 		mfaCodeVerify, mfaCodeConsume = originalVerify, originalConsume
 	})
 	WireMfaCodeVerification(
-		func(context.Context, string, string, string, string) error { return nil },
-		func(context.Context, string, string, string, string) error { return nil },
+		func(context.Context, string, string, string, string, string) error { return nil },
+		func(context.Context, string, string, string, string, string) error { return nil },
 	)
 }
 
@@ -161,7 +165,7 @@ func TestUserMfaSetup_SmsCode_UsesPhoneChannelAndE164Recipient(t *testing.T) {
 		Dest: "13800000000", CountryCode: "86", Passcode: "654321",
 	}))
 	require.Equal(t,
-		[]mfaCodeStage{{stage: "verify", organizationID: "org-1", channel: "phone", recipient: "+8613800000000"}},
+		[]mfaCodeStage{{stage: "verify", organizationID: "org-1", userID: "user-1", channel: "phone", recipient: "+8613800000000"}},
 		store.stages)
 
 	_, err := svc.EnableUserMfaSetup(ctx(), EnableUserMfaSetupCommand{

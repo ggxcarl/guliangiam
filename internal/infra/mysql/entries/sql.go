@@ -30,6 +30,8 @@ const queryCountEntries = `SELECT COUNT(*) FROM ` + btEntries + ` WHERE (CASE WH
 
 const queryInsertEntry = `INSERT INTO ` + btEntries + ` (id, organization_id, name, display_name, provider, application, type, client_ip, user_agent, message, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-const queryUpdateEntry = `UPDATE ` + btEntries + ` SET display_name=?, message=?, updated_at=?, revision=? WHERE id=? AND organization_id=?`
+const queryUpdateEntry = `UPDATE ` + btEntries + ` SET display_name=?, message=?, updated_at=?, revision=? WHERE id=? AND organization_id=? AND revision=?`
+
+const querySelectRevision = `SELECT revision FROM ` + btEntries + ` WHERE id=? AND organization_id=?`
 
 const queryDeleteEntry = `DELETE FROM ` + btEntries + ` WHERE id = ? AND organization_id = ?`

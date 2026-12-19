@@ -147,6 +147,7 @@ WHERE o.slug = ? AND o.deleted_at IS NULL`
 	queryListOrganizations = organizationAggregateSelect + `
 WHERE (? = '' OR o.slug LIKE CONCAT('%', ?, '%') OR o.display_name LIKE CONCAT('%', ?, '%'))
   AND (? = '' OR o.status = ?)
+  AND (? = '' OR o.id = ?)
   AND o.deleted_at IS NULL
 ORDER BY o.created_at DESC
 LIMIT ? OFFSET ?`
@@ -156,6 +157,7 @@ SELECT COUNT(*)
 FROM ` + btOrgs + ` o
 WHERE (? = '' OR o.slug LIKE CONCAT('%', ?, '%') OR o.display_name LIKE CONCAT('%', ?, '%'))
   AND (? = '' OR o.status = ?)
+  AND (? = '' OR o.id = ?)
   AND o.deleted_at IS NULL`
 
 	queryInsertOrganization = `

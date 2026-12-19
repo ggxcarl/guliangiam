@@ -169,7 +169,8 @@ WHERE id = $1::uuid
 UPDATE guliangiam.providers SET deleted_at = NOW(), updated_at = NOW()
 WHERE id = $1::uuid
   AND (CASE WHEN $2 = '' THEN TRUE ELSE organization_id = guliangiam.resolve_org_id($2) END)
-  AND deleted_at IS NULL`
+  AND deleted_at IS NULL
+  AND enabled = FALSE`
 
 	queryFindMessagingProviderByChannel = `
 SELECT id, organization_id, kind, enabled,

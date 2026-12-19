@@ -185,14 +185,14 @@ func (w *Worker) processItem(ctx context.Context, item *OutboxItem, now time.Tim
 	if !ok {
 		errMsg := fmt.Sprintf("no handler registered for aggregate_type=%q", item.AggregateType)
 		w.log.Error("outbox item has no handler", "aggregate_type", item.AggregateType, "event_type", item.EventType)
-		if err := w.repo.MarkDead(markCtx, item.ID, errMsg, now); err != nil {
+		if err := w.repo.MarkDead(markCtx, item.ID, w.workerID, item.Revision, errMsg, now); err != nil {
 			w.log.Error("outbox MarkDead failed (no handler)", "err", err)
 		}
 		return
 	}
 
 	if item.IsDead() {
-		if merr := w.repo.MarkDead(markCtx, item.ID, "maximum delivery attempts exhausted", now); merr != nil {
+		if merr := w.repo.MarkDead(markCtx, item.ID, w.workerID, item.Revision, "maximum delivery attempts exhausted", now); merr != nil {
 			w.log.Error("outbox MarkDead failed (attempts exhausted)", "err", merr)
 		}
 		return
@@ -200,7 +200,11 @@ func (w *Worker) processItem(ctx context.Context, item *OutboxItem, now time.Tim
 
 	err := handler.Handle(ctx, item)
 	if err == nil {
-		if merr := w.repo.MarkSuccess(markCtx, item.ID, now); merr != nil {
+		if merr := w.repo.MarkSuccess(markCtx, item.ID, w.workerID, item.Revision, now); merr != nil {
+			if errors.Is(merr, ErrLeaseLost) {
+				w.log.Warn("outbox lease lost before success acknowledgement", "event_id", item.ID, "worker_id", w.workerID)
+				return
+			}
 			w.log.Error("outbox MarkSuccess failed", "err", merr)
 			return
 		}
@@ -216,7 +220,7 @@ func (w *Worker) processItem(ctx context.Context, item *OutboxItem, now time.Tim
 	// 永久失败（契约违反/载荷不可解析）→ 立即死信，不消耗重试预算。
 	// 可重试失败（依赖不可用、瞬时错误）→ 继续走 attempts/backoff。
 	if IsPermanent(err) {
-		if merr := w.repo.MarkDead(markCtx, item.ID, err.Error(), now); merr != nil {
+		if merr := w.repo.MarkDead(markCtx, item.ID, w.workerID, item.Revision, err.Error(), now); merr != nil {
 			w.log.Error("outbox MarkDead failed (permanent)", "err", merr)
 		}
 		return
@@ -224,14 +228,18 @@ func (w *Worker) processItem(ctx context.Context, item *OutboxItem, now time.Tim
 
 	// 投递失败 → 递增 attempts
 	if item.IsDead() {
-		if merr := w.repo.MarkDead(markCtx, item.ID, err.Error(), now); merr != nil {
+		if merr := w.repo.MarkDead(markCtx, item.ID, w.workerID, item.Revision, err.Error(), now); merr != nil {
 			w.log.Error("outbox MarkDead failed", "err", merr)
 		}
 		return
 	}
 
 	availableAt := item.NextAvailableTime(now, w.backoffBase, w.backoffCap)
-	if merr := w.repo.MarkRetry(markCtx, item.ID, err.Error(), now, availableAt); merr != nil {
+	if merr := w.repo.MarkRetry(markCtx, item.ID, w.workerID, item.Revision, err.Error(), now, availableAt); merr != nil {
+		if errors.Is(merr, ErrLeaseLost) {
+			w.log.Warn("outbox lease lost before retry acknowledgement", "event_id", item.ID, "worker_id", w.workerID)
+			return
+		}
 		w.log.Error("outbox MarkRetry failed", "err", merr)
 	}
 }

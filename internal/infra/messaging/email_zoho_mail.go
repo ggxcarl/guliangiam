@@ -3,12 +3,12 @@ package messaging
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 	ssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
@@ -75,7 +75,7 @@ func (s *ZohoMailEmailSender) Send(ctx context.Context, to, subject, body string
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, err := httpbody.ReadLimited(resp.Body, maxMessagingResponseBodyBytes)
 	if err != nil {
 		return apperrors.WrapUnavailablef(err, "zoho mail read response")
 	}

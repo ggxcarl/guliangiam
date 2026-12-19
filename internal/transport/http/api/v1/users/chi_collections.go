@@ -21,11 +21,12 @@ func registerCollectionsRoutes(router chi.Router, handler Handler) {
 			return
 		}
 
-		if err := handler.UpdateCollections(r.Context(), organizationID, chi.URLParam(r, "id"), request); err != nil {
+		revision, err := handler.UpdateCollectionsWithRevision(r.Context(), organizationID, chi.URLParam(r, "id"), request)
+		if err != nil {
 			route.WriteError(w, r, err)
 			return
 		}
 
-		route.WriteJSON(w, http.StatusOK, presenter.NewActionResponse("updated", "resource updated"))
+		route.WriteJSON(w, http.StatusOK, presenter.NewActionResponseWithData("updated", "resource updated", map[string]any{"revision": revision}))
 	})
 }

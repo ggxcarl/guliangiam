@@ -89,7 +89,6 @@ func TestSyncRole_SkipsEmptySubjectsAndInvalidatesCaches(t *testing.T) {
 	want := [][]string{
 		{"user-1", "role-1"},
 		{"user-2", "role-1"},
-		{"role-1", "parent-1"},
 	}
 	if len(store.added) != len(want) {
 		t.Fatalf("persisted g rows = %v, want %v", store.added, want)

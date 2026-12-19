@@ -3,6 +3,7 @@ package deviceauthcodes
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"time"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/deviceauthcodes"
@@ -31,9 +32,9 @@ type deviceAuthCodeRow struct {
 	PollIntervalSec int
 	Verified        bool
 	VerifiedAt      *time.Time
-	UserID          string
+	UserID          sql.NullString
 	Username        string
-	OrganizationID  string
+	OrganizationID  sql.NullString
 	LastPolledAt    *time.Time
 	SlowDownCount   int
 	CreatedAt       time.Time
@@ -75,7 +76,7 @@ func (r Repository) Create(ctx context.Context, code *domain.DeviceAuthCode) err
 	_, err := r.db.ExecContext(ctx, queryCreate,
 		code.ID, code.DeviceCode, code.UserCode, code.ClientID, code.Scope,
 		code.ExpiresAt, code.PollIntervalSec, code.Verified, code.VerifiedAt,
-		code.UserID, code.Username, code.OrganizationID,
+		nullableUUID(code.UserID), code.Username, nullableUUID(code.OrganizationID),
 		code.LastPolledAt, code.SlowDownCount,
 		code.CreatedAt, code.UpdatedAt, code.Revision,
 	)
@@ -116,8 +117,8 @@ func (r Repository) ResetSlowDown(ctx context.Context, deviceCode string, polled
 // UpdateVerification 更新验证状态（乐观锁）。
 func (r Repository) UpdateVerification(ctx context.Context, code *domain.DeviceAuthCode) error {
 	result, err := r.db.ExecContext(ctx, queryUpdateVerification,
-		code.Verified, code.VerifiedAt, code.UserID, code.Username,
-		code.OrganizationID, code.UpdatedAt,
+		code.Verified, code.VerifiedAt, nullableUUID(code.UserID), code.Username,
+		nullableUUID(code.OrganizationID), code.UpdatedAt,
 		code.DeviceCode, code.Revision,
 	)
 	if err != nil {
@@ -139,6 +140,20 @@ func (r Repository) DeleteByDeviceCode(ctx context.Context, deviceCode string) e
 	return err
 }
 
+// ConsumeVerifiedByDeviceCode 原子消费已验证且未过期的设备码；零行表示竞争
+// 失败或状态已变化，调用方不得签发令牌。
+func (r Repository) ConsumeVerifiedByDeviceCode(ctx context.Context, deviceCode, clientID string, now time.Time) (bool, error) {
+	result, err := r.db.ExecContext(ctx, queryConsumeVerifiedByDeviceCode, deviceCode, clientID, now)
+	if err != nil {
+		return false, err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected == 1, nil
+}
+
 // DeleteByUserCode 按 user_code 删除。
 func (r Repository) DeleteByUserCode(ctx context.Context, userCode string) error {
 	_, err := r.db.ExecContext(ctx, queryDeleteByUserCode, userCode)
@@ -155,6 +170,22 @@ func (r Repository) DeleteExpired(ctx context.Context) (int64, error) {
 }
 
 // toDomain 把 MySQL row 转成 domain.DeviceAuthCode。
+func nullStringValue(value sql.NullString) string {
+	if !value.Valid {
+		return ""
+	}
+	return value.String
+}
+
+// nullableUUID keeps unverified rows' empty user/org IDs as NULL, matching the
+// schema and PostgreSQL projection.
+func nullableUUID(value string) any {
+	if strings.TrimSpace(value) == "" {
+		return nil
+	}
+	return value
+}
+
 func toDomain(row deviceAuthCodeRow) *domain.DeviceAuthCode {
 	return &domain.DeviceAuthCode{
 		ID:              row.ID,
@@ -166,9 +197,9 @@ func toDomain(row deviceAuthCodeRow) *domain.DeviceAuthCode {
 		PollIntervalSec: row.PollIntervalSec,
 		Verified:        row.Verified,
 		VerifiedAt:      row.VerifiedAt,
-		UserID:          row.UserID,
+		UserID:          nullStringValue(row.UserID),
 		Username:        row.Username,
-		OrganizationID:  row.OrganizationID,
+		OrganizationID:  nullStringValue(row.OrganizationID),
 		LastPolledAt:    row.LastPolledAt,
 		SlowDownCount:   row.SlowDownCount,
 		CreatedAt:       row.CreatedAt,

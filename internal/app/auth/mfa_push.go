@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	appmfa "github.com/guliangiam/guliangiam/internal/app/mfa"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	mfachallengedomain "github.com/guliangiam/guliangiam/internal/domain/mfachallenges"
 	sessionsdomain "github.com/guliangiam/guliangiam/internal/domain/sessions"
@@ -274,6 +275,9 @@ func (s *Service) EnablePushMfa(ctx context.Context, command EnablePushMfaComman
 		if err != nil {
 			return err
 		}
+		if err := appmfa.EnsureMethodEnabled(ctx, tx.Organizations(), s.PolicyInheritance, user.OrganizationID, mfaTypePush); err != nil {
+			return err
+		}
 
 		receiver := strings.TrimSpace(command.MfaPushReceiver)
 		if receiver == "" {
@@ -352,7 +356,12 @@ func (s *Service) EnablePushMfa(ctx context.Context, command EnablePushMfaComman
 		if strings.TrimSpace(command.PreviousSessionID) != "" {
 			now := s.Clock.Now().UTC()
 			oldSess, getErr := tx.Sessions().GetByID(ctx, command.PreviousSessionID)
-			if getErr == nil {
+			if getErr != nil {
+				code := apperrors.FromError(getErr).Code
+				if code != apperrors.CodeNotFound && code != apperrors.CodeUnauthorized {
+					return apperrors.WrapInternal(getErr, "read previous session for push MFA rotation")
+				}
+			} else if oldSess != nil {
 				if err := s.embedAuditOutboxPlain(
 					tx,
 					ctx,
@@ -455,7 +464,13 @@ func (s *Service) DisablePushMfa(ctx context.Context, command DisablePushMfaComm
 		// Capture caller session context BEFORE RevokeByUser kills it.
 		var oldSess *sessionsdomain.Session
 		if strings.TrimSpace(command.PreviousSessionID) != "" {
-			if sess, getErr := tx.Sessions().GetByID(ctx, command.PreviousSessionID); getErr == nil {
+			sess, getErr := tx.Sessions().GetByID(ctx, command.PreviousSessionID)
+			if getErr != nil {
+				code := apperrors.FromError(getErr).Code
+				if code != apperrors.CodeNotFound && code != apperrors.CodeUnauthorized {
+					return apperrors.WrapInternal(getErr, "read caller session before push MFA disable")
+				}
+			} else if sess != nil {
 				oldSess = sess
 			}
 		}

@@ -56,6 +56,10 @@ type SearchItem = {
 const RECENT_KEY = "giam:command-palette:recent";
 const MAX_RECENT = 8;
 
+// 数据搜索状态按「关键字快照」保存：渲染期用当前关键字判定新鲜度，
+// 打开/清空/关闭都不需要在 effect 内同步 setState 重置。
+type DataSnapshot = { keyword: string; result: SearchResult | null };
+
 // 数据结果 → 详情路由映射（与列表页 Link 的构造口径一致：
 // roles/permissions/groups/invitations 的 :organizationName 段实际传 organizationId，
 // users 传 organizationSlug；无详情路由的实体（sessions/records）跳列表页）。
@@ -176,29 +180,28 @@ export const MenuSearch = memo(function MenuSearch({ account, organization }: Me
   const debouncedApiQuery = useDebounce(query, 300);
 
   // ── 数据结果：输入防抖 300ms 调 GET /api/v1/search 聚合搜索 ──
-  const [dataResult, setDataResult] = useState<SearchResult | null>(null);
-  const [dataLoading, setDataLoading] = useState(false);
+  const [dataSnapshot, setDataSnapshot] = useState<DataSnapshot | null>(null);
   const searchSeq = useRef(0);
+
+  const dataKeyword = debouncedApiQuery.trim();
+  // 关闭时不展示历史结果；新关键字请求未回来前保留上一次结果（与防抖期的原有表现一致）。
+  const dataResult: SearchResult | null = open ? (dataSnapshot?.result ?? null) : null;
+  const dataLoading = open && dataKeyword !== "" && dataSnapshot?.keyword !== dataKeyword;
 
   useEffect(() => {
     const keyword = debouncedApiQuery.trim();
     if (!open || keyword === "") {
       searchSeq.current += 1;
-      setDataResult(null);
-      setDataLoading(false);
       return;
     }
     const seq = ++searchSeq.current;
-    setDataLoading(true);
     void (async () => {
       try {
         const result = await globalSearch(keyword);
-        if (searchSeq.current === seq) setDataResult(result);
+        if (searchSeq.current === seq) setDataSnapshot({ keyword, result });
       } catch {
         // 403/网络失败等一律静默降级：不显示数据分组，不打断菜单搜索。
-        if (searchSeq.current === seq) setDataResult(null);
-      } finally {
-        if (searchSeq.current === seq) setDataLoading(false);
+        if (searchSeq.current === seq) setDataSnapshot({ keyword, result: null });
       }
     })();
   }, [open, debouncedApiQuery]);

@@ -16,6 +16,45 @@ import (
 // 401、同一文案。实现上两条路径都会先烧掉一次 argon2id 校验
 // （client_auth.go / client_credentials.go 的 BurnClientSecretVerification），
 // 因此耗时口径可比。
+func TestExchangeClientCredentials_InactiveApplicationIsRejected(t *testing.T) {
+	app := &applicationdomain.Application{
+		Status: "inactive",
+	}
+	app.ID = testAppID
+	app.OrganizationID = testOrgID
+	app.ClientID = "gl_cid_disabled"
+	app.ClientSecretHash = mustClientSecretHash(t, "correct-secret")
+	app.TokenEndpointAuthMethod = applicationdomain.TokenEndpointAuthMethodClientSecretBasic
+	app.GrantTypes = []string{clientCredentialsGrantType}
+	service, _ := newClientCredentialsFixture(t, nil, app)
+
+	_, err := service.ExchangeClientCredentials(context.Background(), ExchangeClientCredentialsCommand{
+		ClientID: app.ClientID, ClientSecret: "correct-secret",
+	})
+	requireClientCredentialsProtocolError(t, err, "unauthorized_client", 400)
+}
+
+func TestExchangeClientCredentials_DisableSigninPassesApplicationStateGate(t *testing.T) {
+	app := &applicationdomain.Application{DisableSignin: true}
+	app.ID = testAppID
+	app.OrganizationID = testOrgID
+	app.ClientID = "gl_cid_signin_disabled"
+	app.ClientSecretHash = mustClientSecretHash(t, "correct-secret")
+	app.TokenEndpointAuthMethod = applicationdomain.TokenEndpointAuthMethodClientSecretBasic
+	app.GrantTypes = []string{clientCredentialsGrantType}
+	service, _ := newClientCredentialsFixture(t, nil, app)
+
+	response, err := service.ExchangeClientCredentials(context.Background(), ExchangeClientCredentialsCommand{
+		ClientID: app.ClientID, ClientSecret: "correct-secret", Scope: "openid",
+	})
+	// The grant itself is not implemented for application principals yet. The
+	// important assertion is that disableSignin did not fail the application
+	// state gate with unauthorized_client: machine/token grants are governed
+	// by application status, not by the interactive sign-in kill switch.
+	assert.Nil(t, response)
+	requireClientCredentialsProtocolError(t, err, "unsupported_grant_type", 400)
+}
+
 func TestUnknownClientAndWrongSecretAreIndistinguishable(t *testing.T) {
 	application := &applicationdomain.Application{
 		ID:                      testAppID,

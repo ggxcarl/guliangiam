@@ -8,8 +8,12 @@ import (
 	"time"
 
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
+	remembermedomain "github.com/guliangiam/guliangiam/internal/domain/rememberme"
+	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // ---------------------------------------------------------------------------
@@ -341,6 +345,134 @@ func TestService_ReplaceUserMfaMethods_ClearPreferredMfa(t *testing.T) {
 	}
 }
 
+type capturingRememberMeRepo struct {
+	remembermedomain.Repository
+	orgID  string
+	userID string
+	reason string
+}
+
+func (r *capturingRememberMeRepo) RevokeAllForUser(_ context.Context, orgID, userID string, _ time.Time, reason string) (int64, error) {
+	r.orgID, r.userID, r.reason = orgID, userID, reason
+	return 1, nil
+}
+
+func TestService_ReplaceUserMfaMethods_RemovalRevokesSessionsAndTokens(t *testing.T) {
+	svc, targetUser := newReplaceMfaService(1, []userdomain.UserMfaMethod{
+		{ID: "method-1", UserID: "user-1", MethodType: "totp", Enabled: true, Verified: true},
+		{ID: "method-2", UserID: "user-1", MethodType: "push", Enabled: true, Verified: true},
+	})
+	rememberUntil := time.Now().Add(time.Hour)
+	targetUser.OrganizationID = "org-1"
+	targetUser.MfaRememberDeadline = &rememberUntil
+	sessions := &mockSessionRepo{}
+	tokens := &mockTokenRepo{}
+	trusted := &stubTrustedDevices{revoked: 2}
+	remember := &capturingRememberMeRepo{}
+	svc.UOW.(*svcTestUnitOfWork).sessions = sessions
+	svc.UOW.(*svcTestUnitOfWork).tokens = tokens
+	svc.UOW.(*svcTestUnitOfWork).trusted = trusted
+	svc.UOW.(*svcTestUnitOfWork).rememberMe = remember
+
+	var sessionUser, excludedSession string
+	sessionCalls := 0
+	sessions.revokeByUserExceptFn = func(_ context.Context, userID, excludeSessionID string, _ time.Time) (int64, error) {
+		sessionCalls++
+		sessionUser, excludedSession = userID, excludeSessionID
+		return 3, nil
+	}
+	var refreshUser string
+	refreshCalls := 0
+	tokens.revokeRefreshByUserFn = func(_ context.Context, userID string, _ time.Time) (int64, error) {
+		refreshCalls++
+		refreshUser = userID
+		return 2, nil
+	}
+	accessQueries := make([]tokendomain.RevokeQuery, 0, 1)
+	tokens.revokeByQueryFn = func(_ context.Context, query tokendomain.RevokeQuery, _ time.Time) (int64, error) {
+		accessQueries = append(accessQueries, query)
+		return 4, nil
+	}
+
+	stepUpRepo := &fakeStepUpChallengeRepo{current: approvedMfaReplaceChallenge("org-1", "user-1", "operator-session", "user-1", svc.Clock.Now())}
+	setMfaChallengeRepo(t, &svc, stepUpRepo)
+	err := svc.ReplaceUserMfaMethodsWithStepUp(context.Background(), "org-1", "user-1", 1, []ReplaceUserMfaMethodCommand{
+		{ID: "method-2", MethodType: "push", Enabled: true},
+	}, mfaReplaceStepUpProof("org-1", "user-1", "operator-session", "challenge-step-up"), "operator-session")
+	require.NoError(t, err)
+	assert.Equal(t, 1, stepUpRepo.consumed, "destructive replacement must consume the one-time proof")
+	assert.Equal(t, 1, sessionCalls)
+	assert.Equal(t, "user-1", sessionUser)
+	assert.Equal(t, "operator-session", excludedSession)
+	assert.Equal(t, 1, refreshCalls)
+	assert.Equal(t, "user-1", refreshUser)
+	require.Len(t, accessQueries, 1)
+	assert.Equal(t, "user-1", accessQueries[0].UserID)
+	assert.Nil(t, targetUser.MfaRememberDeadline, "removed factor must clear the remembered-MFA window")
+	assert.Equal(t, []string{"org-1"}, trusted.orgIDs)
+	assert.Equal(t, []string{"user-1"}, trusted.userIDs)
+	assert.Equal(t, "org-1", remember.orgID)
+	assert.Equal(t, "user-1", remember.userID)
+	assert.Equal(t, "user", remember.reason)
+}
+
+func TestService_ReplaceUserMfaMethods_DisableWithoutRemovalDoesNotRevoke(t *testing.T) {
+	svc, _ := newReplaceMfaService(1, []userdomain.UserMfaMethod{
+		{ID: "method-1", UserID: "user-1", MethodType: "totp", Enabled: true, Verified: true},
+	})
+	sessions := &mockSessionRepo{}
+	tokens := &mockTokenRepo{}
+	svc.UOW.(*svcTestUnitOfWork).sessions = sessions
+	svc.UOW.(*svcTestUnitOfWork).tokens = tokens
+	sessionCalls, refreshCalls, accessCalls := 0, 0, 0
+	sessions.revokeByUserExceptFn = func(context.Context, string, string, time.Time) (int64, error) {
+		sessionCalls++
+		return 0, nil
+	}
+	tokens.revokeRefreshByUserFn = func(context.Context, string, time.Time) (int64, error) {
+		refreshCalls++
+		return 0, nil
+	}
+	tokens.revokeByQueryFn = func(context.Context, tokendomain.RevokeQuery, time.Time) (int64, error) {
+		accessCalls++
+		return 0, nil
+	}
+
+	stepUpRepo := &fakeStepUpChallengeRepo{current: approvedMfaReplaceChallenge("org-1", "user-1", "actor-session", "user-1", svc.Clock.Now())}
+	setMfaChallengeRepo(t, &svc, stepUpRepo)
+	err := svc.ReplaceUserMfaMethodsWithStepUp(context.Background(), "org-1", "user-1", 1, []ReplaceUserMfaMethodCommand{
+		{ID: "method-1", MethodType: "totp", Enabled: false},
+	}, mfaReplaceStepUpProof("org-1", "user-1", "actor-session", "challenge-step-up"), "actor-session")
+	require.NoError(t, err)
+	assert.Equal(t, 1, stepUpRepo.consumed)
+	assert.Zero(t, sessionCalls)
+	assert.Zero(t, refreshCalls)
+	assert.Zero(t, accessCalls)
+}
+
+func TestService_ReplaceUserMfaMethods_RevocationFailureAborts(t *testing.T) {
+	svc, user := newReplaceMfaService(1, []userdomain.UserMfaMethod{
+		{ID: "method-1", UserID: "user-1", MethodType: "totp", Enabled: true, Verified: true},
+	})
+	sessions := &mockSessionRepo{
+		revokeByUserExceptFn: func(context.Context, string, string, time.Time) (int64, error) {
+			return 0, errors.New("session store unavailable")
+		},
+	}
+	svc.UOW.(*svcTestUnitOfWork).sessions = sessions
+	stepUpRepo := &fakeStepUpChallengeRepo{current: approvedMfaReplaceChallenge("org-1", "user-1", "actor-session", "user-1", svc.Clock.Now())}
+	setMfaChallengeRepo(t, &svc, stepUpRepo)
+
+	err := svc.ReplaceUserMfaMethodsWithStepUp(context.Background(), "org-1", "user-1", 1, nil,
+		mfaReplaceStepUpProof("org-1", "user-1", "actor-session", "challenge-step-up"), "actor-session")
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeInternal, apperrors.FromError(err).Code)
+	// The in-memory fake mutates the aggregate before the failing revocation;
+	// real UoW rolls back all writes. Assert the error is propagated rather than
+	// swallowed after reporting a successful factor deletion.
+	assert.Empty(t, user.MfaMethods)
+}
+
 func TestService_ReplaceUserMfaMethods_RemovedFactorClearsSecretMaterial(t *testing.T) {
 	svc, user := newReplaceMfaService(1, []userdomain.UserMfaMethod{
 		{ID: "method-1", UserID: "user-1", MethodType: "totp", Enabled: true, Verified: true},
@@ -355,9 +487,11 @@ func TestService_ReplaceUserMfaMethods_RemovedFactorClearsSecretMaterial(t *test
 
 	// 管理员把两个因子从清单里删掉（PUT 全量替换）：绑定材料必须一并失效，
 	// 否则已删除因子的口令材料仍留在用户行上。
-	err := svc.ReplaceUserMfaMethods(context.Background(), "org-1", "user-1", 1, []ReplaceUserMfaMethodCommand{
+	stepUpRepo := &fakeStepUpChallengeRepo{current: approvedMfaReplaceChallenge("org-1", "user-1", "actor-session", "user-1", svc.Clock.Now())}
+	setMfaChallengeRepo(t, &svc, stepUpRepo)
+	err := svc.ReplaceUserMfaMethodsWithStepUp(context.Background(), "org-1", "user-1", 1, []ReplaceUserMfaMethodCommand{
 		{MethodType: "sms", Enabled: false},
-	})
+	}, mfaReplaceStepUpProof("org-1", "user-1", "actor-session", "challenge-step-up"), "actor-session")
 	if err != nil {
 		t.Fatalf("ReplaceUserMfaMethods() error = %v", err)
 	}

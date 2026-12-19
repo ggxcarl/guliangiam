@@ -40,7 +40,7 @@ coverage:
   default_policy:
     description: "业务主数据与配置数据随租户生命周期保留；租户删除走级联删除并触发隐私擦除；备份/恢复按 backup-dr 策略。新增此类表无需逐表登记，但一旦新增 deleted_at/expires_at 列或命名落入 append_only，就必须补显式生命周期条目。"
     source_ref:
-      - docs/operations/backup-dr.md
+      - docs/operations/backup-and-dr.md
       - docs/GuliangIAM-开发规范.md#19.4
   # 非「真实表」条目的策略条目白名单（不参与表名存在性校验）。
   policy_entries:
@@ -66,8 +66,8 @@ tables:
     cleanup_cron: "不设定期删除；随 records 归档链路一同冷归档"
     description: 审计链锚点生命周期（audit_chain_anchors 表，data-model §4.1）
     source_ref:
-      - docs/architecture/data-model.md#4.1
-      - docs/design/infrastructure/audit.md
+      - docs/database/README.md#4.1
+      - docs/design/infrastructure/platform.md
 
   # ── 登录条目 ────────────────────────────────────────────────────────────
   entries:
@@ -229,7 +229,7 @@ tables:
     description: 安全证据类短期留痕（重放防护/锁定/口令历史/轮换审计/重加密进度）的生命周期
     source_ref:
       - docs/GuliangIAM-开发规范.md#19.4
-      - docs/architecture/security-model.md
+      - docs/architecture/security-architecture.md
 
   # ── 运行日志 ────────────────────────────────────────────────────────────
   operational_logs:
@@ -253,7 +253,7 @@ tables:
     description: 计量事件与 LLM 用量日志生命周期（对账与计费证据）
     source_ref:
       - docs/GuliangIAM-开发规范.md#19.4
-      - docs/design/commerce/metering.md
+      - docs/design/commerce/commerce.md
 
   # ── 业务主数据软删除 ────────────────────────────────────────────────────
   soft_delete_operational:
@@ -306,7 +306,7 @@ tables:
     description: 支付渠道尝试证据的保留与归档策略（pay_attempts，追加型明细）
     source_ref:
       - docs/GuliangIAM-开发规范.md#19.4
-      - docs/design/commerce/payment.md
+      - docs/design/commerce/commerce.md
 
   # ── 临时角色授权 ────────────────────────────────────────────────────────
   time_bound_role_bindings:
@@ -318,7 +318,7 @@ tables:
     description: 临时/到期角色绑定的生命周期（user_role_bindings 的 expires_at 语义）
     source_ref:
       - docs/GuliangIAM-开发规范.md#19.4
-      - docs/architecture/security-model.md
+      - docs/architecture/security-architecture.md
 
   # ── 跨租户操作单 ────────────────────────────────────────────────────────
   cross_tenant_tickets:
@@ -330,7 +330,7 @@ tables:
     description: 跨租户操作工单的生命周期（cross_tenant_operations 的 expires_at 语义）
     source_ref:
       - docs/GuliangIAM-开发规范.md#19.4
-      - docs/architecture/security-model.md
+      - docs/architecture/security-architecture.md
 
   # ── 清理约束通用规则 ────────────────────────────────────────────────────
   cleanup_constraints:
@@ -349,7 +349,7 @@ tables:
     description: 平台管理员跨租户 scope 生命周期（有效期 = expires_at 未到期且已审批或为 bootstrap；到期后权限立即失效，数据保留 1 年用于审计）
     source_ref:
       - docs/GuliangIAM-开发规范.md#19.4
-      - docs/architecture/security-model.md
+      - docs/architecture/security-architecture.md
 
   # ── 租户身份与隔离拓扑（0-R2-T）─────────────────────────────────────────
   tenant_identities:
@@ -358,8 +358,8 @@ tables:
     cleanup_cron: "无独立清理任务；随组织删除级联删除"
     description: 租户身份生命周期（provisioning → active → failed → decommissioned）
     source_ref:
-      - docs/architecture/data-model.md
-      - docs/architecture/security-model.md
+      - docs/database/README.md
+      - docs/architecture/security-architecture.md
 
   tenant_instances:
     retention_days: 365
@@ -367,8 +367,8 @@ tables:
     cleanup_cron: "无独立清理任务；随组织删除级联删除"
     description: 租户隔离拓扑生命周期（pending → active → failed → decommissioned）
     source_ref:
-      - docs/architecture/data-model.md
-      - docs/operations/backup-dr.md
+      - docs/database/README.md
+      - docs/operations/backup-and-dr.md
 
   # ── 隐私权利请求证据（P3 / AC-PRIV-001/002）──────────────────────────────
   dsar_events:

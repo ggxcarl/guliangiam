@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -445,5 +446,57 @@ func TestRevocationAndIntrospectionReachClientsWithoutSession(t *testing.T) {
 	}
 	if !strings.Contains(recorder.Body.String(), "invalid_client") {
 		t.Fatalf("unknown client introspect body must be invalid_client, got: %s", recorder.Body.String())
+	}
+}
+
+func TestRevocationEndpoint_DependencyFailureDoesNotReturnSuccess(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{name: "access lookup", token: "access-lookup"},
+		{name: "refresh lookup", token: "refresh-lookup"},
+		{name: "access write", token: "access-write"},
+		{name: "refresh write", token: "refresh-write"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, guarded, applications, tokens := newAnonymousTokenEndpointHarness(t)
+			registerAnonymousMachineClients(t, applications)
+			const appID = "01a00000-0000-7000-8000-0000000000b1"
+			now := fixedNow()
+			access := &tokendomain.Token{
+				ID: "access-failure-token", OrganizationID: "org-1", ApplicationID: appID,
+				TokenHash: hashTokenValueForTest(tc.token), ExpiresAt: now.Add(time.Hour), CreatedAt: now,
+			}
+			refresh := &tokendomain.RefreshToken{
+				ID: "refresh-failure-token", OrganizationID: "org-1", ApplicationID: appID,
+				RefreshTokenHash: hashTokenValueForTest(tc.token), ExpiresAt: now.Add(time.Hour), CreatedAt: now,
+			}
+			tokens.items[access.ID] = access
+			tokens.refreshItems[refresh.ID] = refresh
+
+			switch tc.name {
+			case "access lookup":
+				tokens.getAccessErr = errors.New("access store unavailable")
+			case "refresh lookup":
+				tokens.getAccessErr = nil
+				tokens.items = map[string]*tokendomain.Token{}
+				tokens.getRefreshErr = errors.New("refresh store unavailable")
+			case "access write":
+				tokens.revokeErr = errors.New("access write unavailable")
+			case "refresh write":
+				tokens.items = map[string]*tokendomain.Token{}
+				tokens.revokeRefreshErr = errors.New("refresh write unavailable")
+			}
+
+			recorder := postProtocolForm(t, guarded, "/api/v1/auth/oauth2/revoke", "token="+tc.token,
+				func(r *http.Request) { r.SetBasicAuth("machine-basic", "basic-secret") })
+			if recorder.Code == http.StatusOK {
+				t.Fatalf("revocation dependency failure must not return 200: %s", recorder.Body.String())
+			}
+			if recorder.Code != http.StatusInternalServerError && recorder.Code != http.StatusServiceUnavailable {
+				t.Fatalf("revocation failure status = %d, want 500/503: %s", recorder.Code, recorder.Body.String())
+			}
+		})
 	}
 }

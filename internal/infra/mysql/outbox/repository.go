@@ -2,11 +2,13 @@ package outbox
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"time"
 
 	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
 	mysqlshared "github.com/guliangiam/guliangiam/internal/infra/mysql/shared"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	platformoutbox "github.com/guliangiam/guliangiam/internal/platform/outbox"
 )
 
@@ -14,8 +16,8 @@ import (
 //
 // 关键 PG→MySQL 差异处理：
 //  1. FOR UPDATE SKIP LOCKED（MySQL 8.0.1+ 原生支持）
-//  2. LockBatch 分两步走（先 SELECT picked IDs → UPDATE → SELECT full rows）
-//     PG 用 CTE + RETURNING 一步完成，MySQL 分三步（避免 CTE + RETURNING 不兼容）
+//  2. LockBatch 在同一事务内 SELECT picked IDs FOR UPDATE SKIP LOCKED →
+//     UPDATE 租约 → SELECT full rows → COMMIT；过期 processing 与 PG 一样回收
 //  3. MarkDead 内部事务用 mysqlshared.Beginner 断言（替代 pgxpool.Pool.Begin）
 //  4. ON CONFLICT (id) DO NOTHING → ON DUPLICATE KEY UPDATE id = id（MySQL 等价写法）
 type Repository struct {
@@ -52,11 +54,37 @@ func (r *Repository) Insert(ctx context.Context, item *platformoutbox.OutboxItem
 	return err
 }
 
-// LockBatch 租约取件：先 SELECT picked IDs（FOR UPDATE SKIP LOCKED），再 UPDATE 加锁，最后 SELECT 全量返回。
-// PG 版用 CTE + RETURNING 一步到位；MySQL 版因为没有 RETURNING，拆成三步。
+// LockBatch 租约取件：在同一事务内 SELECT picked IDs（FOR UPDATE SKIP LOCKED）、
+// UPDATE owner/lease、SELECT 全量并提交。空批次也提交以释放事务快照。
 func (r *Repository) LockBatch(ctx context.Context, limit int, workerID string, lockTTL time.Duration) ([]*platformoutbox.OutboxItem, error) {
-	// Step 1: 选出 picked IDs（FOR UPDATE SKIP LOCKED 让多 worker 不重复取）
-	pickRows, err := r.db.QueryContext(ctx, sqlLockBatch_Pick, limit)
+	ttlMicroseconds := lockTTL.Microseconds()
+	if ttlMicroseconds <= 0 {
+		return nil, apperrors.NewInvalidArgument("outbox lock TTL must be positive")
+	}
+	beginner, ok := r.db.(mysqlshared.Beginner)
+	if !ok {
+		// 不在外层业务事务中运行 worker；禁止把领件拆成多个连接自动提交。
+		return nil, apperrors.NewUnavailable("MySQL outbox LockBatch requires a standalone database handle")
+	}
+	tx, err := beginner.BeginTx(ctx, mysqlshared.TransactionOptions)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	items, err := lockBatchTx(ctx, tx, limit, workerID, ttlMicroseconds)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func lockBatchTx(ctx context.Context, tx *sql.Tx, limit int, workerID string, ttlMicroseconds int64) ([]*platformoutbox.OutboxItem, error) {
+	// Step 1: 在当前事务内选中并锁定 IDs；SKIP LOCKED 让并发 worker 跳过未提交行。
+	pickRows, err := tx.QueryContext(ctx, sqlLockBatch_Pick, ttlMicroseconds, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -86,7 +114,7 @@ func (r *Repository) LockBatch(ctx context.Context, limit int, workerID string, 
 		updateArgs = append(updateArgs, id)
 	}
 
-	if _, err := r.db.ExecContext(ctx, updateSQL, updateArgs...); err != nil {
+	if _, err := tx.ExecContext(ctx, updateSQL, updateArgs...); err != nil {
 		return nil, err
 	}
 
@@ -97,7 +125,7 @@ func (r *Repository) LockBatch(ctx context.Context, limit int, workerID string, 
 		selectArgs = append(selectArgs, id)
 	}
 
-	rows, err := r.db.QueryContext(ctx, selectSQL, selectArgs...)
+	rows, err := tx.QueryContext(ctx, selectSQL, selectArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -123,30 +151,46 @@ func (r *Repository) LockBatch(ctx context.Context, limit int, workerID string, 
 	return items, nil
 }
 
-// MarkSuccess 标记投递成功。
-func (r *Repository) MarkSuccess(ctx context.Context, id string, processedAt time.Time) error {
-	_, err := r.db.ExecContext(ctx, sqlMarkSuccess, processedAt, id)
-	return err
+// MarkSuccess finalizes an owned lease. Zero affected rows means the lease was
+// reclaimed or finalized by another worker and must not be treated as success.
+func (r *Repository) MarkSuccess(ctx context.Context, id, workerID string, leaseRevision int64, processedAt time.Time) error {
+	res, err := r.db.ExecContext(ctx, sqlMarkSuccess, processedAt, id, workerID, leaseRevision)
+	return requireLeaseOwned(res, err)
 }
 
-// MarkRetry 递增 attempts + 指数退避 available_at。
-func (r *Repository) MarkRetry(ctx context.Context, id, errMsg string, _, availableAt time.Time) error {
-	_, err := r.db.ExecContext(ctx, sqlMarkRetry, errMsg, availableAt, id)
-	return err
+// MarkRetry increments attempts + exponential backoff only for the owner.
+func (r *Repository) MarkRetry(ctx context.Context, id, workerID string, leaseRevision int64, errMsg string, _, availableAt time.Time) error {
+	res, err := r.db.ExecContext(ctx, sqlMarkRetry, errMsg, availableAt, id, workerID, leaseRevision)
+	return requireLeaseOwned(res, err)
+}
+
+func requireLeaseOwned(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return platformoutbox.ErrLeaseLost
+	}
+	return nil
 }
 
 // MarkDead 原子写入 dead_letters + outbox.status=dead。
 // PG 版用 pgxpool.Begin()；MySQL 版用 mysqlshared.Beginner 断言 *sql.DB 有 BeginTx()。
-func (r *Repository) MarkDead(ctx context.Context, id, errMsg string, deadAt time.Time) error {
-	// 检查是否能开事务（*sql.DB 可以；*sql.Tx 不可以嵌套 BeginTx）
+func (r *Repository) MarkDead(ctx context.Context, id, workerID string, leaseRevision int64, errMsg string, deadAt time.Time) error {
+	// Check ownership before copying the payload into dead letters. Both
+	// statements are in one transaction, so a stale lease cannot leave a
+	// dead-letter row even when the final outbox update affects zero rows.
 	beginner, ok := r.db.(mysqlshared.Beginner)
 	if !ok {
-		// 已经在事务内（来自 WithinTransaction），直接顺序执行——事务保证原子性
-		if _, err := r.db.ExecContext(ctx, sqlMarkDead_Letter, errMsg, deadAt, id); err != nil {
+		if _, err := r.db.ExecContext(ctx, sqlMarkDead_Letter, errMsg, deadAt, id, workerID, leaseRevision); err != nil {
 			return err
 		}
-		_, err := r.db.ExecContext(ctx, sqlMarkDead_Outbox, errMsg, id)
-		return err
+		res, err := r.db.ExecContext(ctx, sqlMarkDead_Outbox, errMsg, id, workerID, leaseRevision)
+		return requireLeaseOwned(res, err)
 	}
 
 	tx, err := beginner.BeginTx(ctx, nil)
@@ -155,10 +199,11 @@ func (r *Repository) MarkDead(ctx context.Context, id, errMsg string, deadAt tim
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, sqlMarkDead_Letter, errMsg, deadAt, id); err != nil {
+	if _, err := tx.ExecContext(ctx, sqlMarkDead_Letter, errMsg, deadAt, id, workerID, leaseRevision); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, sqlMarkDead_Outbox, errMsg, id); err != nil {
+	res, err := tx.ExecContext(ctx, sqlMarkDead_Outbox, errMsg, id, workerID, leaseRevision)
+	if err := requireLeaseOwned(res, err); err != nil {
 		return err
 	}
 	return tx.Commit()

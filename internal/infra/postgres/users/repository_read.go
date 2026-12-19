@@ -2,9 +2,11 @@ package users
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/users"
+	"github.com/guliangiam/guliangiam/internal/infra/postgres/pgerror"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -28,6 +30,22 @@ func (r Repository) GetByIDForOrganization(ctx context.Context, id, organization
 	}
 
 	return r.loadAggregate(ctx, row)
+}
+
+// GetLivenessByIDForOrganization reads only the fields needed to decide whether
+// an existing session may continue. It deliberately skips profile/MFA/identity
+// aggregates because this runs on every authenticated request.
+func (r Repository) GetLivenessByIDForOrganization(ctx context.Context, id, organizationID string) (*domain.User, error) {
+	var user domain.User
+	err := r.db.QueryRow(ctx, queryGetUserLivenessByIDForOrganization, id, organizationID).
+		Scan(&user.ID, &user.OrganizationID, &user.Status, &user.IsForbidden, &user.IsDeleted, &user.DeletedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apperrors.NewNotFound("user not found")
+		}
+		return nil, pgerror.Map(err)
+	}
+	return &user, nil
 }
 
 // LockByID takes a row-level lock on the user row for the remainder of the
@@ -154,6 +172,43 @@ func (r Repository) GetByLoginIdentifier(ctx context.Context, organizationID, id
 	}
 }
 
+func (r Repository) CountLoginEmailUsers(ctx context.Context, organizationID, email string) (int64, error) {
+	var count int64
+	if err := r.db.QueryRow(ctx, queryCountLoginEmailUsers, organizationID, strings.TrimSpace(email)).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func (r Repository) CountLoginPhoneUsers(ctx context.Context, organizationID string, phones []string) (int64, error) {
+	normalized := normalizePhoneCandidates(phones)
+	if len(normalized) == 0 {
+		return 0, nil
+	}
+	var count int64
+	if err := r.db.QueryRow(ctx, queryCountLoginPhoneUsers, organizationID, normalized).Scan(&count); err != nil {
+		return 0, err
+	}
+	return count, nil
+}
+
+func normalizePhoneCandidates(phones []string) []string {
+	result := make([]string, 0, len(phones))
+	seen := make(map[string]struct{}, len(phones))
+	for _, phone := range phones {
+		phone = strings.TrimSpace(phone)
+		if phone == "" {
+			continue
+		}
+		if _, ok := seen[phone]; ok {
+			continue
+		}
+		seen[phone] = struct{}{}
+		result = append(result, phone)
+	}
+	return result
+}
+
 func (r Repository) loadAggregate(ctx context.Context, base userRow) (*domain.User, error) {
 	user, err := toUser(base)
 	if err != nil {
@@ -234,9 +289,9 @@ func (r Repository) loadAggregateBatched(ctx context.Context, pool *pgxpool.Pool
 		}
 	}
 
-	// Read credentials result
-	var credRow userCredentialsRow
-	err = br.QueryRow().Scan(&credRow.UserID, &credRow.PasswordHash, &credRow.PasswordAlgo, &credRow.PasswordUpdatedAt, &credRow.AccessKey, &credRow.AccessSecretHash, &credRow.AccessSecretRotatedAt, &credRow.NeedUpdatePassword)
+	// Read credentials result through the same target list as the non-batch
+	// path; query columns and Scan destinations must never drift apart.
+	credRow, err := scanUserCredentialsRow(br.QueryRow())
 	if err != nil && err != pgx.ErrNoRows {
 		return nil, apperrors.NewInternal("load user credentials")
 	}
@@ -379,10 +434,9 @@ func (r Repository) loadProfile(ctx context.Context, user *domain.User) error {
 }
 
 func (r Repository) loadCredentials(ctx context.Context, user *domain.User) error {
-	var row userCredentialsRow
-	err := r.db.QueryRow(ctx, queryGetUserCredentialsByUserID, user.ID).Scan(&row.UserID, &row.PasswordHash, &row.PasswordAlgo, &row.PasswordUpdatedAt, &row.AccessKey, &row.AccessSecretHash, &row.AccessSecretRotatedAt, &row.NeedUpdatePassword, &row.AccessSecretHashPrev, &row.AccessSecretPrevExpiresAt)
+	row, err := scanUserCredentialsRow(r.db.QueryRow(ctx, queryGetUserCredentialsByUserID, user.ID))
 	if err != nil {
-		if err == pgx.ErrNoRows {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		return apperrors.NewInternal("load user credentials")
@@ -390,6 +444,30 @@ func (r Repository) loadCredentials(ctx context.Context, user *domain.User) erro
 
 	applyCredentials(user, row)
 	return nil
+}
+
+// credentialScanTargets is the single ordered destination list for
+// queryGetUserCredentialsByUserID. Both GetByID and the batched aggregate
+// loader must use it so newly added columns cannot break only one read path.
+func credentialScanTargets(row *userCredentialsRow) []any {
+	return []any{
+		&row.UserID,
+		&row.PasswordHash,
+		&row.PasswordAlgo,
+		&row.PasswordUpdatedAt,
+		&row.AccessKey,
+		&row.AccessSecretHash,
+		&row.AccessSecretRotatedAt,
+		&row.NeedUpdatePassword,
+		&row.AccessSecretHashPrev,
+		&row.AccessSecretPrevExpiresAt,
+	}
+}
+
+func scanUserCredentialsRow(row pgx.Row) (userCredentialsRow, error) {
+	var credRow userCredentialsRow
+	err := row.Scan(credentialScanTargets(&credRow)...)
+	return credRow, err
 }
 
 func (r Repository) loadIdentities(ctx context.Context, user *domain.User) error {

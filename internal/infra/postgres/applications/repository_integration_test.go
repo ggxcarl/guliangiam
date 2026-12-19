@@ -179,10 +179,44 @@ func TestApplicationRepository_Integration(t *testing.T) {
 			t.Fatalf("Create() error = %v", err)
 		}
 
+		configTables := []string{
+			"app_oauth_config",
+			"app_signin_config",
+			"app_saml_config",
+			"app_form_config",
+			"app_network_config",
+		}
+		revisionsBefore := make(map[string]int64, len(configTables))
+		for _, table := range configTables {
+			var revision int64
+			if err := pool.QueryRow(ctx,
+				`SELECT revision FROM guliangiam.`+table+` WHERE application_id = $1`, app.ID,
+			).Scan(&revision); err != nil {
+				t.Fatalf("query %s revision before: %v", table, err)
+			}
+			revisionsBefore[table] = revision
+		}
+
 		app.DisplayName = "After Update"
+		app.CustomCss = ".audit-data016 { color: red; }"
 		app.UpdatedAt = now.Add(time.Minute)
+		// Repository CAS matches SQL `WHERE revision = $expected`: it binds
+		// application.Revision-1, so the first update carries Revision=2.
+		app.Revision = 2
 		if err := repo.Update(ctx, app); err != nil {
 			t.Fatalf("Update() error = %v", err)
+		}
+
+		for _, table := range configTables {
+			var revisionAfter int64
+			if err := pool.QueryRow(ctx,
+				`SELECT revision FROM guliangiam.`+table+` WHERE application_id = $1`, app.ID,
+			).Scan(&revisionAfter); err != nil {
+				t.Fatalf("query %s revision after: %v", table, err)
+			}
+			if want := revisionsBefore[table] + 1; revisionAfter != want {
+				t.Fatalf("%s.revision = %d, want %d (DATA-016)", table, revisionAfter, want)
+			}
 		}
 
 		got, err := repo.GetByID(ctx, app.ID)

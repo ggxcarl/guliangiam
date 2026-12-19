@@ -25,7 +25,7 @@ func TestRepository_CreateBindsCanonicalDecimalText(t *testing.T) {
 func TestRefundLockScansDecimalTextWithoutLosingPrecision(t *testing.T) {
 	repo := NewRefundsRepository(&shared.MockDBTX{QueryRowFn: func(_ context.Context, _ string, _ ...any) pgx.Row {
 		return &mockScannerEx{values: []any{
-			"0.1", "0.2", "9999999999.9999", domain.StateSucceeded, "stripe", "out-1", "USD",
+			"0.1", "0.2", "9999999999.9999", domain.StateSucceeded, "stripe", "out-1", "ch-1", "USD",
 		}}
 	}})
 	locked, err := repo.LockPaymentForRefund(context.Background(), "pay-1")
@@ -33,4 +33,5 @@ func TestRefundLockScansDecimalTextWithoutLosingPrecision(t *testing.T) {
 	require.Equal(t, 0.1, locked.RefundedAmount)
 	require.Equal(t, 0.2, locked.RefundingAmount)
 	require.Equal(t, 9999999999.9999, locked.Price)
+	require.Equal(t, "ch-1", locked.ChannelOrderNo)
 }

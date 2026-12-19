@@ -35,6 +35,18 @@ func TestSCIMClientAllowsPrivateTargetWhenOptedIn(t *testing.T) {
 	assert.Equal(t, http.StatusOK, status)
 }
 
+func TestSCIMClientPrivateOptInStillBlocksMetadata(t *testing.T) {
+	t.Setenv("SCIM_ALLOW_PRIVATE_TARGETS", "true")
+	client := scimHTTPClient(1000)
+	resp, err := client.Get("http://169.254.169.254/latest/meta-data/")
+	if resp != nil && resp.Body != nil {
+		_ = resp.Body.Close()
+	}
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "blocked target")
+	assert.Contains(t, err.Error(), "169.254.169.254")
+}
+
 func TestSCIMClientRejectsOversizedResponseBody(t *testing.T) {
 	t.Setenv("SCIM_ALLOW_PRIVATE_TARGETS", "true")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

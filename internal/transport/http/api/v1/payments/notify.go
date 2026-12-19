@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+	apporders "github.com/guliangiam/guliangiam/internal/app/orders"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/transport/http/route"
 	"github.com/stripe/stripe-go/v82/webhook"
@@ -39,6 +41,13 @@ var errNotifyNotConfigured = errors.New("payment callback verification material 
 // from a signature-verified payload, never from the URL or query string.
 type OrderNotifier interface {
 	NotifyOrderPayment(ctx context.Context, tradeNo, providerType, tradeStatus string, amount float64, currency string) error
+}
+
+// VerifiedCallbackNotifier is implemented by the order use case that persists
+// callback receipts around the idempotent order transition. It is a separate
+// optional interface so existing narrow test doubles keep working.
+type VerifiedCallbackNotifier interface {
+	NotifyVerifiedPayment(ctx context.Context, tradeNo, providerType, tradeStatus string, amount float64, currency string, callback apporders.PaymentCallback) error
 }
 
 // NotifyConfig carries the signature-verification material for each channel.
@@ -63,6 +72,7 @@ type NotifyConfig struct {
 // never trusted.
 type verifiedNotify struct {
 	TradeNo     string
+	OrderID     string
 	TradeStatus string
 	Amount      float64
 	Currency    string
@@ -74,8 +84,10 @@ type verifiedNotify struct {
 // for updating order status based on payment callbacks.
 type NotifyHandler struct {
 	OrderService OrderNotifier
-	// CallbackPipeline 可选 — 注入后把原始回调写入 pay_callback_receipts。
-	// nil 时跳过，保留原有行为（向后兼容）。
+	// CallbackPipeline is retained for source compatibility with older test
+	// fixtures but is never invoked by Notify. Receipt persistence belongs to
+	// VerifiedCallbackNotifier and the single order state-machine entry point.
+	// Deprecated: use VerifiedCallbackNotifier.
 	CallbackPipeline interface {
 		Process(ctx context.Context, channel string, payload []byte, headers map[string][]string, clientIP string, organizationID string) (receiptID string, advanced bool, err error)
 	}
@@ -163,22 +175,10 @@ func (h NotifyHandler) Notify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 把原始 payload + headers 交给 App 层 CallbackPipeline 做五阶段归档。
-	// signature 已在本 handler 验证过，pipeline 不再重复验签。
-	if h.CallbackPipeline != nil && bodyErr == nil && len(rawBody) > 0 {
-		headers := map[string][]string{}
-		for k, v := range r.Header {
-			headers[k] = v
-		}
-		clientIP, _ := r.Context().Value("client_ip").(string)
-		orgID, _ := r.Context().Value("organization_id").(string)
-		if _, _, err := h.CallbackPipeline.Process(
-			r.Context(), registryChannel, rawBody, headers, clientIP, orgID,
-		); err != nil {
-			slog.Warn("callback pipeline persist failed, continuing",
-				"error", err)
-		}
-	}
+	// Callback persistence is part of the order notification use case once the
+	// local trade number has resolved the trusted organization. The old
+	// optional payment pipeline is intentionally not invoked here: it advanced
+	// the payment aggregate independently and swallowed persistence failures.
 
 	// A verified event that references no local order (for example an
 	// unrelated Stripe event type) is acknowledged but drives nothing.
@@ -193,8 +193,24 @@ func (h NotifyHandler) Notify(w http.ResponseWriter, r *http.Request) {
 	// from a provider status vocabulary to the registry's state vocabulary.
 	// The app layer re-checks the amount/currency binding against the local
 	// order and treats repeat deliveries as no-ops.
-	err = h.OrderService.NotifyOrderPayment(r.Context(),
-		verified.TradeNo, protocolChannel, verified.TradeStatus, verified.Amount, verified.Currency)
+	headers := map[string][]string{}
+	for k, values := range r.Header {
+		headers[k] = values
+	}
+	clientIP, _ := r.Context().Value("client_ip").(string)
+	if notifier, ok := h.OrderService.(VerifiedCallbackNotifier); ok {
+		digest := sha256.Sum256(rawBody)
+		err = notifier.NotifyVerifiedPayment(r.Context(),
+			verified.TradeNo, protocolChannel, verified.TradeStatus, verified.Amount, verified.Currency,
+			apporders.PaymentCallback{
+				Channel: registryChannel, Payload: rawBody,
+				PayloadSHA256: hex.EncodeToString(digest[:]), Headers: headers,
+				ClientIP: clientIP, EventKey: verified.EventID, OutTradeNo: verified.TradeNo, OrderID: verified.OrderID,
+			})
+	} else {
+		err = h.OrderService.NotifyOrderPayment(r.Context(),
+			verified.TradeNo, protocolChannel, verified.TradeStatus, verified.Amount, verified.Currency)
+	}
 	if err != nil {
 		slog.Error("failed to update order from payment notify",
 			"provider_type", protocolChannel, "trade_no", verified.TradeNo, "error", err)
@@ -391,6 +407,8 @@ type stripeCallbackEvent struct {
 	Type string `json:"type"`
 	Data struct {
 		Object struct {
+			ID                string            `json:"id"`
+			PaymentIntent     string            `json:"payment_intent"`
 			Metadata          map[string]string `json:"metadata"`
 			ClientReferenceID string            `json:"client_reference_id"`
 			AmountTotal       *int64            `json:"amount_total"`
@@ -434,9 +452,20 @@ func (h NotifyHandler) verifyStripeNotify(r *http.Request, rawBody []byte) (*ver
 	}
 
 	obj := payload.Data.Object
-	tradeNo := obj.Metadata["out_trade_no"]
+	orderID := obj.Metadata["out_trade_no"]
+	if orderID == "" {
+		orderID = obj.ClientReferenceID
+	}
+	// orders.trade_no stores the Stripe PaymentIntent returned by checkout
+	// creation. Checkout-session events carry it in payment_intent; payment
+	// intent events use the object id. The metadata order id is only a
+	// constrained fallback for older rows that stored it in trade_no.
+	tradeNo := obj.PaymentIntent
+	if tradeNo == "" && strings.HasPrefix(obj.ID, "pi_") {
+		tradeNo = obj.ID
+	}
 	if tradeNo == "" {
-		tradeNo = obj.ClientReferenceID
+		tradeNo = orderID
 	}
 
 	var amountCents int64
@@ -451,6 +480,7 @@ func (h NotifyHandler) verifyStripeNotify(r *http.Request, rawBody []byte) (*ver
 
 	return &verifiedNotify{
 		TradeNo:     tradeNo,
+		OrderID:     orderID,
 		TradeStatus: stripeTradeStatus(obj.PaymentStatus, obj.Status),
 		Amount:      float64(amountCents) / 100.0,
 		Currency:    strings.ToLower(obj.Currency),

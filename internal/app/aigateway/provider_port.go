@@ -51,6 +51,16 @@ func (ProviderPort) LoadDetail(ctx context.Context, source any, detailID string)
 	return repo.GetByID(ctx, detailID)
 }
 
+// DetailOrganizationID exposes native AI provider ownership to the shared
+// registry without importing the AI domain into the provider kernel.
+func (ProviderPort) DetailOrganizationID(detail any) (string, bool) {
+	provider, ok := detail.(*domainai.LlmProvider)
+	if !ok || provider == nil {
+		return "", false
+	}
+	return provider.OrganizationID, true
+}
+
 func (ProviderPort) CreateDetail(ctx context.Context, source any, detail any) error {
 	repo, err := aiProviderRepo(source)
 	if err != nil {

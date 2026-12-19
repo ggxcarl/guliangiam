@@ -6,6 +6,7 @@ import (
 
 	"fmt"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -71,12 +72,12 @@ func TestRepository_CreateBatch_ChunksRows(t *testing.T) {
 
 func TestRepository_Update_Success(t *testing.T) {
 	mockDB := &shared.MockDBTX{
-		ExecFn: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-			return pgconn.NewCommandTag("UPDATE 1"), nil
+		QueryRowFn: func(ctx context.Context, sql string, args ...any) pgx.Row {
+			return shared.NewMockRow([]any{int64(1)}, nil)
 		},
 	}
 	repo := NewRepository(mockDB)
-	entity := &domain.WebhookEvent{}
+	entity := &domain.WebhookEvent{Revision: 1}
 	err := repo.Update(context.Background(), entity)
 	require.NoError(t, err)
 }

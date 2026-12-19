@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { useState } from "react";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App, Form } from "antd";
 import { BasicTab, MAX_APPLICATION_LEGAL_TEXT_LENGTH } from "./BasicTab";
@@ -76,6 +76,33 @@ function renderUiCustomizationTab() {
   return render(<Harness />);
 }
 
+function renderUiCustomizationTabWithForm() {
+  let formRef: ReturnType<typeof Form.useForm>[0] | null = null;
+  function Harness() {
+    const [form] = Form.useForm();
+    formRef = form;
+    const [queryClient] = useState(() => new QueryClient());
+    return (
+      <App>
+        <QueryClientProvider client={queryClient}>
+          <Form form={form}>
+            <UiCustomizationTab
+              form={form}
+              entityKey="app-1"
+              onResetToSaved={() => {}}
+              onResetToDefaults={() => {}}
+              onProgrammaticChange={() => {}}
+            />
+          </Form>
+        </QueryClientProvider>
+      </App>
+    );
+  }
+  const utils = render(<Harness />);
+  if (!formRef) throw new Error("form instance not captured");
+  return { form: formRef, ...utils };
+}
+
 describe("访问入口 URL 字段的归属", () => {
   it.each(RELOCATED_LABELS)("%s 在访问入口分区渲染", (label) => {
     renderBasicTab();
@@ -132,5 +159,51 @@ describe("应用品牌字段的归属", () => {
 
   it("品牌字段登记进界面定制字段组（撤销/重做与重置默认覆盖到）", () => {
     expect(UI_CUSTOMIZATION_FIELDS).toEqual(expect.arrayContaining(["logo", "favicon", "title"]));
+  });
+});
+
+/** UI-012：整页 HTML（signinHtml/signupHtml）与其他装饰字段的覆盖/互斥关系必须在管理端可见。 */
+describe("整页 HTML 覆盖提示（UI-012）", () => {
+  it("未填写时展示常驻说明且无警告；填写后升级警告并列出被旁路字段", async () => {
+    const { form } = renderUiCustomizationTabWithForm();
+
+    // 初始：两份字段都是中性说明，页面无 Alert。
+    expect(screen.getByText("application.signinHtmlOverrideHint")).toBeInTheDocument();
+    expect(screen.getByText("application.signupHtmlOverrideHint")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    await act(async () => {
+      form.setFieldsValue({
+        signinHtml: "<div>full page signin</div>",
+        headerHtml: "<nav>h</nav>",
+        customCss: ".x{color:red}",
+      });
+    });
+
+    const alerts = await screen.findAllByRole("alert");
+    expect(alerts).toHaveLength(1);
+    const signinAlert = alerts[0];
+    expect(signinAlert.textContent).toContain("application.signinHtmlOverrideActive");
+    // 已填写的重叠装饰字段被点名（标签在 i18n 桩件下即键名）。
+    expect(signinAlert.textContent).toContain("application.headerHtml");
+    expect(signinAlert.textContent).toContain("application.customCss");
+    expect(signinAlert.textContent).toContain("application.fullPageHtmlOverriddenPrefix");
+    // 注册页字段仍为空 → 保持中性说明，不产生第二个 Alert。
+    expect(screen.getByText("application.signupHtmlOverrideHint")).toBeInTheDocument();
+
+    await act(async () => {
+      form.setFieldsValue({ signupHtml: "<div>full page signup</div>" });
+    });
+    expect(await screen.findAllByRole("alert")).toHaveLength(2);
+    expect(screen.getByText("application.signupHtmlOverrideActive")).toBeInTheDocument();
+  });
+
+  it("整页 HTML 为纯空白时不视为激活", async () => {
+    const { form } = renderUiCustomizationTabWithForm();
+    await act(async () => {
+      form.setFieldsValue({ signinHtml: "   \n\t " });
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByText("application.signinHtmlOverrideHint")).toBeInTheDocument();
   });
 });

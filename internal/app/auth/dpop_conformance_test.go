@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	applicationdomain "github.com/guliangiam/guliangiam/internal/domain/applications"
 	authorizationcodedomain "github.com/guliangiam/guliangiam/internal/domain/authorizationcodes"
 	platformdpop "github.com/guliangiam/guliangiam/internal/platform/dpop"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
@@ -127,6 +128,37 @@ func TestDPoP_ProofWithMatchingHTUValidates(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEmpty(t, result.JKT, "the JWK thumbprint is what binds the token")
 	assert.Equal(t, "jti-1", result.JTI)
+}
+
+func TestAuthorizationCodeDPoP_OptionalStillValidatesSuppliedProof(t *testing.T) {
+	signer := newDPoPTestSigner(t)
+	service := Service{DPoP: platformdpop.NewDPoPValidator()}
+	proof := signer.proof(t, "", dpopTestTokenURL, "jti-optional-proof", time.Now().UTC())
+	app := &applicationdomain.Application{DpopRequired: false}
+	command := ExchangeAuthorizationCodeCommand{DPoPProof: proof, DPoPURL: dpopTestTokenURL}
+
+	binding, err := service.validateAuthorizationCodeDPoP(context.Background(), app, command)
+	require.NoError(t, err)
+	require.NotNil(t, binding)
+	assert.NotEmpty(t, binding.JKT)
+
+	// A malformed supplied proof must not be ignored merely because DPoP is
+	// optional for this application.
+	command.DPoPProof = "not-a-proof"
+	binding, err = service.validateAuthorizationCodeDPoP(context.Background(), app, command)
+	require.Error(t, err)
+	assert.Nil(t, binding)
+}
+
+func TestAuthorizationCodeDPoP_MissingProofFollowsRequiredFlag(t *testing.T) {
+	service := Service{}
+	binding, err := service.validateAuthorizationCodeDPoP(context.Background(), &applicationdomain.Application{DpopRequired: false}, ExchangeAuthorizationCodeCommand{})
+	require.NoError(t, err)
+	assert.Nil(t, binding)
+
+	binding, err = service.validateAuthorizationCodeDPoP(context.Background(), &applicationdomain.Application{DpopRequired: true}, ExchangeAuthorizationCodeCommand{})
+	require.Error(t, err)
+	assert.Nil(t, binding)
 }
 
 // The headline defect: the exchange path passed "" as the proof URL, and

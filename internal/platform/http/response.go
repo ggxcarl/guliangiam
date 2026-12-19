@@ -46,6 +46,44 @@ type ErrorResponse struct {
 // the server log (错误码注册表 §1).
 const InternalErrorMessage = "an internal error occurred"
 
+// ClassifyError selects the application error that determines the client
+// contract. User-provisioning paths sometimes wrap the repository's stable
+// provisioning conflict reasons with WrapInternal("create/update user").
+// Preserve those explicit conflicts so LDAP/syncer/social duplicates do not
+// collapse to 500 or trigger retries. Other 4xx causes stay hidden behind an Internal
+// wrapper: transparently exposing NotFound/Forbidden would change disclosure
+// semantics for unrelated flows. Explicit outer 4xx/5xx decisions and unknown
+// causes remain authoritative.
+func ClassifyError(err error) *apperrors.Error {
+	var direct *apperrors.Error
+	if errors.As(err, &direct) && (direct.Code != apperrors.CodeInternal || direct.HTTPStatus() < 500) {
+		return direct
+	}
+	if direct == nil || direct.Cause == nil {
+		return direct
+	}
+	for current := errors.Unwrap(direct); current != nil; current = errors.Unwrap(current) {
+		var candidate *apperrors.Error
+		if !errors.As(current, &candidate) {
+			break
+		}
+		if candidate == nil || candidate.Code == apperrors.CodeInternal {
+			continue
+		}
+		if candidate.Code == apperrors.CodeConflict || candidate.Code == apperrors.CodeAlreadyExists {
+			switch candidate.Meta["reason"] {
+			case "email_conflict", "username_conflict", "identity_conflict":
+				return candidate
+			}
+		}
+		// Every other explicit decision keeps its pre-existing outer Internal
+		// mapping. Stop at the first such boundary so a deeper email conflict
+		// cannot override an intervening authorization/availability decision.
+		break
+	}
+	return direct
+}
+
 // PresentError builds the canonical error envelope. It lives in platform/http
 // so middleware can emit the same shape without importing the transport layer;
 // presenter.PresentError delegates here.
@@ -54,8 +92,7 @@ func PresentError(err error, requestID, traceID string) ErrorResponse {
 		return ErrorResponse{}
 	}
 
-	var appErr *apperrors.Error
-	if errors.As(err, &appErr) {
+	if appErr := ClassifyError(err); appErr != nil {
 		// Details and Meta deliberately point at the same map: the canonical
 		// field and its deprecated alias must never drift during the
 		// compatibility window.
@@ -116,7 +153,7 @@ func StatusCodeFromError(err error) int {
 	if err == nil {
 		return http.StatusOK
 	}
-	if appErr, ok := err.(*apperrors.Error); ok {
+	if appErr := ClassifyError(err); appErr != nil {
 		return appErr.HTTPStatus()
 	}
 	var withStatus interface{ HTTPStatus() int }

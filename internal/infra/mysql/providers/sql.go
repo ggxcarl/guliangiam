@@ -122,7 +122,7 @@ WHERE (? = '' OR organization_id = ?)
   AND deleted_at IS NULL`
 
 	queryInsertProvider = `
-INSERT INTO ` + btProviders + ` (id, organization_id, name, display_name, category, provider_type, sub_type, method, client_id, client_secret, client_id2, client_secret2, provider_url, auth_url, token_url, user_info_url, callback_url, signing_alg, scopes, idp_entity_id, sso_url, slo_url, metadata, issuer_url, region, host, port, database_type, user_mapping, template, custom_api, custom_header, custom_body, admin, password, app_id, app_secret, agent_id, content_type, sender, receiver, enabled, created_at, updated_at, revision, family, kind, variant) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+INSERT INTO ` + btProviders + ` (id, organization_id, name, display_name, category, provider_type, sub_type, method, client_id, client_secret, client_id2, client_secret2, provider_url, auth_url, token_url, user_info_url, callback_url, signing_alg, scopes, idp_entity_id, sso_url, slo_url, metadata, issuer_url, region, host, port, database_type, user_mapping, template, custom_api, custom_header, custom_body, admin, password, app_id, app_secret, agent_id, content_type, sender, receiver, enabled, created_at, updated_at, revision, family, kind, variant) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
 	// queryUpdateProvider 乐观锁更新。
 	// PG 版 RETURNING revision → MySQL 版拆成两步：UPDATE + SELECT revision
@@ -193,7 +193,8 @@ WHERE id = ?
 UPDATE ` + btProviders + ` SET deleted_at = NOW(), updated_at = NOW()
 WHERE id = ?
   AND (? = '' OR organization_id = ?)
-  AND deleted_at IS NULL`
+  AND deleted_at IS NULL
+  AND enabled = 0`
 )
 
 func buildListProviderConfigsByTypeQuery(count int) string {

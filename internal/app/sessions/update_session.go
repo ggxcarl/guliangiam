@@ -67,11 +67,14 @@ func (s *Service) updateSession(ctx context.Context, cmd UpdateSessionCommand, o
 		}
 
 		session.UpdatedAt = s.Clock.Now()
-		session.Revision++
 
+		// The repository applies the optimistic revision increment itself
+		// (SQL: revision = revision + 1 WHERE revision = $expected); increment
+		// the in-memory aggregate only after the conditional UPDATE succeeds.
 		if err := tx.Sessions().Update(ctx, session); err != nil {
 			return err
 		}
+		session.Revision++
 
 		return s.embedAuditEvent(
 			tx,

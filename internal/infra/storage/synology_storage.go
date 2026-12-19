@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
@@ -204,7 +205,7 @@ func (s *SynologyNASStorage) Get(ctx context.Context, key string) ([]byte, error
 		return nil, apperrors.NewInternalf("synology: download failed with status %d", resp.StatusCode)
 	}
 
-	data, err := io.ReadAll(resp.Body)
+	data, err := httpbody.ReadLimited(resp.Body, objectGetBodyLimit())
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "synology: read download response")
 	}

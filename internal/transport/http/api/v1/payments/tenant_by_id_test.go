@@ -113,6 +113,21 @@ func (r *tenantPaymentRepo) Update(_ context.Context, p *domain.Payment) error {
 	return nil
 }
 
+func (r *tenantPaymentRepo) UpdateExpectedRevision(ctx context.Context, p *domain.Payment) error {
+	return r.Update(ctx, p)
+}
+
+func (r *tenantPaymentRepo) TransitionStateFrom(ctx context.Context, p *domain.Payment, fromState string) (bool, error) {
+	stored, ok := r.payments[p.ID]
+	if !ok || stored.OrganizationID != p.OrganizationID {
+		return false, apperrors.NewNotFound("payment not found")
+	}
+	if stored.State != fromState {
+		return false, nil
+	}
+	return true, r.Update(ctx, p)
+}
+
 func (r *tenantPaymentRepo) Delete(_ context.Context, id, organizationID string) error {
 	r.deleteCalls++
 	p, ok := r.payments[id]
@@ -204,6 +219,10 @@ func (r *tenantRefundsRepo) GetByOutRefundNo(_ context.Context, _, _ string) (*d
 	return nil, apperrors.NewNotFound("refund not found")
 }
 
+func (r *tenantRefundsRepo) GetByOutRefundNoForOrganization(_ context.Context, _, _, _ string) (*domain.Refund, error) {
+	return nil, apperrors.NewNotFound("refund not found")
+}
+
 func (r *tenantRefundsRepo) ListByPayment(_ context.Context, paymentID string) ([]*domain.Refund, error) {
 	var out []*domain.Refund
 	for _, ref := range r.items {
@@ -231,6 +250,9 @@ func (r *tenantRefundsRepo) List(context.Context, string, int, int) ([]*domain.R
 
 func (r *tenantRefundsRepo) Create(context.Context, *domain.Refund) error { return nil }
 func (r *tenantRefundsRepo) Update(context.Context, *domain.Refund) error { return nil }
+func (r *tenantRefundsRepo) TransitionStateFrom(context.Context, *domain.Refund, string) (bool, error) {
+	return true, nil
+}
 
 // ─── tenant-scoped channel config repository ──────────────────────────
 

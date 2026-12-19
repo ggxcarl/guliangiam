@@ -32,6 +32,13 @@ type Repository interface {
 	// DeleteByDeviceCode removes a device auth code by device_code.
 	DeleteByDeviceCode(ctx context.Context, deviceCode string) error
 
+	// ConsumeVerifiedByDeviceCode atomically deletes a verified, unexpired code
+	// for the expected client. A false result means the code was already
+	// consumed, expired or modified; callers must not issue tokens. When called
+	// inside the issuance transaction, the delete commits or rolls back with
+	// the token write.
+	ConsumeVerifiedByDeviceCode(ctx context.Context, deviceCode, clientID string, now time.Time) (bool, error)
+
 	// DeleteByUserCode removes a device auth code by user_code.
 	DeleteByUserCode(ctx context.Context, userCode string) error
 

@@ -219,10 +219,15 @@ func RegisterChiRoutes(router chi.Router, handler Handler) {
 
 		user := r.URL.Query().Get("user")
 		tag := r.URL.Query().Get("tag")
+		actorID := ""
+		if session, ok := authtransport.SessionContextFromContext(r.Context()); ok {
+			actorID = session.UserID
+		}
 
 		// Ignore legacy fullFilePath parameters; the application generates object keys.
 		url, err := handler.Upload(r.Context(), UploadResourceCommand{
 			Owner:    owner,
+			ActorID:  actorID,
 			User:     user,
 			Tag:      tag,
 			FileName: header.Filename,

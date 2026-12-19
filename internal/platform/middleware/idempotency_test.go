@@ -12,6 +12,7 @@ import (
 
 	"github.com/guliangiam/guliangiam/internal/domain/idempotency"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/stretchr/testify/assert"
 )
 
 // stubIdempotencyRepository drives the middleware through the three denial
@@ -54,6 +55,47 @@ func serveIdempotency(repo idempotency.Repository, body io.Reader, requestID str
 	request := httptest.NewRequest(http.MethodPost, "/api/v1/users", body)
 	request.Header.Set(IdempotencyKeyHeader, "0193a7e2-7a3b-700c-9f2a-1b9c0a4d7e99")
 	return serveMiddlewareWithRequestID(handler, request, requestID)
+}
+
+func TestIdempotencyMiddleware_ExposesValidatedKeyToDownstream(t *testing.T) {
+	repo := &stubIdempotencyRepository{acquired: true}
+	var got string
+	handler := IdempotencyMiddleware(repo, func(context.Context) (string, string) { return "org-1", "user-1" })(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got = IdempotencyKeyFromContext(r.Context())
+			w.WriteHeader(http.StatusOK)
+		}))
+	const key = "0193a7e2-7a3b-700c-9f2a-1b9c0a4d7e99"
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/payments/pay-1/refund", strings.NewReader(`{"amount":20}`))
+	req.Header.Set(IdempotencyKeyHeader, key)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	assert.Equal(t, http.StatusOK, rec.Code)
+	assert.Equal(t, key, got)
+}
+
+func TestIdempotencyMiddleware_ExemptCallbackSkipsClientKeyGate(t *testing.T) {
+	repo := &stubIdempotencyRepository{}
+	var nextCalls int
+	handler := IdempotencyMiddleware(repo, func(context.Context) (string, string) { return "", "" },
+		func(r *http.Request) bool { return r.URL.Path == "/api/v1/payments/notify/stripe" })(
+		http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			nextCalls++
+			w.WriteHeader(http.StatusOK)
+		}))
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/payments/notify/stripe", strings.NewReader("provider-body"))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || nextCalls != 1 || repo.acquireCalls != 0 {
+		t.Fatalf("exempt callback status/next/acquire = %d/%d/%d", rec.Code, nextCalls, repo.acquireCalls)
+	}
+
+	protected := httptest.NewRequest(http.MethodPost, "/api/v1/payments/stripe/refund", http.NoBody)
+	protectedRec := httptest.NewRecorder()
+	handler.ServeHTTP(protectedRec, protected)
+	if protectedRec.Code != http.StatusPreconditionRequired || nextCalls != 1 {
+		t.Fatalf("sibling write must keep idempotency gate: status=%d next=%d", protectedRec.Code, nextCalls)
+	}
 }
 
 func TestIdempotencyMiddleware_UnreadableBodyCanonicalEnvelope(t *testing.T) {

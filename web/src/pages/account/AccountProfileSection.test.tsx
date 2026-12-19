@@ -6,6 +6,7 @@ import { Form } from "antd";
 import { AccountProfileSection } from "./AccountProfileSection";
 import type { UserDetail, UpdateUserProfilePayload } from "@/shared/api/iam/user-types";
 import type { AuthAccountContext } from "@/shared/api/iam/auth";
+import { HttpError } from "@/shared/api/http";
 import { createTestWrapper } from "../../test-utils/render";
 
 // ─────────────────────────────────────────────
@@ -142,11 +143,15 @@ function TestWrapper({
   hasAccount = true,
   user = mockUser,
   mutationOverrides,
+  accountItemsError = false,
+  onRetryAccountItems,
 }: {
   account?: AuthAccountContext | undefined;
   hasAccount?: boolean;
   user?: UserDetail | undefined;
   mutationOverrides?: Record<string, unknown>;
+  accountItemsError?: boolean;
+  onRetryAccountItems?: () => void;
 }) {
   const [form] = Form.useForm();
   const mutation = createMockMutation(mutationOverrides);
@@ -157,6 +162,8 @@ function TestWrapper({
       user={user}
       profileForm={form}
       updateProfileMutation={mutation}
+      accountItemsError={accountItemsError}
+      onRetryAccountItems={onRetryAccountItems}
     />
   );
 }
@@ -329,6 +336,21 @@ describe("AccountProfileSection", () => {
     });
   });
 
+  it("keeps profile fields read-only and offers retry when account rules fail to load", async () => {
+    const onRetry = vi.fn<() => void>();
+    render(<TestWrapper accountItemsError onRetryAccountItems={onRetry} />, {
+      wrapper: createWrapper(),
+    });
+
+    expect(screen.getByText("loadFailed")).toBeInTheDocument();
+    expect(screen.getByLabelText("account.displayName")).toBeDisabled();
+    expect(screen.getByLabelText("user.bio")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "account.saveChanges" })).toBeDisabled();
+    const retry = screen.getByRole("button", { name: "retry" });
+    await userEvent.click(retry);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
   describe("form validation", () => {
     it("displayName is required", async () => {
       const user = userEvent.setup();
@@ -485,6 +507,94 @@ describe("AccountProfileSection", () => {
     const payload = mutateAsync.mock.calls[0][0] as UpdateUserProfilePayload;
     expect(payload).not.toHaveProperty("countryCode");
   });
+
+  it("populates and submits homepage/education shared with the admin profile", async () => {
+    const user = userEvent.setup();
+    const mutateAsync = vi.fn<(...args: unknown[]) => Promise<unknown>>(async () => undefined);
+    const profileUser = {
+      ...mockUser,
+      profile: {
+        ...mockUser.profile,
+        homepage: "https://example.com/me",
+        education: "Example University",
+        language: "zh-CN",
+      },
+    };
+    render(<TestWrapper user={profileUser} mutationOverrides={{ mutateAsync }} />, {
+      wrapper: createWrapper(),
+    });
+
+    const homepage = await screen.findByRole("textbox", { name: /user\.homepage/i });
+    const education = screen.getByRole("textbox", { name: /user\.education/i });
+    await waitFor(() => {
+      expect(homepage).toHaveValue("https://example.com/me");
+      expect(education).toHaveValue("Example University");
+    });
+
+    await user.clear(education);
+    await user.type(education, "Updated University");
+    fireEvent.click(screen.getByRole("button", { name: /account\.saveChanges/i }));
+
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+    const payload = mutateAsync.mock.calls[0][0] as UpdateUserProfilePayload;
+    expect(payload.homepage).toBe("https://example.com/me");
+    expect(payload.education).toBe("Updated University");
+    expect(payload.language).toBe("zh-CN");
+    expect(payload.email).toBeUndefined();
+    expect(payload.phone).toBeUndefined();
+  });
+
+  it("preserves an unparseable legacy birthday instead of converting it to an empty value", async () => {
+    const mutateAsync = vi
+      .fn<(...args: unknown[]) => Promise<unknown>>()
+      .mockRejectedValue(new HttpError(422, {}, "invalid birthday"));
+    const legacyUser = {
+      ...mockUser,
+      profile: { ...mockUser.profile, birthday: "not-a-date" },
+    };
+    render(<TestWrapper user={legacyUser} mutationOverrides={{ mutateAsync }} />, {
+      wrapper: createWrapper(),
+    });
+
+    const birthday = await screen.findByLabelText(/account\.birthday|user\.birthday/i);
+    await waitFor(() => expect(birthday).toHaveValue("not-a-date"));
+    fireEvent.click(screen.getByRole("button", { name: /account\.saveChanges/i }));
+
+    await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+    const payload = mutateAsync.mock.calls[0][0] as UpdateUserProfilePayload;
+    expect(payload.birthday).toBe("not-a-date");
+  });
+
+  it.each([422, 409, 412, 403])(
+    "keeps self-service profile input after HTTP %i",
+    async (status) => {
+      const user = userEvent.setup();
+      const rejection = new HttpError(status, {}, "profile rejected");
+      if (status === 422) rejection.details = { field: "displayName" };
+      const mutateAsync = vi
+        .fn<(...args: unknown[]) => Promise<unknown>>()
+        .mockRejectedValue(rejection);
+      render(<TestWrapper mutationOverrides={{ mutateAsync }} />, {
+        wrapper: createWrapper(),
+      });
+      const displayName = await screen.findByLabelText(/account\.displayName/i);
+      await user.clear(displayName);
+      await user.type(displayName, "Unsaved Self Name");
+      await user.click(screen.getByRole("button", { name: /account\.saveChanges/i }));
+
+      await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+      expect(screen.getByLabelText(/account\.displayName/i)).toHaveValue("Unsaved Self Name");
+      await waitFor(() => {
+        const hasFieldError = Boolean(
+          screen
+            .getByLabelText(/account\.displayName/i)
+            .closest(".ant-form-item")
+            ?.classList.contains("ant-form-item-has-error"),
+        );
+        expect(hasFieldError).toBe(status === 422);
+      });
+    },
+  );
 
   describe("phone normalization", () => {
     it("submits E.164 phone with ISO country code", async () => {

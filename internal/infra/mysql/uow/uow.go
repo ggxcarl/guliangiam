@@ -22,6 +22,7 @@ import (
 	mysqlcerts "github.com/guliangiam/guliangiam/internal/infra/mysql/certs"
 	mysqlconsents "github.com/guliangiam/guliangiam/internal/infra/mysql/consents"
 	mysqlcoupons "github.com/guliangiam/guliangiam/internal/infra/mysql/coupons"
+	mysqlcrosstenantops "github.com/guliangiam/guliangiam/internal/infra/mysql/crosstenantops"
 	mysqldeviceauthcodes "github.com/guliangiam/guliangiam/internal/infra/mysql/deviceauthcodes"
 	mysqlenforcers "github.com/guliangiam/guliangiam/internal/infra/mysql/enforcers"
 	mysqlentries "github.com/guliangiam/guliangiam/internal/infra/mysql/entries"
@@ -50,6 +51,7 @@ import (
 	mysqlpayments "github.com/guliangiam/guliangiam/internal/infra/mysql/payments"
 	mysqlpermissions "github.com/guliangiam/guliangiam/internal/infra/mysql/permissions"
 	mysqlplans "github.com/guliangiam/guliangiam/internal/infra/mysql/plans"
+	mysqlplatformadmins "github.com/guliangiam/guliangiam/internal/infra/mysql/platform_admins"
 	mysqlpricings "github.com/guliangiam/guliangiam/internal/infra/mysql/pricings"
 	mysqlproducts "github.com/guliangiam/guliangiam/internal/infra/mysql/products"
 	mysqlproviders "github.com/guliangiam/guliangiam/internal/infra/mysql/providers"
@@ -218,21 +220,16 @@ func (u UnitOfWork) Plans() plans.Repository {
 	return mysqlplans.NewRepository(u.db)
 }
 
-// PlatformAdmins / PlatformAdminScopes / CrossTenantOps — mysql 后端暂不实现。
-// platform_admins + platform_admin_scopes 表依赖 Postgres RLS + SECURITY DEFINER
-// 函数（is_super_admin() / current_platform_admin_scopes()），
-// mysql 后端需要迁移至其他授权机制。返回 notImplemented repo 防止 panic。
-
 func (u UnitOfWork) PlatformAdmins() platformadmins.PlatformAdminRepository {
-	return notImplementedPlatformAdminRepo{}
+	return mysqlplatformadmins.NewRepository(u.db)
 }
 
 func (u UnitOfWork) PlatformAdminScopes() platformadmins.PlatformAdminScopeRepository {
-	return notImplementedPlatformAdminScopeRepo{}
+	return mysqlplatformadmins.NewScopeRepository(u.db)
 }
 
 func (u UnitOfWork) CrossTenantOps() crosstenantops.TicketRepository {
-	return notImplementedCrossTenantOpsRepo{}
+	return mysqlcrosstenantops.NewRepository(u.db)
 }
 
 func (u UnitOfWork) Pricings() pricings.Repository {
@@ -311,6 +308,27 @@ func (u UnitOfWork) Webhooks() webhooks.Repository {
 
 func (u UnitOfWork) Users() users.Repository { return mysqlusers.NewRepository(u.db) }
 
+// UserRoleBindingSnapshot returns current bindings and lifecycle-owned role
+// IDs for the effective-permissions read model.
+func (u UnitOfWork) UserRoleBindingSnapshot(ctx context.Context, userID string) ([]users.UserRoleBinding, []string, error) {
+	repo := mysqlusers.NewRepository(u.db)
+	bindings, err := repo.ListRoleBindingsByUser(ctx, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	jitRoleIDs, err := repo.ListJITRoleBindingIDs(ctx, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return bindings, jitRoleIDs, nil
+}
+
+// LockUserRoleBindings serializes ordinary role replacement and IGA JIT
+// grant/reclaim on the same user aggregate row inside the active transaction.
+func (u UnitOfWork) LockUserRoleBindings(ctx context.Context, userID string) error {
+	return mysqlusers.NewRepository(u.db).LockByID(ctx, userID)
+}
+
 // TrustedDevices 与 Postgres 版一致：只暴露在具体 UoW 上，app 层用窄类型断言访问，
 // 不向共享 domain UoW 接口扩散可选仓储。
 func (u UnitOfWork) TrustedDevices() trusteddevices.Repository {
@@ -385,93 +403,6 @@ func (notImplementedTenantsRepo) PrimaryRegion(ctx context.Context) (*tenantinst
 	return nil, notImplementedTenantsRepo{}.notImpl()
 }
 
-// PlatformAdminRepository — MySQL 无 RLS，平台管理员 CRUD 未实现。
-type notImplementedPlatformAdminRepo struct{}
-
-func (notImplementedPlatformAdminRepo) notImpl() error {
-	return apperrors.NewUnimplemented("PlatformAdminRepository 在 MySQL 驱动上尚未实现（依赖 Postgres RLS）")
-}
-
-func (notImplementedPlatformAdminRepo) GetByID(ctx context.Context, id string) (*platformadmins.PlatformAdmin, error) {
-	return nil, notImplementedPlatformAdminRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminRepo) GetByUserID(ctx context.Context, userID string) (*platformadmins.PlatformAdmin, error) {
-	return nil, notImplementedPlatformAdminRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminRepo) List(ctx context.Context, opts platformadmins.ListOptions) ([]*platformadmins.PlatformAdmin, int64, error) {
-	return nil, 0, notImplementedPlatformAdminRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminRepo) Create(ctx context.Context, admin *platformadmins.PlatformAdmin) error {
-	return notImplementedPlatformAdminRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminRepo) Update(ctx context.Context, admin *platformadmins.PlatformAdmin) error {
-	return notImplementedPlatformAdminRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminRepo) SetActive(ctx context.Context, id string, active bool) error {
-	return notImplementedPlatformAdminRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminRepo) Delete(ctx context.Context, id string) error {
-	return notImplementedPlatformAdminRepo{}.notImpl()
-}
-
-// PlatformAdminScopeRepository — MySQL 无 RLS + SECURITY DEFINER。
-type notImplementedPlatformAdminScopeRepo struct{}
-
-func (notImplementedPlatformAdminScopeRepo) notImpl() error {
-	return apperrors.NewUnimplemented("PlatformAdminScopeRepository 在 MySQL 驱动上尚未实现（依赖 Postgres RLS + SECURITY DEFINER）")
-}
-
-func (notImplementedPlatformAdminScopeRepo) GetByID(ctx context.Context, id string) (*platformadmins.PlatformAdminScope, error) {
-	return nil, notImplementedPlatformAdminScopeRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminScopeRepo) ListByPlatformAdmin(ctx context.Context, adminID string, opts platformadmins.ScopeListOptions) ([]*platformadmins.PlatformAdminScope, error) {
-	return nil, notImplementedPlatformAdminScopeRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminScopeRepo) Create(ctx context.Context, scope *platformadmins.PlatformAdminScope) error {
-	return notImplementedPlatformAdminScopeRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminScopeRepo) Approve(ctx context.Context, scopeID, approverID string) error {
-	return notImplementedPlatformAdminScopeRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminScopeRepo) Delete(ctx context.Context, id string) error {
-	return notImplementedPlatformAdminScopeRepo{}.notImpl()
-}
-func (notImplementedPlatformAdminScopeRepo) HasActiveScopeForTenant(ctx context.Context, adminID, tenantID string) (bool, error) {
-	return false, notImplementedPlatformAdminScopeRepo{}.notImpl()
-}
-
-// TicketRepository — 跨租户操作票依赖 RLS。
-type notImplementedCrossTenantOpsRepo struct{}
-
-func (notImplementedCrossTenantOpsRepo) notImpl() error {
-	return apperrors.NewUnimplemented("CrossTenantOps TicketRepository 在 MySQL 驱动上尚未实现（依赖 Postgres RLS）")
-}
-
-func (notImplementedCrossTenantOpsRepo) HasApprovedTicket(ctx context.Context, actorUserID, targetTenant, resourceType, action string) (bool, error) {
-	return false, notImplementedCrossTenantOpsRepo{}.notImpl()
-}
-func (notImplementedCrossTenantOpsRepo) GetByID(ctx context.Context, id string) (*crosstenantops.Ticket, error) {
-	return nil, notImplementedCrossTenantOpsRepo{}.notImpl()
-}
-func (notImplementedCrossTenantOpsRepo) Create(ctx context.Context, ticket *crosstenantops.Ticket) error {
-	return notImplementedCrossTenantOpsRepo{}.notImpl()
-}
-func (notImplementedCrossTenantOpsRepo) Approve(ctx context.Context, ticketID, approverPlatformAdminID string) error {
-	return notImplementedCrossTenantOpsRepo{}.notImpl()
-}
-func (notImplementedCrossTenantOpsRepo) Reject(ctx context.Context, ticketID, reason string) error {
-	return notImplementedCrossTenantOpsRepo{}.notImpl()
-}
-func (notImplementedCrossTenantOpsRepo) MarkUsed(ctx context.Context, ticketID string) error {
-	return notImplementedCrossTenantOpsRepo{}.notImpl()
-}
-func (notImplementedCrossTenantOpsRepo) ListByActor(ctx context.Context, actorUserID, status string) ([]*crosstenantops.Ticket, error) {
-	return nil, notImplementedCrossTenantOpsRepo{}.notImpl()
-}
-func (notImplementedCrossTenantOpsRepo) ListByScope(ctx context.Context, scopeID string) ([]*crosstenantops.Ticket, error) {
-	return nil, notImplementedCrossTenantOpsRepo{}.notImpl()
-}
-
 func (u UnitOfWork) Risk() risk.Repository {
 	return mysqlrisk.NewRepository(u.db)
 }
@@ -494,6 +425,20 @@ func (u UnitOfWork) Workload() workloaddomain.Repository {
 
 func (u UnitOfWork) IGA() igadomain.Repository {
 	return mysqliga.NewRepository(u.db)
+}
+
+// LockOrganizationForRoleMutations serializes role deletion and JIT grant
+// creation through the same organization row lock.
+func (u UnitOfWork) LockOrganizationForRoleMutations(ctx context.Context, organizationID string) error {
+	return mysqlroles.NewRepository(u.db).LockOrganizationForRoleMutations(ctx, organizationID)
+}
+
+// CountActiveJITGrantsForRole prevents role deletion from cascading away the
+// lifecycle row before its JIT policy and privileged sessions are reclaimed.
+func (u UnitOfWork) CountActiveJITGrantsForRole(ctx context.Context, organizationID, roleID string) (int64, error) {
+	var count int64
+	err := u.db.QueryRowContext(ctx, "SELECT count(*) FROM access_lifecycle WHERE organization_id=? AND role_id=? AND status='active'", organizationID, roleID).Scan(&count)
+	return count, err
 }
 
 func (u UnitOfWork) McpServers() mcpservers.Repository {

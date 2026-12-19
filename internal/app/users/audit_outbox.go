@@ -6,6 +6,7 @@ import (
 	"context"
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	"github.com/guliangiam/guliangiam/internal/platform/actorctx"
 	audit "github.com/guliangiam/guliangiam/internal/platform/outbox/providers/audit"
 )
 
@@ -17,6 +18,9 @@ func (s *Service) embedAuditEvent(
 	aggregateType, eventType string,
 	payload map[string]any,
 ) error {
+	if actorID == "" {
+		actorID = actorctx.FromContext(ctx)
+	}
 	return audit.EmbedAuditEvent(
 		s.Clock, tx, ctx,
 		"", "", "", "", "",

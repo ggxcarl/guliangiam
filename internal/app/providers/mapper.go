@@ -102,7 +102,7 @@ func toDetail(provider *domain.Provider) *ProviderDetail {
 		UserMapping:                 provider.UserMapping,
 		Template:                    provider.Template,
 		CustomApi:                   provider.CustomApi,
-		CustomHeader:                provider.CustomHeader,
+		CustomHeader:                maskProviderCustomHeaders(provider.CustomHeader),
 		CustomBody:                  provider.CustomBody,
 		Admin:                       provider.Admin,
 		PasswordSet:                 provider.Password != "",
@@ -117,7 +117,7 @@ func toDetail(provider *domain.Provider) *ProviderDetail {
 		EmailRegex:                  provider.EmailRegex,
 		EnablePkce:                  provider.EnablePkce,
 		EnableProxy:                 provider.EnableProxy,
-		HttpHeaders:                 provider.HttpHeaders,
+		HttpHeaders:                 maskedProviderHTTPHeaders(provider.HttpHeaders),
 		RequireMessageAuthenticator: provider.RequireMessageAuthenticator,
 		EnableSignAuthnRequest:      provider.EnableSignAuthnRequest,
 		CustomLogoutUrl:             provider.CustomLogoutUrl,
@@ -144,8 +144,12 @@ func toConfigDetail(config *domain.ProviderConfig) *ProviderConfigDetail {
 	return &ProviderConfigDetail{
 		ProviderID: config.ProviderID,
 		ConfigType: config.ConfigType,
-		Config:     config.Config,
-		UpdatedAt:  config.UpdatedAt,
+		// Generic provider config is a JSON bag consumed by legacy strategies.
+		// It may contain RADIUS shared secrets, webhook tokens or API keys that
+		// have no dedicated Set/Masked DTO fields; never echo them in plaintext.
+		// Non-secret keys (including idvSceneId) remain editable and readable.
+		Config:    sanitizeConfig(config.Config),
+		UpdatedAt: config.UpdatedAt,
 	}
 }
 

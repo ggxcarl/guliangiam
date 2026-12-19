@@ -243,6 +243,40 @@ func TestResolveAuthorizeContext_ValidContext_Succeeds(t *testing.T) {
 	assert.ElementsMatch(t, []string{"openid", "profile"}, scopes)
 }
 
+func TestResolveAuthorizeContext_CurrentSigninStateIsEnforced(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		org  *orgdomain.Organization
+		user *userdomain.User
+		app  *applicationdomain.Application
+	}{
+		{name: "organization disabled", org: &orgdomain.Organization{ID: "org-1", DisableSignin: true}, user: &userdomain.User{}},
+		{name: "user disabled", org: &orgdomain.Organization{ID: "org-1"}, user: &userdomain.User{Status: "disabled"}},
+		{name: "user forbidden", org: &orgdomain.Organization{ID: "org-1"}, user: &userdomain.User{IsForbidden: true}},
+		{name: "application disabled", org: &orgdomain.Organization{ID: "org-1"}, user: &userdomain.User{}, app: &applicationdomain.Application{DisableSignin: true}},
+		{name: "application inactive", org: &orgdomain.Organization{ID: "org-1"}, user: &userdomain.User{}, app: &applicationdomain.Application{Status: "inactive"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			app := tc.app
+			if app == nil {
+				app = &applicationdomain.Application{}
+			}
+			app.OrganizationID = "org-1"
+			app.RedirectURIs = []string{"https://app.example.com/callback"}
+			app.GrantTypes = []string{"authorization_code"}
+			svc := newAuthorizeTestSvc(runResolveSetup(ctrl, resolveAuthorizeSetup{
+				Org: tc.org, User: tc.user, App: app,
+			}))
+			_, _, _, _, err := svc.resolveAuthorizeContext(context.Background(), AuthorizeCommand{
+				OrganizationSlug: "acme", Username: "alice", ClientID: "client-abc",
+				RedirectURI: "https://app.example.com/callback",
+			})
+			require.Error(t, err)
+		})
+	}
+}
+
 // ═══════════════════════════════════════════════════════════════════════
 // Authorize — 仅早返回路径（避免 WithinTransaction + AuthorizationCodes）
 // ═══════════════════════════════════════════════════════════════════════

@@ -19,6 +19,7 @@ func (s Service) NotifyPayment(ctx context.Context, id, state, message, outOrder
 		if p.State != domain.StateCreated {
 			return apperrors.NewInvalidArgument("payment is not in created state")
 		}
+		fromState := p.State
 		if err := p.TransitionTo(state); err != nil {
 			return err
 		}
@@ -26,8 +27,12 @@ func (s Service) NotifyPayment(ctx context.Context, id, state, message, outOrder
 		p.OutOrderId = outOrderId
 		p.UpdatedAt = s.Clock.Now()
 		p.Revision++
-		if err := tx.Payments().Update(ctx, p); err != nil {
+		changed, err := tx.Payments().TransitionStateFrom(ctx, p, fromState)
+		if err != nil {
 			return err
+		}
+		if !changed {
+			return apperrors.NewConflict("payment state changed concurrently")
 		}
 
 		if err := s.embedAuditEvent(

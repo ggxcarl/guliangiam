@@ -42,12 +42,30 @@ func (r *stepUpTestSessionRepository) GetByIDForOrganization(_ context.Context, 
 	if !ok || session.OrganizationID != organizationID {
 		return nil, apperrors.NewNotFound("session not found")
 	}
-	return session, nil
+	// Real repositories scan into a fresh struct; return a clone so the
+	// service's in-memory revision mirror cannot alias the stored row.
+	cloned := *session
+	return &cloned, nil
 }
 
 func (r *stepUpTestSessionRepository) Update(_ context.Context, session *sessiondomain.Session) error {
+	// Mirror the PostgreSQL/MySQL repository contract: the conditional UPDATE
+	// increments revision in SQL and matches the revision loaded from the row;
+	// a caller that pre-increments sends the wrong expected value and must see
+	// a conflict (this is the SEC-INFO-004 L6 regression).
+	stored, ok := r.sessions[session.ID]
+	if !ok {
+		return apperrors.NewNotFound("session not found")
+	}
+	if stored.Revision != session.Revision {
+		return apperrors.NewConflict("session revision conflict or already revoked")
+	}
 	cloned := *session
 	r.updated = append(r.updated, &cloned)
+	stored.Revision = session.Revision + 1
+	stored.AssuranceLevel = session.AssuranceLevel
+	stored.SessionState = session.SessionState
+	stored.UpdatedAt = session.UpdatedAt
 	return nil
 }
 
@@ -288,6 +306,48 @@ func TestFinishStepUpRejectsMissingTotp(t *testing.T) {
 	assert.Equal(t, "totp is not configured", appErr.Message)
 }
 
+func TestFinishStepUpRejectsDisabledOrUnverifiedTotp(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		methods []userdomain.UserMfaMethod
+	}{
+		{name: "method row missing", methods: nil},
+		{name: "disabled", methods: []userdomain.UserMfaMethod{{MethodType: mfaTypeTotp, Enabled: false, Verified: true}}},
+		{name: "unverified", methods: []userdomain.UserMfaMethod{{MethodType: mfaTypeTotp, Enabled: true, Verified: false}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			challengeRepo := &loginTestChallengeRepository{items: map[string]*mfachallengedomain.Challenge{
+				"challenge-1": {
+					ID: "challenge-1", OrganizationID: "org-1", UserID: "user-1",
+					State: mfachallengedomain.StatePending, MethodType: StepUpMethodType,
+					Metadata: map[string]any{
+						StepUpMetadataSessionID: "sess-1", StepUpMetadataOperationScope: "sessions:write",
+					},
+					ExpiresAt: stepUpTestNow.Add(StepUpChallengeTTL),
+				},
+			}}
+			userRepo := &loginTestUserRepository{users: map[string]*userdomain.User{
+				"user-1": {
+					ID: "user-1", OrganizationID: "org-1", Revision: 1,
+					TotpSecret: "JBSWY3DPEHPK3PXP", MfaMethods: tc.methods,
+				},
+			}}
+			uow := &stepUpTestUnitOfWork{loginTestUnitOfWork: &loginTestUnitOfWork{userRepo: userRepo, challengeRepo: challengeRepo}}
+			service := newStepUpTestService(uow)
+			_, err := service.FinishStepUp(context.Background(), StepUpFinishCommand{
+				OrganizationID: "org-1", UserID: "user-1", SessionID: "sess-1",
+				ChallengeID: "challenge-1", OperationScope: "sessions:write", Passcode: "123456",
+			})
+			require.Error(t, err)
+			var appErr *apperrors.Error
+			require.True(t, errors.As(err, &appErr))
+			assert.Equal(t, apperrors.CodeUnprocessableEntity, appErr.Code)
+			assert.Equal(t, "totp is not configured", appErr.Message)
+			assert.Equal(t, mfachallengedomain.StatePending, challengeRepo.items["challenge-1"].State)
+		})
+	}
+}
+
 func TestFinishStepUpElevatesOnlyCurrentSession(t *testing.T) {
 	const secret = "JBSWY3DPEHPK3PXP"
 	passcode, err := totp.GenerateCode(secret, stepUpTestNow)
@@ -353,10 +413,14 @@ func TestFinishStepUpElevatesOnlyCurrentSession(t *testing.T) {
 	assert.Equal(t, stepUpTestNow, result.ElevatedAt)
 
 	// Only the current session is updated, and it carries AAL2 afterwards.
+	// The Update call receives the loaded (old) revision because the repository
+	// performs revision+1 in SQL; the stored row then reflects revision 2.
 	require.Len(t, sessionRepo.updated, 1)
 	assert.Equal(t, "sess-1", sessionRepo.updated[0].ID)
 	assert.Equal(t, sessiondomain.AssuranceLevelAAL2, sessionRepo.updated[0].AssuranceLevel)
-	assert.Equal(t, int64(2), sessionRepo.updated[0].Revision)
+	assert.Equal(t, int64(1), sessionRepo.updated[0].Revision)
+	assert.Equal(t, int64(2), sessionRepo.sessions["sess-1"].Revision)
+	assert.Equal(t, sessiondomain.AssuranceLevelAAL2, sessionRepo.sessions["sess-1"].AssuranceLevel)
 	assert.Equal(t, sessiondomain.AssuranceLevelAAL1, sessionRepo.sessions["sess-2"].AssuranceLevel)
 	assert.Equal(t, int64(1), sessionRepo.sessions["sess-2"].Revision)
 

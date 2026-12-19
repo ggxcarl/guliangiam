@@ -44,9 +44,12 @@ JOIN ` + "`applications`" + ` a ON a.id = s.application_id
 WHERE c.token_hash = ?`
 
 	queryGetSessionActivity = `
-SELECT id, session_state, expires_at, revoked_at, last_seen_at, revision
-FROM ` + "`sessions`" + `
-WHERE id = ?`
+SELECT s.id, s.user_id, u.organization_id, s.session_state, s.expires_at,
+       s.revoked_at, s.last_seen_at, s.revision, s.is_privileged,
+       COALESCE(s.lifecycle_id, ''), COALESCE(s.ticket_id, '')
+FROM ` + "`sessions`" + ` s
+JOIN ` + "`users`" + ` u ON u.id = s.user_id
+WHERE s.id = ?`
 
 	queryInsertSessionCredential = `
 INSERT INTO ` + "`session_credentials`" + ` (session_id, token_hash, hash_version)

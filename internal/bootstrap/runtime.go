@@ -69,7 +69,9 @@ import (
 	aigatewaydomain "github.com/guliangiam/guliangiam/internal/domain/aigateway"
 	domainauth "github.com/guliangiam/guliangiam/internal/domain/auth"
 	domainidem "github.com/guliangiam/guliangiam/internal/domain/idempotency"
+	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	domainradius "github.com/guliangiam/guliangiam/internal/domain/radius"
+	"github.com/guliangiam/guliangiam/internal/infra/cache"
 	"github.com/guliangiam/guliangiam/internal/infra/captcha"
 	"github.com/guliangiam/guliangiam/internal/infra/casbin"
 	"github.com/guliangiam/guliangiam/internal/infra/jwt"
@@ -380,6 +382,26 @@ type LifecycleConfig struct {
 	FederationJWKSCache interface{ Close() }
 }
 
+type adminFlagOrganizationReader struct {
+	repo orgdomain.Repository
+}
+
+func (r adminFlagOrganizationReader) GetByID(ctx context.Context, id string) (*usertransport.AdminFlagOrganization, error) {
+	organization, err := r.repo.GetByID(ctx, id)
+	if err != nil || organization == nil {
+		return nil, err
+	}
+	return &usertransport.AdminFlagOrganization{ID: organization.ID, Slug: organization.Slug}, nil
+}
+
+func (r adminFlagOrganizationReader) GetBySlug(ctx context.Context, slug string) (*usertransport.AdminFlagOrganization, error) {
+	organization, err := r.repo.GetBySlug(ctx, slug)
+	if err != nil || organization == nil {
+		return nil, err
+	}
+	return &usertransport.AdminFlagOrganization{ID: organization.ID, Slug: organization.Slug}, nil
+}
+
 // Runtime is the top-level application runtime, composing sub-structures by responsibility.
 type Runtime struct {
 	DB         DBConfig
@@ -483,7 +505,8 @@ func NewRuntime(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, driver
 	var services AppServices
 	var infraDeps domainInfraDeps
 	var pushNotifier deferredPushNotifier
-	outbox := wireOutboxDeps(workersCtx, pool, mysqlDB, driver, unitOfWork, pushNotifier.load)
+	casbinManager := casbin.NewManager(newCasbinPolicyStore(pool, mysqlDB, driver))
+	outbox := wireOutboxDeps(workersCtx, pool, mysqlDB, driver, unitOfWork, casbinManager, pushNotifier.load)
 	outboxWorker := outbox.OutboxWorker
 	idempotencyRepo := outbox.Idempotency
 	outboxRepo := outbox.OutboxRepo
@@ -492,8 +515,15 @@ func NewRuntime(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, driver
 
 	// ── 领域 service 装配（wire_domains.go）──
 	// 返回完整 AppServices；clock/uuid 在本函数构造并供后续 wire_*.go 复用
-	services, infraDeps = wireDomains(mysqlDB, driver, pool, unitOfWork, outboxRepo, workersCtx, sessionCache)
-	casbinManager := infraDeps.Casbin
+	services, infraDeps = wireDomains(mysqlDB, driver, pool, unitOfWork, outboxRepo, workersCtx, sessionCache, casbinManager)
+	// Outbox was wired before domain services; connect the worker's derived
+	// permission-cache invalidation to the same auth service used by HTTP.
+	outbox.RoleProjectionHandler.PermissionCacheInvalidator = &services.AuthService
+	services.UserService.PermissionCacheInvalidator = &services.AuthService
+	if provider, ok := sessionCache.(interface{ RedisClient() *redis.Client }); ok {
+		services.AuthService.PermissionCacheBus = cache.NewRedisPermissionCacheBus(provider.RedisClient())
+	}
+	services.AuthService.StartPermissionCacheInvalidationSubscriber(workersCtx)
 	storageProvider := infraDeps.Storage
 	principalResolver := infraDeps.PrincipalResolver
 	scopeAuthorizer := infraDeps.ScopeAuthorizer
@@ -542,7 +572,10 @@ func NewRuntime(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, driver
 	sessionCleanupStopCh := startSessionCleanup(services.AuthService, services.SessionService, idempotencyRepo)
 
 	// ── Commerce domain workers + ldapSync（已在 wire_commerce_workers.go）──
-	commerce := wireCommerceWorkers(pool, unitOfWork, clockProvider, uuidGenerator, workersCtx)
+	// Charge/refund transport and refund recovery share one registry so a
+	// configured provider is not silently absent from background queries.
+	paymentGatewayRegistry := InitGatewayRegistry()
+	commerce := wireCommerceWorkers(pool, mysqlDB, unitOfWork, clockProvider, uuidGenerator, workersCtx, paymentGatewayRegistry)
 	meteringAggregateWorker := commerce.MeteringAggregate
 	paymentsReconService := commerce.PaymentsRecon
 	paymentsChannelConfigService := commerce.PaymentsChannelConfig
@@ -571,6 +604,7 @@ func NewRuntime(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, driver
 	// 用户详情页的「当前联系方式验证」复用同一条真实发送/校验链路；
 	// 适配器放在 bootstrap，避免 app/users 直接 import app/verifications。
 	services.UserService.ContactVerification = newContactVerificationAdapter(&verificationService)
+	services.UserService.MfaSetupCodeSender = contactVerificationAdapter{service: &verificationService}
 	captchaFactory := authDeps.Captcha
 	notificationFactory := authDeps.Notification
 	notificationWorker := authDeps.NotificationWorker
@@ -593,10 +627,16 @@ func NewRuntime(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, driver
 		ldapSyncService,
 		paymentsReconService, paymentsChannelConfigService,
 		paymentsAttemptsRepo, paymentsRefundsRepo, paymentsCallbackReceiptsRepo,
+		commerce.PaymentsRepo, commerce.PaymentsChannelConfigs,
 		rebacRepo, rebacEngine, rebacService, uuidGenerator,
 		riskService, actionsService, meteringService, igaService, workloadService, webhookeventsService, idvStoreService,
-		scopeAuthorizer, unitOfWork,
+		scopeAuthorizer, unitOfWork, paymentGatewayRegistry,
 	)
+	// Field-level is_admin decisions share the route-level Casbin/JIT PDP.
+	// The organization UOW supplies the target slug for cross-tenant platform
+	// decisions; no request-supplied organization name is trusted.
+	handlers.UserHandler.Authorization = casbinManager
+	handlers.UserHandler.AdminFlagOrganizations = adminFlagOrganizationReader{repo: unitOfWork.Organizations()}
 
 	denialAudit := appauditdenial.NewRecorder(unitOfWork, clockProvider, uuidGenerator)
 	if provider, ok := sessionCache.(interface{ RedisClient() *redis.Client }); ok {

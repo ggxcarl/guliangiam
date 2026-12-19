@@ -111,6 +111,24 @@ func isAdminArg(isAdmin *bool) any {
 	return *isAdmin
 }
 
+// ListOrdinaryRoleIDs returns direct non-JIT binding IDs for graph expansion.
+func (r Repository) ListOrdinaryRoleIDs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, queryListOrdinaryRoleIDsForUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (r Repository) ListRoleNames(ctx context.Context, userID string) ([]string, error) {
 	rows, err := r.db.QueryContext(ctx, queryListRoleNamesForUser, userID)
 	if err != nil {
@@ -130,6 +148,99 @@ func (r Repository) ListRoleNames(ctx context.Context, userID string) ([]string,
 		return nil, err
 	}
 	return names, nil
+}
+
+// LockRoleBindingsByUser shared-locks role rows participating in the user's
+// bindings; terminal role deletion waits for an in-flight projection.
+func (r Repository) LockRoleBindingsByUser(ctx context.Context, userID string) error {
+	rows, err := r.db.QueryContext(ctx, queryLockRoleBindingsForUser, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var roleID string
+		if err := rows.Scan(&roleID); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// ListActiveUserIDsByRole lists non-deleted direct binding subjects for role
+// enable/disable projection fan-out.
+func (r Repository) ListActiveUserIDsByRole(ctx context.Context, roleID string) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, queryListActiveUserIDsByRole, roleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// ListActiveUserIDsByRoleIDs returns distinct non-deleted direct subjects of
+// any roleID. The query uses an expanded IN list; callers derive the affected
+// descendants from the tenant role graph first.
+func (r Repository) ListActiveUserIDsByRoleIDs(ctx context.Context, roleIDs []string) ([]string, error) {
+	if len(roleIDs) == 0 {
+		return nil, nil
+	}
+	query := replaceInPlaceholders(queryListActiveUserIDsByRoleIDs, len(roleIDs))
+	args := make([]any, 0, len(roleIDs))
+	for _, id := range roleIDs {
+		args = append(args, id)
+	}
+	rows, err := r.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// ListRoleBindingsByUser returns the user's current binding set for write
+// paths that lock the user row before computing lifecycle diffs.
+func (r Repository) ListRoleBindingsByUser(ctx context.Context, userID string) ([]domain.UserRoleBinding, error) {
+	byUser, err := r.ListRoleBindingsByUserIDs(ctx, []string{userID})
+	if err != nil {
+		return nil, err
+	}
+	return byUser[userID], nil
+}
+
+// ListJITRoleBindingIDs lists lifecycle-owned grants protected from ordinary
+// role-editor replacement. It is intentionally a narrow optional interface.
+func (r Repository) ListJITRoleBindingIDs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := r.db.QueryContext(ctx, queryListJITRoleBindingIDs, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 func (r Repository) ListRoleBindingsByUserIDs(ctx context.Context, userIDs []string) (map[string][]domain.UserRoleBinding, error) {
@@ -397,6 +508,9 @@ var userSortSpec = platformsorting.NewSpec(map[string]string{
 
 var allowedSearchFields = map[string]string{
 	columnUsername: "u.username",
+	// Exact contact lookup for trusted server-side social account linking.
+	"email": "p.email",
+	"phone": "p.phone",
 }
 
 func buildColumnSearch(searchField, searchValue string) (clause string, value any) {
@@ -409,6 +523,12 @@ func buildColumnSearch(searchField, searchValue string) (clause string, value an
 	}
 	if err := sqlguard.ValidColumnIdentifier(column); err != nil {
 		return "", nil // 降级为空，行为同 whitelist miss
+	}
+	if searchField == "email" {
+		return fmt.Sprintf("AND LOWER(%s) = LOWER(?)", column), searchValue
+	}
+	if searchField == "phone" {
+		return fmt.Sprintf("AND %s = ?", column), searchValue
 	}
 	return fmt.Sprintf("AND %s LIKE CONCAT('%%', ?, '%%')", column), searchValue
 }

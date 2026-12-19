@@ -8,8 +8,6 @@ web/src/pages/actions/ActionLogsTab.tsx: tc("actions.selectActionPlaceholder"), 
 web/src/pages/actions/ActionVersionsTab.tsx: tc("actions.selectAction"), "…"
 web/src/pages/actions/ActionVersionsTab.tsx: tc("actions.selectActionPlaceholder"), "…"
 web/src/pages/actions/ActionVersionsTab.tsx: tc("actions.versions.description"), "…"
-web/src/pages/face-id-providers/FaceIdProviderCreatePage.tsx: tr("faceId.accessKeyId"), "…"
-web/src/pages/face-id-providers/FaceIdProviderCreatePage.tsx: tr("faceId.accessKeySecret"), "…"
 web/src/pages/forms/FormsPage.tsx: tr("form.description")
 web/src/pages/forms/FormsPage.tsx: tr("form.newForm")
 web/src/pages/forms/FormsPage.tsx: tr("form.searchPlaceholder")

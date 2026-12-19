@@ -112,8 +112,8 @@ func (s *Service) LoginWithLDAP(ctx context.Context, command LdapLoginCommand) (
 		}
 		// Human-check policy belongs to the resolved application; the
 		// organization provider only supplies the verification capability.
-		if application.DisableSignin {
-			return apperrors.NewForbidden("application has sign-in disabled")
+		if !application.SigninAllowed() {
+			return apperrors.NewForbidden("application has sign-in disabled or is inactive")
 		}
 		if application.CaptchaSigninVisible() {
 			if err := s.EnforceCaptcha(ctx, organization.ID, command.CaptchaToken, command.CaptchaID, command.IPAddress); err != nil {
@@ -162,10 +162,20 @@ func (s *Service) LoginWithLDAP(ctx context.Context, command LdapLoginCommand) (
 
 		// Try matching by LDAP identity (provider_id = ldap config ID, subject = ldapUser.UID).
 		user, err = tx.Users().GetByProviderIdentity(ctx, ldapConfig.ID, ldapUser.UID)
+		if err == nil && user != nil && user.OrganizationID != organization.ID {
+			return apperrors.NewUnauthorized("LDAP identity does not belong to this organization")
+		}
 		if err != nil {
-			// Try matching by username in the organization.
+			if !isNotFoundError(err) {
+				return err
+			}
+			// Only a true miss may fall back to the username. A database/RLS
+			// error must not be mistaken for absence and trigger provisioning.
 			user, err = tx.Users().GetByUsername(ctx, organization.ID, command.Username)
 			if err != nil {
+				if !isNotFoundError(err) {
+					return err
+				}
 				user = nil
 			}
 		}
@@ -178,18 +188,27 @@ func (s *Service) LoginWithLDAP(ctx context.Context, command LdapLoginCommand) (
 
 			user, err = s.autoRegisterLdapUser(ctx, tx, organization, ldapConfig, ldapUser, now)
 			if err != nil {
+				// The aggregate already classifies username/email/identity
+				// conflicts. Keep them as 409 instead of converting a concurrent
+				// provisioning loser into a 500 at the login boundary.
+				if classified := apperrors.FromError(err); classified != nil && classified.Code != apperrors.CodeInternal {
+					return err
+				}
 				return apperrors.WrapInternal(err, "auto-register LDAP user")
 			}
 			registeredUser = user
 		} else {
-			// Update the LDAP identity link if the user doesn't have one.
+			// A local username match must gain the verified directory-subject
+			// binding before a session is issued. Link failure rolls back the
+			// login/session instead of silently leaving future logins on the
+			// weaker username fallback.
 			if err := s.ensureLdapIdentity(ctx, tx, user, ldapConfig, ldapUser, now); err != nil {
-				slog.WarnContext(ctx, "failed to link LDAP identity", "error", err, "user_id", user.ID)
+				return err
 			}
 		}
 
 		// 6. Check if user is allowed to login.
-		if !isUserAllowedToLogin(user.Status, user.IsForbidden) {
+		if !user.CanLogin() {
 			return apperrors.NewForbidden("user cannot sign in")
 		}
 
@@ -409,16 +428,14 @@ func (s *Service) autoRegisterLdapUser(ctx context.Context, tx appuow.UnitOfWork
 	}
 
 	if err := tx.Users().Create(ctx, user); err != nil {
-		return nil, apperrors.WrapInternal(err, "create user")
+		// Preserve email/username/identity conflict classification. The
+		// repository maps both pre-checks and unique-index fallbacks to 409;
+		// wrapping every error as Internal turns a race loser into a 500.
+		return nil, err
 	}
-	// Users().Create 只持久化用户聚合本身，不写 user_identities；必须在同一
-	// 登录事务内显式落 LDAP 身份链接，否则下次登录无法按 provider identity
-	// 命中，只能退化为按用户名匹配（用户名变更后会重复自动注册）。
-	for i := range user.Identities {
-		if err := tx.Users().CreateIdentity(ctx, &user.Identities[i]); err != nil {
-			return nil, apperrors.WrapInternal(err, "create LDAP user identity")
-		}
-	}
+	// user.Identities is part of the create aggregate: both production
+	// repositories insert it in the same transaction. Writing it again here
+	// would violate uq_identity_provider_subject.
 
 	return user, nil
 }

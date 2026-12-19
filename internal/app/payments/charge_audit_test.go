@@ -26,7 +26,7 @@ func TestChargeOrchestrator_Execute_WritesAuditInSameTx(t *testing.T) {
 	reg.Register("stripe", gw)
 
 	repo.EXPECT().GetByID(gomock.Any(), "p-audit-1").Return(payment, nil).Times(3)
-	repo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil).Times(2)
+	repo.EXPECT().UpdateExpectedRevision(gomock.Any(), gomock.Any()).Return(nil).Times(2)
 
 	runner := newStubChargeRunner(repo)
 	orch := NewChargeOrchestrator(clock.SystemClock{}, platformuuid.V7Generator{}, repo, reg, stubChannelConfigs{cfg: activeChannelConfig()}, runner)
@@ -44,7 +44,8 @@ func TestChargeOrchestrator_Execute_WritesAuditInSameTx(t *testing.T) {
 	assert.Equal(t, "org-1", audit.OrganizationID)
 }
 
-// 渠道失败路径同样在事务内更新 state=failed 并写 payment.charge.failed 审计。
+// Indeterminate channel errors stay processing and are audited as recoverable
+// unknown outcomes in the same transaction as their last-error update.
 func TestChargeOrchestrator_Execute_FailureWritesAudit(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	repo := pmock.NewMockRepository(ctrl)
@@ -57,7 +58,7 @@ func TestChargeOrchestrator_Execute_FailureWritesAudit(t *testing.T) {
 	reg.Register("stripe", gw)
 
 	repo.EXPECT().GetByID(gomock.Any(), "p-audit-2").Return(payment, nil).Times(3)
-	repo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil).Times(2)
+	repo.EXPECT().UpdateExpectedRevision(gomock.Any(), gomock.Any()).Return(nil).Times(2)
 
 	runner := newStubChargeRunner(repo)
 	orch := NewChargeOrchestrator(clock.SystemClock{}, platformuuid.V7Generator{}, repo, reg, stubChannelConfigs{cfg: activeChannelConfig()}, runner)
@@ -70,4 +71,6 @@ func TestChargeOrchestrator_Execute_FailureWritesAudit(t *testing.T) {
 	assert.Equal(t, "payment.updated", audit.Action)
 	assert.Equal(t, "payment.charge.failed", audit.EventType)
 	assert.Equal(t, "TIMEOUT", audit.Payload["errorCode"])
+	assert.Equal(t, "unknown", audit.Payload["outcome"])
+	assert.Equal(t, true, audit.Payload["recoverable"])
 }

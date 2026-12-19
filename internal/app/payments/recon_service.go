@@ -106,13 +106,14 @@ func (s *reconService) ApproveItem(ctx context.Context, organizationID, itemID, 
 		})
 		return err
 	}
-	// 旧路径回退（MySQL 镜像 / 未实现原子能力的仓储）：两步提交，审计尽力而为。
+	// 未实现原子能力的仓储只能走两步路径；审计失败必须返回错误，不能把
+	// “审批已提交但审计丢失”当作成功。支持 ReconApprovalAuditor 的双方言
+	// 生产仓储均在同一事务内完成审批、record 与 outbox。
 	originalOperator, err := s.Recon.ApproveItemForOrganization(ctx, itemID, organizationID, approver)
 	if err != nil {
 		return err
 	}
-	s.recordApproval(ctx, organizationID, itemID, approver, originalOperator)
-	return nil
+	return s.recordApproval(ctx, organizationID, itemID, approver, originalOperator)
 }
 
 // approvalAudit 构造复核审计的 record + outbox 事件（同一 ID 关联）。
@@ -140,24 +141,24 @@ func (s *reconService) approvalAudit(organizationID, itemID, approver, originalO
 	return record, event, nil
 }
 
-func (s *reconService) recordApproval(ctx context.Context, organizationID, itemID, approver, originalOperator string) {
+func (s *reconService) recordApproval(ctx context.Context, organizationID, itemID, approver, originalOperator string) error {
 	if s.UOW == nil {
-		return
+		return apperrors.NewUnavailable("recon approval audit transaction is unavailable")
 	}
 	record, event, err := s.approvalAudit(organizationID, itemID, approver, originalOperator)
 	if err != nil {
-		slog.WarnContext(ctx, "recon approval audit id", "error", err)
-		return
+		return err
 	}
-	err = s.UOW.WithinTransaction(tenantctx.System(ctx), func(txCtx context.Context, tx commerceuow.CommerceAccessors) error {
+	if err := s.UOW.WithinTransaction(tenantctx.System(ctx), func(txCtx context.Context, tx commerceuow.CommerceAccessors) error {
 		if err := tx.Records().Create(txCtx, record); err != nil {
 			return err
 		}
 		return tx.Outbox().Enqueue(txCtx, event)
-	})
-	if err != nil {
+	}); err != nil {
 		slog.WarnContext(ctx, "recon approval audit", "error", err)
+		return err
 	}
+	return nil
 }
 
 func (s *reconService) RunManual(ctx context.Context, organizationID, batchID string) error {

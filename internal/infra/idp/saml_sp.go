@@ -216,6 +216,16 @@ func (p *SAMLIdPProvider) GetUserInfo(ctx context.Context, token *OAuthToken) (*
 		ID:           token.AccessToken, // NameID
 		AuthnContext: token.AuthnContext,
 	}
+	emailVerified, err := samlContactVerificationClaim(attrs, "email_verified", "emailVerified")
+	if err != nil {
+		return nil, err
+	}
+	info.EmailVerified = emailVerified
+	phoneVerified, err := samlContactVerificationClaim(attrs, "phone_number_verified", "phone_verified", "phoneVerified")
+	if err != nil {
+		return nil, err
+	}
+	info.PhoneVerified = phoneVerified
 
 	// Extract common SAML attributes
 	if email, ok := attrs["email"]; ok {
@@ -234,6 +244,13 @@ func (p *SAMLIdPProvider) GetUserInfo(ctx context.Context, token *OAuthToken) (*
 			info.DisplayName = firstName
 		}
 	}
+	if phone, ok := attrs["phone_number"]; ok {
+		info.Phone = phone
+	} else if phone, ok := attrs["phone"]; ok {
+		info.Phone = phone
+	} else if mobile, ok := attrs["mobile"]; ok {
+		info.Phone = mobile
+	}
 	if username, ok := attrs["username"]; ok {
 		info.Username = username
 	}
@@ -242,6 +259,29 @@ func (p *SAMLIdPProvider) GetUserInfo(ctx context.Context, token *OAuthToken) (*
 	}
 
 	return info, nil
+}
+
+// samlContactVerificationClaim reads verification values from the flat signed
+// attribute map. Aliases are accepted for existing IdP conventions, but any
+// malformed or conflicting present value fails closed instead of letting a
+// later alias override an explicit "false".
+func samlContactVerificationClaim(attrs map[string]string, keys ...string) (*bool, error) {
+	var result *bool
+	for _, key := range keys {
+		raw, present := attrs[key]
+		if !present {
+			continue
+		}
+		parsed, err := optionalBooleanClaim(map[string]interface{}{key: raw}, key)
+		if err != nil {
+			return nil, err
+		}
+		if result != nil && parsed != nil && *result != *parsed {
+			return nil, apperrors.NewUnauthorizedf("SAML attributes contain conflicting values for %s", key)
+		}
+		result = parsed
+	}
+	return result, nil
 }
 
 // parseSAMLResponse verifies and validates a SAML Response XML string.

@@ -24,12 +24,14 @@ import (
 // SocialUserInfo contains the normalized user information returned by an IdP.
 // This mirrors idp.UserInfo to avoid importing the infra layer from the app layer.
 type SocialUserInfo struct {
-	ID          string
-	Username    string
-	DisplayName string
-	Email       string
-	Phone       string
-	AvatarURL   string
+	ID            string
+	Username      string
+	DisplayName   string
+	Email         string
+	EmailVerified *bool
+	Phone         string
+	PhoneVerified *bool
+	AvatarURL     string
 	// AuthnContext is the SAML AuthnContextClassRef asserted by the IdP. Other
 	// adapters leave it empty; the social login path maps it onto the session
 	// authentication level (and keeps the raw value as acr for audit).
@@ -259,13 +261,24 @@ func (s *Service) loginWithProviderInTx(ctx context.Context, tx appuow.UnitOfWor
 	if application.OrganizationID != organization.ID {
 		return nil, apperrors.NewInvalidArgument("application does not belong to organization")
 	}
+	if !application.SigninAllowed() {
+		return nil, apperrors.NewForbidden("application has sign-in disabled or is inactive")
+	}
 	providerItem := providerItemForApplication(application, provider)
+	if !providerItemSigninAllowed(providerItem) {
+		return nil, apperrors.NewForbidden("provider is not allowed to sign in to this application")
+	}
 
 	// 5. Try to find existing user by provider identity.
 	var user *userdomain.User
 	isNewUser := false
 
 	user, err = tx.Users().GetByProviderIdentity(ctx, provider.ID, userInfo.ID)
+	if err == nil && user != nil && user.OrganizationID != organization.ID {
+		// Provider IDs are globally unique, but a stale/misconfigured identity
+		// row must never pull a subject into a different trusted tenant scope.
+		return nil, apperrors.NewUnauthorized("external identity does not belong to this organization")
+	}
 	if err != nil {
 		if !isNotFoundError(err) {
 			return nil, err
@@ -292,14 +305,17 @@ func (s *Service) loginWithProviderInTx(ctx context.Context, tx appuow.UnitOfWor
 		}
 		isNewUser = true
 	} else {
-		// Update existing identity if needed.
+		// The provider subject is the durable login binding. A failed link or
+		// identity update must roll back the session too; warning and continuing
+		// would repeatedly rely on weaker email/name matching and could issue a
+		// session without the expected identity ownership record.
 		if err := s.updateSocialIdentity(ctx, tx, user, provider.ID, userInfo, now); err != nil {
-			slog.WarnContext(ctx, "failed to update social identity", "error", err, "user_id", user.ID)
+			return nil, err
 		}
 	}
 
 	// 7. Check if user is allowed to login.
-	if !isUserAllowedToLogin(user.Status, user.IsForbidden) {
+	if !user.CanLogin() {
 		return nil, apperrors.NewForbidden("user cannot sign in")
 	}
 	if err := checkPaidUserSubscription(ctx, tx, user, now); err != nil {
@@ -613,13 +629,36 @@ func (s *Service) resolveSocialOrganization(ctx context.Context, tx appuow.UnitO
 	return nil, apperrors.NewInvalidArgument("cannot determine organization for social login")
 }
 
-// matchUserByEmail tries to find a user by email in the organization.
+// matchUserByEmail tries to find exactly one account by email in the
+// organization. Legacy case-variant duplicates must fail closed instead of
+// binding the external identity to whichever row a paginated search returns.
 func (s *Service) matchUserByEmail(ctx context.Context, tx appuow.UnitOfWork, organizationID, email string) (*userdomain.User, error) {
+	email = userdomain.NormalizeEmail(email)
 	if email == "" {
 		return nil, apperrors.NewInvalidArgument("empty email")
 	}
 
-	users, _, err := tx.Users().List(ctx, userdomain.ListQuery{
+	usersRepo := tx.Users()
+	// Serialize with profile contact writes where the repository supports the
+	// capability, so a concurrent rebind cannot change the result between the
+	// ambiguity count and identity linking.
+	if locker, ok := usersRepo.(userdomain.ContactMutationLocker); ok {
+		if err := locker.LockContactMutations(ctx, organizationID); err != nil {
+			return nil, err
+		}
+	}
+	count, err := usersRepo.CountLoginEmailUsers(ctx, organizationID, email)
+	if err != nil {
+		return nil, err
+	}
+	if count != 1 {
+		if count > 1 {
+			return nil, apperrors.NewUnauthorized("social email identity is ambiguous")
+		}
+		return nil, apperrors.NewNotFound("user not found by email")
+	}
+
+	users, _, err := usersRepo.List(ctx, userdomain.ListQuery{
 		OrganizationID: organizationID,
 		PageSize:       100,
 		SearchField:    contactEmail,
@@ -630,7 +669,7 @@ func (s *Service) matchUserByEmail(ctx context.Context, tx appuow.UnitOfWork, or
 	}
 
 	for _, u := range users {
-		if u.Profile.Email == email {
+		if userdomain.NormalizeEmail(u.Profile.Email) == email {
 			return u, nil
 		}
 	}
@@ -657,10 +696,12 @@ func (s *Service) autoRegisterSocialUser(ctx context.Context, tx appuow.UnitOfWo
 		IsAdmin:        false,
 		IsForbidden:    false,
 		Profile: userdomain.UserProfile{
-			DisplayName: firstNonEmpty(userInfo.DisplayName, userInfo.Username, username),
-			Email:       userInfo.Email,
-			Phone:       userInfo.Phone,
-			AvatarURL:   userInfo.AvatarURL,
+			DisplayName:   firstNonEmpty(userInfo.DisplayName, userInfo.Username, username),
+			Email:         socialProfileContact(userInfo.Email, userInfo.EmailVerified),
+			EmailVerified: strings.TrimSpace(userInfo.Email) != "" && userInfo.EmailVerified != nil && *userInfo.EmailVerified,
+			Phone:         socialProfileContact(userInfo.Phone, userInfo.PhoneVerified),
+			PhoneVerified: strings.TrimSpace(userInfo.Phone) != "" && userInfo.PhoneVerified != nil && *userInfo.PhoneVerified,
+			AvatarURL:     userInfo.AvatarURL,
 		},
 		CreatedAt: now,
 		UpdatedAt: now,
@@ -682,7 +723,9 @@ func (s *Service) autoRegisterSocialUser(ctx context.Context, tx appuow.UnitOfWo
 	}
 
 	if err := tx.Users().Create(ctx, user); err != nil {
-		return nil, apperrors.WrapInternal(err, "create user")
+		// Keep classified email/username conflicts intact for the transport
+		// error classifier; wrapping them in Internal turns a client 409 into 500.
+		return nil, err
 	}
 
 	if providerItem != nil {
@@ -699,15 +742,19 @@ func (s *Service) updateSocialIdentity(ctx context.Context, tx appuow.UnitOfWork
 	for i := range user.Identities {
 		identity := &user.Identities[i]
 		if identity.ProviderID == providerID && identity.Subject == userInfo.ID {
-			// Update profile snapshot and provider account.
-			user.Identities[i].ProfileSnapshot = map[string]any{
+			// Update only this provider binding. ReplaceIdentities deletes and
+			// reinserts the whole per-user set, so two concurrent logins from
+			// different providers could otherwise erase each other's link.
+			identity.ProfileSnapshot = map[string]any{
 				contactEmail:     userInfo.Email,
 				fieldDisplayName: userInfo.DisplayName,
 				fieldAvatarURL:   userInfo.AvatarURL,
 			}
-			user.Identities[i].ProviderAccount = firstNonEmpty(userInfo.Username, userInfo.DisplayName, userInfo.Email)
-
-			return tx.Users().ReplaceIdentities(ctx, user.ID, user.Identities)
+			identity.ProviderAccount = firstNonEmpty(userInfo.Username, userInfo.DisplayName, userInfo.Email)
+			if identity.UserID == "" {
+				identity.UserID = user.ID
+			}
+			return tx.Users().UpdateIdentity(ctx, identity)
 		}
 	}
 

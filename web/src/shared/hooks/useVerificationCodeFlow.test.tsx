@@ -71,6 +71,7 @@ describe("useVerificationCodeFlow 发码弹框门", () => {
       expect(sendCode).toHaveBeenCalledWith({
         organizationId: "my-org",
         applicationId: undefined,
+        purpose: "login",
         dest: "alice@example.com",
         type: "email",
         countryCode: undefined,

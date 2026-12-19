@@ -8,9 +8,40 @@ import (
 	"time"
 
 	recordsdomain "github.com/guliangiam/guliangiam/internal/domain/records"
+	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	scopeauth "github.com/guliangiam/guliangiam/internal/platform/scopeauthorizer"
 )
+
+const (
+	rebindActorID     = "00000000-0000-7000-8000-00000000a001"
+	rebindSourceOrgID = "00000000-0000-7000-8000-00000000a002"
+	rebindTargetOrgID = "00000000-0000-7000-8000-00000000a003"
+)
+
+type adminRebindAuthorizerFunc func(context.Context, scopeauth.AuthorizationRequest) (scopeauth.AuthorizationResult, error)
+
+func (f adminRebindAuthorizerFunc) Authorize(ctx context.Context, req scopeauth.AuthorizationRequest) (scopeauth.AuthorizationResult, error) {
+	return f(ctx, req)
+}
+
+func allowAdminRebindScope() adminRebindAuthorizerFunc {
+	return func(context.Context, scopeauth.AuthorizationRequest) (scopeauth.AuthorizationResult, error) {
+		return scopeauth.AuthorizationResult{Allowed: true}, nil
+	}
+}
+
+func validAdminRebindCommand() AdminRebindTOTPCommand {
+	return AdminRebindTOTPCommand{
+		ActorID:             rebindActorID,
+		ActorPrincipalType:  "platform_admin",
+		ActorOrganizationID: rebindSourceOrgID,
+		TargetUserID:        "target-user-1",
+		Reason:              "device compromised",
+		Confirm:             true,
+	}
+}
 
 // adminRebindRecordsRepo is a minimal audit repository: Search answers the
 // cooldown probe (and records its criteria), Create captures the audit event
@@ -137,7 +168,7 @@ func TestService_AdminRebindTOTP_Success(t *testing.T) {
 	now := time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)
 	target := &userdomain.User{
 		ID:                 "target-user-1",
-		OrganizationID:     "org-1",
+		OrganizationID:     rebindTargetOrgID,
 		Username:           "alice",
 		TotpSecret:         "JBSWY3DPEHPK3PXP",
 		RecoveryCodeHashes: []string{"recovery-1", "recovery-2"},
@@ -168,20 +199,46 @@ func TestService_AdminRebindTOTP_Success(t *testing.T) {
 	}
 
 	recordsRepo := &adminRebindRecordsRepo{searchTotal: 0}
+	sessions := &mockSessionRepo{}
+	tokens := &mockTokenRepo{}
+	var revokedUser, excludedSession string
+	sessions.revokeByUserExceptFn = func(_ context.Context, userID, excludeSessionID string, _ time.Time) (int64, error) {
+		revokedUser, excludedSession = userID, excludeSessionID
+		return 2, nil
+	}
+	var refreshUser string
+	tokens.revokeRefreshByUserFn = func(_ context.Context, userID string, _ time.Time) (int64, error) {
+		refreshUser = userID
+		return 1, nil
+	}
+	accessUser := ""
+	tokens.revokeByQueryFn = func(_ context.Context, query tokendomain.RevokeQuery, _ time.Time) (int64, error) {
+		accessUser = query.UserID
+		return 3, nil
+	}
+	var authorizationRequest scopeauth.AuthorizationRequest
 	svc := Service{
 		Clock: svcFakeClock{fixedTime: now},
-		UOW:   &svcTestUnitOfWork{users: userRepo, records: recordsRepo},
+		UOW:   &svcTestUnitOfWork{users: userRepo, records: recordsRepo, sessions: sessions, tokens: tokens},
+		ScopeAuthorizer: adminRebindAuthorizerFunc(func(_ context.Context, req scopeauth.AuthorizationRequest) (scopeauth.AuthorizationResult, error) {
+			authorizationRequest = req
+			return scopeauth.AuthorizationResult{Allowed: true}, nil
+		}),
 	}
 
-	err := svc.AdminRebindTOTP(context.Background(), AdminRebindTOTPCommand{
-		ActorID:            "platform-admin-1",
-		ActorPrincipalType: "platform_admin",
-		TargetUserID:       "target-user-1",
-		Reason:             "device compromised",
-		Confirm:            true,
-	})
+	command := validAdminRebindCommand()
+	command.PreviousSessionID = "admin-session"
+	err := svc.AdminRebindTOTP(context.Background(), command)
 	if err != nil {
 		t.Fatalf("AdminRebindTOTP() error = %v", err)
+	}
+
+	if authorizationRequest.ActorID.String() != rebindActorID ||
+		authorizationRequest.SourceTenant.String() != rebindSourceOrgID ||
+		authorizationRequest.TargetTenant.String() != rebindTargetOrgID ||
+		authorizationRequest.ActorType != scopeauth.PrincipalPlatformAdmin ||
+		authorizationRequest.RiskLevel != scopeauth.RiskMedium {
+		t.Errorf("authorization request = %+v, want verified actor/source/target and unchanged POST risk", authorizationRequest)
 	}
 
 	if updated == nil {
@@ -202,6 +259,12 @@ func TestService_AdminRebindTOTP_Success(t *testing.T) {
 	if len(replacedMethods) != 1 || replacedMethods[0].MethodType != "email" {
 		t.Errorf("ReplaceMfaMethods = %+v, want the email method only", replacedMethods)
 	}
+	if revokedUser != "target-user-1" || excludedSession != "admin-session" {
+		t.Errorf("session revocation = (%q except %q), want target-user-1 except admin-session", revokedUser, excludedSession)
+	}
+	if refreshUser != "target-user-1" || accessUser != "target-user-1" {
+		t.Errorf("token revocation users = refresh %q access %q, want target-user-1", refreshUser, accessUser)
+	}
 
 	if len(recordsRepo.searchCalls) != 1 {
 		t.Fatalf("Search() calls = %d, want 1", len(recordsRepo.searchCalls))
@@ -210,7 +273,7 @@ func TestService_AdminRebindTOTP_Success(t *testing.T) {
 	if criteria.Action != "mfa.totp.admin_rebind" ||
 		criteria.ResourceType != "User" ||
 		criteria.ResourceID != "target-user-1" ||
-		criteria.OrganizationID != "org-1" {
+		criteria.OrganizationID != rebindTargetOrgID {
 		t.Errorf("cooldown criteria = %+v, want the target user's rebind records", criteria)
 	}
 	if criteria.StartTime == nil || !criteria.StartTime.Equal(now.Add(-24*time.Hour)) {
@@ -227,14 +290,14 @@ func TestService_AdminRebindTOTP_Success(t *testing.T) {
 	if auditRecord.Action != "mfa.totp.admin_rebind" ||
 		auditRecord.ResourceType != "User" ||
 		auditRecord.ResourceID != "target-user-1" ||
-		auditRecord.OrganizationID != "org-1" {
+		auditRecord.OrganizationID != rebindTargetOrgID {
 		t.Errorf("audit record = %+v, want the rebind event for the target user", auditRecord)
 	}
 }
 
 func TestService_AdminRebindTOTP_CoolingDown(t *testing.T) {
 	now := time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)
-	target := &userdomain.User{ID: "target-user-1", OrganizationID: "org-1", Username: "alice"}
+	target := &userdomain.User{ID: "target-user-1", OrganizationID: rebindTargetOrgID, Username: "alice"}
 
 	userRepo := &svcMockUserRepo{
 		getByIDFn: func(context.Context, string) (*userdomain.User, error) { return target, nil },
@@ -246,21 +309,138 @@ func TestService_AdminRebindTOTP_CoolingDown(t *testing.T) {
 	recordsRepo := &adminRebindRecordsRepo{searchTotal: 1}
 
 	svc := Service{
-		Clock: svcFakeClock{fixedTime: now},
-		UOW:   &svcTestUnitOfWork{users: userRepo, records: recordsRepo},
+		Clock:           svcFakeClock{fixedTime: now},
+		UOW:             &svcTestUnitOfWork{users: userRepo, records: recordsRepo},
+		ScopeAuthorizer: allowAdminRebindScope(),
 	}
 
-	err := svc.AdminRebindTOTP(context.Background(), AdminRebindTOTPCommand{
-		ActorID:            "platform-admin-1",
-		ActorPrincipalType: "platform_admin",
-		TargetUserID:       "target-user-1",
-		Reason:             "device compromised",
-		Confirm:            true,
-	})
+	err := svc.AdminRebindTOTP(context.Background(), validAdminRebindCommand())
 	if got := rebindErrorCode(err); got != apperrors.CodeTooManyRequests {
 		t.Errorf("error code = %q, want %q (err = %v)", got, apperrors.CodeTooManyRequests, err)
 	}
 	if recordsRepo.createCalled {
 		t.Error("audit event must not be written when cooling down")
+	}
+}
+
+func TestService_AdminRebindTOTP_ScopeDeniedBeforeReadSideEffects(t *testing.T) {
+	target := &userdomain.User{ID: "target-user-1", OrganizationID: rebindTargetOrgID, TotpSecret: "secret"}
+	updateCalls := 0
+	userRepo := &svcMockUserRepo{
+		getByIDFn: func(context.Context, string) (*userdomain.User, error) { return target, nil },
+		updateFn: func(context.Context, *userdomain.User) error {
+			updateCalls++
+			return nil
+		},
+	}
+	recordsRepo := &adminRebindRecordsRepo{}
+	svc := Service{
+		Clock: svcFakeClock{fixedTime: time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)},
+		UOW:   &svcTestUnitOfWork{users: userRepo, records: recordsRepo},
+		ScopeAuthorizer: adminRebindAuthorizerFunc(func(_ context.Context, req scopeauth.AuthorizationRequest) (scopeauth.AuthorizationResult, error) {
+			if req.TargetTenant.String() != rebindTargetOrgID {
+				t.Errorf("TargetTenant = %s, want persisted target %s", req.TargetTenant, rebindTargetOrgID)
+			}
+			return scopeauth.AuthorizationResult{Allowed: false, Reason: "no active scope covering target tenant"}, nil
+		}),
+	}
+
+	err := svc.AdminRebindTOTP(context.Background(), validAdminRebindCommand())
+	if got := rebindErrorCode(err); got != apperrors.CodeForbidden {
+		t.Fatalf("error code = %q, want forbidden (err = %v)", got, err)
+	}
+	if len(recordsRepo.searchCalls) != 0 || recordsRepo.createCalled {
+		t.Fatalf("records touched after scope denial: searches=%d create=%v", len(recordsRepo.searchCalls), recordsRepo.createCalled)
+	}
+	if updateCalls != 0 || target.TotpSecret != "secret" {
+		t.Fatalf("target mutated after scope denial: updates=%d secret=%q", updateCalls, target.TotpSecret)
+	}
+}
+
+func TestService_AdminRebindTOTP_AuthorizationFailureAndMissingAuthorizer(t *testing.T) {
+	tests := []struct {
+		name       string
+		authorizer ScopeAuthorizer
+		wantCode   apperrors.Code
+	}{
+		{name: "missing authorizer fails closed", wantCode: apperrors.CodeUnavailable},
+		{
+			name: "authorization dependency error",
+			authorizer: adminRebindAuthorizerFunc(func(context.Context, scopeauth.AuthorizationRequest) (scopeauth.AuthorizationResult, error) {
+				return scopeauth.AuthorizationResult{}, errors.New("scope store unavailable")
+			}),
+			wantCode: apperrors.CodeInternal,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			target := &userdomain.User{ID: "target-user-1", OrganizationID: rebindTargetOrgID}
+			recordsRepo := &adminRebindRecordsRepo{}
+			svc := Service{
+				Clock:           svcFakeClock{fixedTime: time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)},
+				UOW:             &svcTestUnitOfWork{users: &svcMockUserRepo{getByIDFn: func(context.Context, string) (*userdomain.User, error) { return target, nil }}, records: recordsRepo},
+				ScopeAuthorizer: tt.authorizer,
+			}
+			err := svc.AdminRebindTOTP(context.Background(), validAdminRebindCommand())
+			if got := rebindErrorCode(err); got != tt.wantCode {
+				t.Fatalf("error code = %q, want %q (err = %v)", got, tt.wantCode, err)
+			}
+			if len(recordsRepo.searchCalls) != 0 || recordsRepo.createCalled {
+				t.Fatal("cooldown/audit records touched after authorization failure")
+			}
+		})
+	}
+}
+
+func TestService_AdminRebindTOTP_InvalidActorOrTargetIdentityRejected(t *testing.T) {
+	tests := []struct {
+		name          string
+		mutateCommand func(*AdminRebindTOTPCommand)
+		targetOrg     string
+		wantCode      apperrors.Code
+	}{
+		{
+			name:          "actor id is not a UUID",
+			mutateCommand: func(c *AdminRebindTOTPCommand) { c.ActorID = "platform-admin-1" },
+			targetOrg:     rebindTargetOrgID,
+			wantCode:      apperrors.CodeUnauthorized,
+		},
+		{
+			name:          "source org is malformed",
+			mutateCommand: func(c *AdminRebindTOTPCommand) { c.ActorOrganizationID = "org-1" },
+			targetOrg:     rebindTargetOrgID,
+			wantCode:      apperrors.CodeUnauthorized,
+		},
+		{
+			name:      "persisted target org is malformed",
+			targetOrg: "org-1",
+			wantCode:  apperrors.CodeInvalidArgument,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			command := validAdminRebindCommand()
+			if tt.mutateCommand != nil {
+				tt.mutateCommand(&command)
+			}
+			authorized := false
+			svc := Service{
+				Clock: svcFakeClock{fixedTime: time.Date(2026, 11, 4, 9, 0, 0, 0, time.UTC)},
+				UOW: &svcTestUnitOfWork{users: &svcMockUserRepo{getByIDFn: func(context.Context, string) (*userdomain.User, error) {
+					return &userdomain.User{ID: command.TargetUserID, OrganizationID: tt.targetOrg}, nil
+				}}},
+				ScopeAuthorizer: adminRebindAuthorizerFunc(func(context.Context, scopeauth.AuthorizationRequest) (scopeauth.AuthorizationResult, error) {
+					authorized = true
+					return scopeauth.AuthorizationResult{Allowed: true}, nil
+				}),
+			}
+			err := svc.AdminRebindTOTP(context.Background(), command)
+			if got := rebindErrorCode(err); got != tt.wantCode {
+				t.Fatalf("error code = %q, want %q (err = %v)", got, tt.wantCode, err)
+			}
+			if authorized {
+				t.Fatal("authorizer called with an unverified identity")
+			}
+		})
 	}
 }

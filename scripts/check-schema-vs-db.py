@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -79,6 +80,9 @@ def load_yaml_tables() -> dict[str, dict]:
                 out[short] = {
                     "rls": bool(doc.get("rls", False)),
                     "cols": {c["name"] for c in doc.get("columns", [])},
+                    "columns": {
+                        c["name"]: c for c in doc.get("columns", []) if isinstance(c, dict)
+                    },
                     "file": f.name,
                 }
     return out
@@ -151,6 +155,11 @@ def load_db_state(dsn: str) -> tuple[dict[str, dict], dict[str, set[str]]]:
 # 2b. MySQL — mysql CLI + information_schema                                #
 # --------------------------------------------------------------------------- #
 def _mysql(host: str, port: int, user: str, pwd: str, dbname: str, sql: str) -> str:
+    env = os.environ.copy()
+    if pwd:
+        # MYSQL_PWD 仅对当前子进程可见；不要把口令放到 argv，也不要通过
+        # stdin 传递（mysql CLI 不会从 stdin 读取密码，而会把 stdin 当 SQL）。
+        env["MYSQL_PWD"] = pwd
     try:
         result = subprocess.run(
             [
@@ -164,7 +173,7 @@ def _mysql(host: str, port: int, user: str, pwd: str, dbname: str, sql: str) -> 
                 "--silent",
                 "-e", sql,
             ],
-            input=f"{pwd}\n" if pwd else None,
+            env=env,
             capture_output=True,
             text=True,
             check=False,
@@ -186,7 +195,7 @@ def _mysql_read_passwd(args: argparse.Namespace) -> str:
     return pwd
 
 
-def load_db_state_mysql(host: str, port: int, user: str, pwd: str, dbname: str) -> tuple[dict[str, dict], dict[str, set[str]]]:
+def load_db_state_mysql(host: str, port: int, user: str, pwd: str, dbname: str) -> tuple[dict[str, dict], dict[str, set[str]], dict[tuple[str, str], dict]]:
     """MySQL 版 — 用 information_schema。无 RLS 概念，tables.rls 全 false。"""
     raw = _mysql(
         host, port, user, pwd, dbname,
@@ -220,7 +229,23 @@ def load_db_state_mysql(host: str, port: int, user: str, pwd: str, dbname: str) 
         t, c = line.split("\t", 1)
         cols.setdefault(t, set()).add(c)
 
-    return tables, cols
+    detail_raw = _mysql(
+        host, port, user, pwd, dbname,
+        """
+        SELECT table_name, column_name, column_type, is_nullable
+        FROM information_schema.columns
+        WHERE table_schema = DATABASE()
+        ORDER BY table_name, ordinal_position;
+        """,
+    )
+    details: dict[tuple[str, str], dict] = {}
+    for line in detail_raw.split("\n"):
+        if not line.strip():
+            continue
+        t, c, column_type, nullable = line.split("\t", 3)
+        details[(t, c)] = {"type": column_type.lower(), "nullable": nullable == "YES"}
+
+    return tables, cols, details
 
 
 # --------------------------------------------------------------------------- #
@@ -231,6 +256,7 @@ def audit(
     db_tables: dict[str, dict],
     db_cols: dict[str, set[str]],
     dialect: str = "postgresql",
+    db_col_details: dict[tuple[str, str], dict] | None = None,
 ):
     yaml_names = set(yaml_tables)
     # 账本等基础设施表由代码 DDL 创建，属豁免项（见 NON_DECLARATIVE_TABLES）
@@ -282,6 +308,32 @@ def audit(
             if extra_in_db:
                 issues.append(f"列级 [{t}] DB 有 YAML 缺: {sorted(extra_in_db)}")
 
+        if dialect == "mysql" and db_col_details:
+            # 与生成器共用类型映射，防止“列名相同但 VARCHAR/时间精度被收窄”漏检。
+            import gen_schema
+
+            for col in sorted(ycols & dcols):
+                declaration = yaml_tables[t].get("columns", {}).get(col)
+                if not declaration:
+                    continue
+                expected = re.sub(
+                    r"\s+", "",
+                    gen_schema.mysql_type_of(declaration.get("type", "")).lower(),
+                )
+                actual = db_col_details.get((t, col))
+                if actual is None:
+                    continue
+                if actual["type"] != expected.lower():
+                    issues.append(
+                        f"类型 [{t}.{col}] YAML→{expected} / DB={actual['type']}"
+                    )
+                expected_nullable = bool(declaration.get("nullable", True))
+                if actual["nullable"] != expected_nullable:
+                    issues.append(
+                        f"可空性 [{t}.{col}] YAML nullable={expected_nullable} / "
+                        f"DB nullable={actual['nullable']}"
+                    )
+
     return issues, warnings, only_in_yaml, only_in_db, both
 
 
@@ -326,7 +378,7 @@ def main() -> int:
         user   = args.user   or os.environ.get("MYSQL_USER")   or "root"
         dbname = args.db     or os.environ.get("MYSQL_DATABASE") or "guliangiam"
         pwd    = os.environ.get("MYSQL_PASSWORD") or os.environ.get("MYSQL_PWD") or ""
-        db_tables, db_cols = load_db_state_mysql(host, port, user, pwd, dbname)
+        db_tables, db_cols, db_col_details = load_db_state_mysql(host, port, user, pwd, dbname)
         connect_info = f"mysql://{user}:***@{host}:{port}/{dbname}"
 
     # 彩色
@@ -347,7 +399,8 @@ def main() -> int:
     yaml_tables = load_yaml_tables()
 
     issues, warnings, only_in_yaml, only_in_db, both = audit(
-        yaml_tables, db_tables, db_cols, dialect
+        yaml_tables, db_tables, db_cols, dialect,
+        db_col_details if dialect == "mysql" else None,
     )
 
     print(f"  YAML 声明表:    {len(yaml_tables)}")

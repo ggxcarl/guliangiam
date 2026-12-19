@@ -11,6 +11,7 @@ import (
 	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
 	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
+	"github.com/guliangiam/guliangiam/internal/platform/actorctx"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
@@ -118,6 +119,26 @@ func requireSingleAudit(t *testing.T, records *fakeRecordsRepo, action, actorID,
 	if record.ResourceType != resourceType || record.ResourceID != resourceID {
 		t.Fatalf("audit resource = %q/%q, want %q/%q", record.ResourceType, record.ResourceID, resourceType, resourceID)
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Audit actor context
+// ---------------------------------------------------------------------------
+
+func TestEmbedAuditEvent_FallsBackToTrustedActorContext(t *testing.T) {
+	records := &fakeRecordsRepo{}
+	outbox := &captureOutbox{}
+	uow := &customAttributeTestUnitOfWork{
+		svcTestUnitOfWork: &svcTestUnitOfWork{},
+		outbox:            outbox,
+	}
+	uow.records = records
+	svc := &Service{Clock: svcFakeClock{fixedTime: timeNow()}}
+	ctx := actorctx.WithActorID(context.Background(), "session-user-42")
+	if err := svc.embedAuditEvent(uow, ctx, "org-1", "", "user.updated", "User", "user-1", "user", "user.updated", nil); err != nil {
+		t.Fatalf("embedAuditEvent: %v", err)
+	}
+	requireSingleAudit(t, records, "user.updated", "session-user-42", "User", "user-1")
 }
 
 // ---------------------------------------------------------------------------

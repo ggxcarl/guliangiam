@@ -16,6 +16,7 @@ import (
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
+	authtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/auth"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -101,6 +102,13 @@ func newHandlerWithOrganizations(count int) Handler {
 
 func TestRealRoutes_GetOrganizations(t *testing.T) {
 	router := testRouter()
+	router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// Route tests do not mount Session/Tenant middleware. These fixture
+			// organizations represent an all-scope internal list call.
+			next.ServeHTTP(w, r.WithContext(tenantctx.System(r.Context())))
+		})
+	})
 	RegisterChiRoutes(router, newHandlerWithOrganizations(2))
 
 	resp := doRequestWithQuery(t, router, http.MethodGet, "/api/v1/organizations",
@@ -354,6 +362,175 @@ func TestLegacyUnprefixedOrganizationPathsAre404(t *testing.T) {
 		resp.Body.Close()
 		require.Equal(t, http.StatusNotFound, resp.StatusCode, "%s %s", tc.method, tc.path)
 	}
+}
+
+type parentMovePolicyStub struct {
+	nodes    map[string]*orgdomain.MFAPolicyOrganization
+	topology []orgdomain.OrganizationTopologyNode
+}
+
+func (s parentMovePolicyStub) GetMFAPolicyOrganization(_ context.Context, id string) (*orgdomain.MFAPolicyOrganization, error) {
+	return s.nodes[id], nil
+}
+
+func (s parentMovePolicyStub) ListPolicyInheritance(context.Context, string) ([]orgdomain.PolicyInheritanceRule, error) {
+	return nil, nil
+}
+
+func (s parentMovePolicyStub) ListOrganizationTopology(context.Context, string) ([]orgdomain.OrganizationTopologyNode, error) {
+	return s.topology, nil
+}
+
+func newParentMoveConstraintsHandler() Handler {
+	const (
+		rootID  = "01a0ea76-0c00-7000-8000-000000000001"
+		childID = "01a0ea76-0c00-7000-8000-000000000002"
+	)
+	policy := parentMovePolicyStub{
+		nodes: map[string]*orgdomain.MFAPolicyOrganization{
+			rootID:  {ID: rootID},
+			childID: {ID: childID, ParentID: rootID},
+		},
+		topology: []orgdomain.OrganizationTopologyNode{
+			{ID: rootID, Slug: "root", DisplayName: "Root"},
+			{ID: childID, ParentID: rootID, Slug: "child", DisplayName: "Child"},
+		},
+	}
+	return Handler{Service: apppkg.Service{
+		UOW:               stubIdentityUoW{repository: stubOrganizationRepository{}},
+		PolicyInheritance: policy,
+	}}
+}
+
+func TestGetParentMoveConstraints_RejectsUntrustedIDs(t *testing.T) {
+	const (
+		childID = "01a0ea76-0c00-7000-8000-000000000002"
+		otherID = "01a0ea76-0c00-7000-8000-000000000003"
+	)
+	cases := []struct {
+		name   string
+		pathID string
+		scope  tenantctx.TenantScope
+	}{
+		{
+			name:   "missing tenant context",
+			pathID: childID,
+		},
+		{
+			name:   "ordinary tenant addressing another organization",
+			pathID: otherID,
+			scope: tenantctx.TenantScope{
+				OrganizationID: childID,
+				Mode:           tenantctx.TenantFilterStrict,
+			},
+		},
+		{
+			name:   "platform non-uuid id is not forwarded to the repository",
+			pathID: "not-a-uuid",
+			scope: tenantctx.TenantScope{
+				OrganizationID: childID,
+				Mode:           tenantctx.TenantFilterSuperAdmin,
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			router := testRouter()
+			// Nil service panics if the handler is reached; Recoverer would turn
+			// that into 500, so 404 proves transport-level rejection.
+			RegisterChiRoutes(router, newHandlerWithNilService())
+			req := httptest.NewRequest(http.MethodGet,
+				"/api/v1/organizations/"+tc.pathID+"/parent-move-constraints", nil)
+			if tc.scope.Mode != "" {
+				req = req.WithContext(tenantctx.WithTenantScope(
+					req.Context(), tc.scope.OrganizationID, "", tc.scope.Mode))
+			}
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			resp := rec.Result()
+			defer resp.Body.Close()
+			require.Equal(t, http.StatusNotFound, resp.StatusCode)
+		})
+	}
+}
+
+func TestGetParentMoveConstraints_ReturnsSameRootTopology(t *testing.T) {
+	const childID = "01a0ea76-0c00-7000-8000-000000000002"
+	router := testRouter()
+	RegisterChiRoutes(router, newParentMoveConstraintsHandler())
+
+	req := httptest.NewRequest(http.MethodGet,
+		"/api/v1/organizations/"+childID+"/parent-move-constraints", nil)
+	req = req.WithContext(tenantctx.WithTenantScope(
+		req.Context(), childID, "", tenantctx.TenantFilterStrict))
+	rec := httptest.NewRecorder()
+	router.ServeHTTP(rec, req)
+	resp := rec.Result()
+	defer resp.Body.Close()
+
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var body apppkg.ParentMoveConstraints
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&body))
+	assert.Equal(t, childID, body.OrganizationID)
+	assert.Equal(t, "01a0ea76-0c00-7000-8000-000000000001", body.RootOrganizationID)
+	assert.False(t, body.AllowCrossRoot)
+	assert.False(t, body.ParentChangeLocked)
+	require.Len(t, body.TreeOrganizations, 2)
+}
+
+func TestCollectionTenantFallbackFromSession(t *testing.T) {
+	router := testRouter()
+	RegisterChiRoutes(router, newHandlerWithOrganizations(1))
+	session := authtransport.SessionContext{
+		UserID:           "user-1",
+		OrganizationID:   "01900000-0000-7000-8000-000000000001",
+		OrganizationSlug: "built-in",
+	}
+
+	t.Run("list uses authenticated organization when tenant middleware is absent", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations?page=1&pageSize=10", nil)
+		req = req.WithContext(authtransport.WithSessionContext(req.Context(), session))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	})
+
+	t.Run("names uses the same fallback", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations/names", nil)
+		req = req.WithContext(authtransport.WithSessionContext(req.Context(), session))
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	})
+
+	t.Run("missing session remains forbidden", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations?page=1&pageSize=10", nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	})
+
+	t.Run("explicit super scope with empty ID remains global", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations?page=1&pageSize=10", nil)
+		ctx := authtransport.WithSessionContext(req.Context(), session)
+		ctx = tenantctx.WithTenantScope(ctx, "", "", tenantctx.TenantFilterSuperAdmin)
+		req = req.WithContext(ctx)
+		got := withCollectionTenantFallback(req)
+		scope := tenantctx.TenantScopeFromContext(got.Context())
+		assert.Empty(t, scope.OrganizationID)
+		assert.Equal(t, tenantctx.TenantFilterSuperAdmin, scope.Mode)
+	})
+
+	t.Run("existing cross-tenant target is not replaced by session org", func(t *testing.T) {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/organizations?page=1&pageSize=10", nil)
+		ctx := authtransport.WithSessionContext(req.Context(), session)
+		ctx = tenantctx.WithTenantScope(ctx, "target-org", "target", tenantctx.TenantFilterCross)
+		req = req.WithContext(ctx)
+		got := withCollectionTenantFallback(req)
+		scope := tenantctx.TenantScopeFromContext(got.Context())
+		assert.Equal(t, "target-org", scope.OrganizationID)
+		assert.Equal(t, tenantctx.TenantFilterCross, scope.Mode)
+	})
 }
 
 func TestRealRoutes_GetOrganizations_Names(t *testing.T) {

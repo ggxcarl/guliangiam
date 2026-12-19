@@ -23,6 +23,7 @@ check-doc-anchors.py 校验「《文档名》§N.M」式的章节锚点，但不
 
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import sys
@@ -107,11 +108,10 @@ def resolve_target(source_path, raw_target):
     return resolved, ""
 
 
-def iter_doc_files():
+def iter_doc_files(docs_root: str):
     paths = []
-    docs_root = os.path.join(REPO, "docs")
     for dirpath, dirnames, filenames in os.walk(docs_root):
-        dirnames[:] = sorted(d for d in dirnames if d not in {"node_modules", ".git"})
+        dirnames[:] = sorted(d for d in dirnames if d not in {"node_modules", ".git", "docs-archive"})
         for name in sorted(filenames):
             if name.endswith(".md"):
                 paths.append(os.path.join(dirpath, name))
@@ -123,9 +123,12 @@ def iter_doc_files():
 
 
 def main():
+    parser = argparse.ArgumentParser(description="校验 Markdown 相对链接")
+    parser.add_argument("--root", default=os.path.join(REPO, "docs"), help="文档根目录")
+    args = parser.parse_args()
     problems = []
     checked = 0
-    for path in iter_doc_files():
+    for path in iter_doc_files(args.root):
         with open(path, encoding="utf-8") as handle:
             raw = handle.read()
         relpath = os.path.relpath(path, REPO)

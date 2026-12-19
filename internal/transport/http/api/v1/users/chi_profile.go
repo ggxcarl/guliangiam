@@ -21,12 +21,13 @@ func registerProfileRoutes(router chi.Router, handler Handler) {
 			return
 		}
 
-		if err := handler.UpdateProfile(r.Context(), organizationID, chi.URLParam(r, "id"), request); err != nil {
+		revision, err := handler.UpdateProfileWithRevision(r.Context(), organizationID, chi.URLParam(r, "id"), request)
+		if err != nil {
 			route.WriteError(w, r, err)
 			return
 		}
 
-		route.WriteJSON(w, http.StatusOK, presenter.NewActionResponse("updated", "resource updated"))
+		route.WriteJSON(w, http.StatusOK, presenter.NewActionResponseWithData("updated", "resource updated", map[string]any{"revision": revision}))
 	})
 
 	router.Put("/api/v1/users/{id}/role-bindings", func(w http.ResponseWriter, r *http.Request) {

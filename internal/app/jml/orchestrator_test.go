@@ -52,6 +52,12 @@ func (s *stubUsersRepo) GetByUsername(context.Context, string, string) (*users.U
 func (s *stubUsersRepo) GetByLoginIdentifier(context.Context, string, string) (*users.User, error) {
 	return nil, nil
 }
+func (s *stubUsersRepo) CountLoginEmailUsers(context.Context, string, string) (int64, error) {
+	return 1, nil
+}
+func (s *stubUsersRepo) CountLoginPhoneUsers(context.Context, string, []string) (int64, error) {
+	return 1, nil
+}
 func (s *stubUsersRepo) List(context.Context, users.ListQuery) ([]*users.User, int64, error) {
 	return nil, 0, nil
 }
@@ -61,7 +67,7 @@ func (s *stubUsersRepo) UpdateForOrganization(context.Context, *users.User, stri
 	return nil
 }
 func (s *stubUsersRepo) UpdateProfile(context.Context, *users.UserProfile) error { return nil }
-func (s *stubUsersRepo) SetContactVerifiedForOrganization(context.Context, string, string, bool, bool) error {
+func (s *stubUsersRepo) MarkContactVerifiedForOrganization(context.Context, string, string, string, string) error {
 	return nil
 }
 func (s *stubUsersRepo) UpdateCollectionsForOrganization(context.Context, string, string, users.UserCollections) error {
@@ -76,6 +82,7 @@ func (s *stubUsersRepo) UpdatePasswordCredential(context.Context, *users.UserCre
 func (s *stubUsersRepo) ReplaceIdentities(context.Context, string, []users.UserIdentity) error {
 	return nil
 }
+func (s *stubUsersRepo) UpdateIdentity(context.Context, *users.UserIdentity) error { return nil }
 func (s *stubUsersRepo) CreateIdentity(context.Context, *users.UserIdentity) error { return nil }
 func (s *stubUsersRepo) DeleteIdentity(context.Context, string, string) error      { return nil }
 func (s *stubUsersRepo) ReplaceMfaMethods(context.Context, string, []users.UserMfaMethod) error {

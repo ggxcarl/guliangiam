@@ -2,7 +2,7 @@ import { useState, useCallback, type FC } from "react";
 import { App, Button, Form, Input, Modal, Space, Typography } from "antd";
 import { MailOutlined, PhoneOutlined } from "@ant-design/icons";
 import { useTranslation } from "react-i18next";
-import { requestDocumentJson, isHttpError } from "@/shared/api/http";
+import { isHttpError } from "@/shared/api/http";
 import {
   getUser,
   updateUserProfile,
@@ -19,8 +19,6 @@ import {
 import { SendCodeInput } from "@/shared/ui/SendCodeInput";
 import { CaptchaChallengeModal } from "@/shared/ui/CaptchaChallengeModal";
 import { useCaptchaSendGate, type CaptchaAnswer } from "@/shared/hooks/useCaptchaSendGate";
-
-import { AUTH_VERIFICATION_CODE_SEND, AUTH_VERIFICATION_CODE_VERIFY } from "@/shared/api/paths";
 
 /**
  * 区分「提供商未配置/不可用」（后端 503 unavailable 语义）与真实发送失败：
@@ -137,14 +135,24 @@ const ResetContactModal: FC<ResetContactModalProps> = ({
   });
 
   const sendCode = useCallback(async () => {
-    // finalized 阶段改走用户级端点：目标为已保存的新联系方式，验证通过后会
-    // 在服务端翻转 email_verified/phone_verified 标记（generic auth 端点无此语义）。
-    if (step === "finalized") {
-      // 二次验证走用户级管理端点，投递同样受服务端发码门与最小间隔约束。
+    // Both phases use the target-user management ceremony. Before the profile
+    // write `destination` is the NEW contact and issues a contact_binding proof;
+    // after the write it is omitted so the code targets the stored contact and
+    // flips only that channel's verified flag.
+    if (step === "input" || step === "verify" || step === "finalized") {
+      const destination = step === "finalized" ? "" : currentRecipient();
+      const proofCountry = step === "verify" && mode === "phone" ? countryCode : "";
       await sendGate
         .requestSend(async (answer: CaptchaAnswer) => {
           try {
-            await sendUserContactVerification(userId, mode, organizationId, answer);
+            await sendUserContactVerification(
+              userId,
+              mode,
+              organizationId,
+              answer,
+              destination,
+              proofCountry,
+            );
             message.success(t("verification.codeSent"));
           } catch (e) {
             // 429 说明这次没打到服务商：按 Retry-After 锁住入口并收起弹框。
@@ -155,44 +163,11 @@ const ResetContactModal: FC<ResetContactModalProps> = ({
             message.error(contactSendErrorMessage(t, e));
             throw e;
           }
+          if (step === "input") setStep("verify");
         })
         .catch(() => undefined);
-      return;
     }
-    const recipient = currentRecipient();
-    if (!recipient) {
-      if (mode === "email") message.warning(t("enterContactFirst"));
-      return;
-    }
-    // 人机校验未确认前不投递：这条端点复用的正是服务端强制的发码门。
-    await sendGate
-      .requestSend(async (answer: CaptchaAnswer) => {
-        try {
-          await requestDocumentJson(AUTH_VERIFICATION_CODE_SEND, {
-            method: "POST",
-            body: JSON.stringify({
-              organizationId,
-              type: mode === "email" ? "email" : "phone",
-              recipient,
-              captchaId: answer.captchaId,
-              captchaToken: answer.token,
-            }),
-          });
-          message.success(t("verification.codeSent"));
-          // input 步推进到 verify；已在 verify 时保持原步，只是重发一次码。
-          if (step === "input") setStep("verify");
-        } catch (e) {
-          // 服务端的最小发送间隔直接驱动重发倒计时：429 说明这次没打到服务商。
-          if (isHttpError(e) && e.status === 429 && e.retryAfterSeconds) {
-            sendGate.startCooldown(e.retryAfterSeconds);
-            sendGate.cancel();
-          }
-          message.error(contactSendErrorMessage(t, e));
-          throw e;
-        }
-      })
-      .catch(() => undefined);
-  }, [currentRecipient, message, mode, organizationId, sendGate, step, t, userId]);
+  }, [countryCode, currentRecipient, message, mode, organizationId, sendGate, step, t, userId]);
 
   const handleOk = useCallback(async () => {
     if (!newContact || !code) return;
@@ -201,21 +176,10 @@ const ResetContactModal: FC<ResetContactModalProps> = ({
     setConfirmLoading(true);
     try {
       try {
-        await requestDocumentJson(AUTH_VERIFICATION_CODE_VERIFY, {
-          method: "POST",
-          body: JSON.stringify({
-            type: mode === "email" ? "email" : "phone",
-            recipient,
-            code,
-          }),
-        });
-      } catch {
-        message.error(t("verifyCodeFailed"));
-        return;
-      }
-      try {
         // 先取当前完整档案再合并新联系方式：PUT /profile 是全量替换，
-        // 部分 payload 会把姓名/证件/自定义属性等其余字段清空。
+        // 部分 payload 会把姓名/证件/自定义属性等其余字段清空。验证码随
+        // 本次写入在同一后端事务中消费，不再先调用与目标用户脱节的通用
+        // verify 接口；无效码不会落库，重放也不能再次修改资料。
         const detail = await getUser(userId, organizationId);
         const payload = profileToPayload(detail.profile ?? {});
         if (mode === "email") {
@@ -225,6 +189,8 @@ const ResetContactModal: FC<ResetContactModalProps> = ({
           payload.phone = recipient;
           payload.countryCode = countryCode ?? "";
         }
+        payload.verificationCode = code;
+        payload.verificationChannel = mode;
         await updateUserProfile(userId, payload, organizationId);
       } catch {
         message.error(t("resource:user.contactUpdateFailed"));

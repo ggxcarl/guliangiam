@@ -51,6 +51,11 @@ WHERE u.id = ? AND u.deleted_at IS NULL`
 	queryGetUserByIDForOrganization = `SELECT ` + userAggregateColumns + userAggregateFrom + `
 WHERE u.id = ? AND u.organization_id = ? AND u.deleted_at IS NULL`
 
+	queryGetUserLivenessByIDForOrganization = `
+SELECT u.id, u.organization_id, u.status, u.is_forbidden, u.is_deleted, u.deleted_at
+FROM ` + "`users`" + ` u
+WHERE u.id = ? AND u.organization_id = ? AND u.deleted_at IS NULL`
+
 	// queryLockUserByID 取用户行的行级锁（FOR UPDATE），直到事务提交/回滚。
 	// 与 postgres 同名常量语义一致：锚点必须是用户行（首次登录时会话行尚不存在）。
 	queryLockUserByID = `
@@ -70,6 +75,20 @@ WHERE (? = '' OR u.organization_id = ?) AND u.username = ? AND u.deleted_at IS N
 WHERE (? = '' OR u.organization_id = ?) AND u.deleted_at IS NULL
   AND (u.username = ? OR LOWER(p.email) = LOWER(?) OR p.phone = ?)
 LIMIT 5`
+
+	queryCountLoginEmailUsers = `
+SELECT u.id
+FROM ` + "`users`" + ` u
+JOIN ` + "`user_profiles`" + ` p ON p.user_id = u.id AND p.deleted_at IS NULL
+WHERE (? = '' OR u.organization_id = ?) AND u.deleted_at IS NULL
+  AND LOWER(p.email) = LOWER(?)`
+
+	queryCountLoginPhoneUsersPrefix = `
+SELECT u.id
+FROM ` + "`users`" + ` u
+JOIN ` + "`user_profiles`" + ` p ON p.user_id = u.id AND p.deleted_at IS NULL
+WHERE (? = '' OR u.organization_id = ?) AND u.deleted_at IS NULL
+  AND p.phone IN (` // closing ")" plus FOR UPDATE is appended by the repository
 
 	queryListUsers = `SELECT ` + userAggregateColumns + userAggregateFrom + `
 WHERE (? = '' OR u.organization_id = ?)
@@ -211,11 +230,29 @@ ON DUPLICATE KEY UPDATE
     balance_credit = VALUES(balance_credit),
     balance_currency = VALUES(balance_currency)`
 
-	queryUpdateUserContactVerified = `
+	queryMarkEmailContactVerified = `
 UPDATE ` + "`user_profiles`" + ` p
 JOIN ` + "`users`" + ` u ON u.id = p.user_id
-SET p.email_verified = ?, p.phone_verified = ?
-WHERE p.user_id = ? AND u.organization_id = ? AND u.deleted_at IS NULL`
+SET p.email_verified = TRUE, p.updated_at = NOW(6)
+WHERE p.user_id = ? AND u.organization_id = ? AND LOWER(p.email) = LOWER(?) AND u.deleted_at IS NULL`
+	queryMarkPhoneContactVerified = `
+UPDATE ` + "`user_profiles`" + ` p
+JOIN ` + "`users`" + ` u ON u.id = p.user_id
+SET p.phone_verified = TRUE, p.updated_at = NOW(6)
+WHERE p.user_id = ? AND u.organization_id = ? AND p.phone = ? AND u.deleted_at IS NULL`
+	// MySQL reports changed rows, not matched rows. Re-check the same guarded
+	// predicate when an idempotent UPDATE changed nothing, so an already
+	// verified contact remains successful instead of becoming a false 404.
+	queryEmailContactForVerification = `
+SELECT 1
+FROM ` + "`user_profiles`" + ` p
+JOIN ` + "`users`" + ` u ON u.id = p.user_id
+WHERE p.user_id = ? AND u.organization_id = ? AND LOWER(p.email) = LOWER(?) AND u.deleted_at IS NULL`
+	queryPhoneContactForVerification = `
+SELECT 1
+FROM ` + "`user_profiles`" + ` p
+JOIN ` + "`users`" + ` u ON u.id = p.user_id
+WHERE p.user_id = ? AND u.organization_id = ? AND p.phone = ? AND u.deleted_at IS NULL`
 
 	queryUpsertUserCollections = `
 INSERT INTO ` + "`user_collections`" + ` (user_id, addresses, managed_accounts, face_ids, cart, mfa_items, mfa_accounts, application_scopes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -243,14 +280,19 @@ ON DUPLICATE KEY UPDATE
     custom10 = VALUES(custom10)`
 
 	queryDeleteUserIdentities = `DELETE FROM ` + "`user_identities`" + ` WHERE user_id = ?`
+	queryUpdateUserIdentity   = `UPDATE ` + "`user_identities`" + `
+SET provider_account = ?, profile_snapshot = ?
+WHERE id = ? AND user_id = ? AND provider_id = ?`
 	queryInsertUserIdentity   = `INSERT INTO ` + "`user_identities`" + ` (id, user_id, provider_id, identity_type, subject, provider_account, profile_snapshot, linked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
 	queryDeleteSingleIdentity = `DELETE FROM ` + "`user_identities`" + ` WHERE user_id = ? AND id = ?`
 
 	queryDeleteUserMfaMethods = `DELETE FROM ` + "`user_mfa_methods`" + ` WHERE user_id = ?`
 	queryInsertUserMfaMethod  = `INSERT INTO ` + "`user_mfa_methods`" + ` (id, user_id, method_type, enabled, verified, display_name, last_used_at) VALUES (?, ?, ?, ?, ?, ?, ?)`
 
-	queryDeleteUserRoleBindings = `DELETE FROM ` + "`user_role_bindings`" + ` WHERE user_id = ?`
-	queryInsertUserRoleBinding  = `INSERT INTO ` + "`user_role_bindings`" + ` (user_id, role_id) VALUES (?, ?)`
+	queryDeleteUserRoleBindings         = `DELETE FROM ` + "`user_role_bindings`" + ` WHERE user_id = ?`
+	queryDeleteOrdinaryUserRoleBindings = `DELETE FROM ` + "`user_role_bindings`" + ` WHERE user_id = ? AND COALESCE(source, 'manual') <> 'iga_jit'`
+	queryInsertUserRoleBinding          = `INSERT INTO ` + "`user_role_bindings`" + ` (user_id, role_id) VALUES (?, ?)`
+	queryInsertOrdinaryUserRoleBinding  = `INSERT INTO ` + "`user_role_bindings`" + ` (user_id, role_id) VALUES (?, ?) ON DUPLICATE KEY UPDATE user_id = VALUES(user_id)`
 
 	queryDeleteUserGroupMemberships = `DELETE FROM ` + "`user_group_memberships`" + ` WHERE user_id = ?`
 	queryInsertUserGroupMembership  = `INSERT INTO ` + "`user_group_memberships`" + ` (user_id, group_id) VALUES (?, ?)`
@@ -260,12 +302,41 @@ ON DUPLICATE KEY UPDATE
 	queryDeleteUser = `UPDATE ` + "`users`" + ` SET deleted_at = NOW(), is_deleted = true, updated_at = NOW() WHERE id = ? AND organization_id = ? AND deleted_at IS NULL`
 
 	queryListRoleBindingsByUserIDs = `SELECT user_id, role_id FROM ` + "`user_role_bindings`" + ` WHERE user_id IN (PLACEHOLDER_IDS)`
-	queryListRoleNamesForUser      = `
+	queryListJITRoleBindingIDs     = `SELECT role_id FROM ` + "`user_role_bindings`" + ` WHERE user_id = ? AND source = 'iga_jit' ORDER BY role_id`
+	queryListActiveUserIDsByRole   = `
+SELECT ur.user_id
+FROM ` + "`user_role_bindings`" + ` ur
+JOIN ` + "`users`" + ` u ON u.id = ur.user_id
+WHERE ur.role_id = ? AND u.deleted_at IS NULL
+ORDER BY ur.user_id`
+	queryListRoleNamesForUser = `
 SELECT r.name
 FROM ` + "`user_role_bindings`" + ` ur
 JOIN ` + "`roles`" + ` r ON ur.role_id = r.id
 WHERE ur.user_id = ? AND r.is_enabled = 1
+  AND COALESCE(ur.source, 'manual') <> 'iga_jit'
 ORDER BY r.name`
+
+	queryListOrdinaryRoleIDsForUser = `
+SELECT ur.role_id
+FROM ` + "`user_role_bindings`" + ` ur
+WHERE ur.user_id = ?
+  AND COALESCE(ur.source, 'manual') <> 'iga_jit'
+ORDER BY ur.role_id`
+
+	queryListActiveUserIDsByRoleIDs = `
+SELECT DISTINCT ur.user_id
+FROM ` + "`user_role_bindings`" + ` ur
+JOIN ` + "`users`" + ` u ON u.id = ur.user_id
+WHERE ur.role_id IN (PLACEHOLDER_IDS) AND u.deleted_at IS NULL
+ORDER BY ur.user_id`
+	queryLockRoleBindingsForUser = `
+SELECT r.id
+FROM ` + "`user_role_bindings`" + ` ur
+JOIN ` + "`roles`" + ` r ON r.id = ur.role_id
+WHERE ur.user_id = ?
+ORDER BY r.id
+FOR SHARE OF r`
 	queryListGroupMembershipsByUserIDs = `SELECT user_id, group_id FROM ` + "`user_group_memberships`" + ` WHERE user_id IN (PLACEHOLDER_IDS)`
 
 	queryGetPasswordHistory = `
@@ -318,10 +389,24 @@ WHERE user_id IN (PLACEHOLDER_IDS)
 ORDER BY method_type ASC`
 )
 
-// 方言敏感 UPSERT — 经 mysqlshared.Dialect.Upsert 生成
-var queryUpsertUserProfile = `INSERT INTO ` + "`user_profiles`" + ` (user_id, display_name, first_name, last_name, avatar_url, email, email_verified, phone, phone_verified, country_code, region, location, birthday, gender, bio, real_name, id_card_type, id_card, passport_no, driver_license_no, id_card_expiry, issue_country, issuing_authority, passport_photo_url, driver_license_front_url, driver_license_back_url, properties) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-` + mysqlshared.Dialect.Upsert(dialect.DialectUpsert{UpdateColumns: []string{"display_name", "first_name", "last_name", "avatar_url", "email", "email_verified", "phone", "phone_verified", "country_code", "region", "location", "birthday", "gender", "bio", "real_name", "id_card_type", "id_card", "passport_no", "driver_license_no", "id_card_expiry", "issue_country", "issuing_authority", "passport_photo_url", "driver_license_front_url", "driver_license_back_url", "properties", columnUpdatedAt}}, nil) + `
-`
+// Profile writes cannot use INSERT ... ON DUPLICATE KEY UPDATE: MySQL treats a
+// duplicate email unique key as a duplicate of ANY unique key and performs the
+// update instead of raising 1062, which would silently overwrite another
+// user's profile and report success. The repository locks/checks the primary
+// row first and then issues either a pure UPDATE or a pure INSERT.
+const queryUserProfileExists = `SELECT user_id FROM ` + "`user_profiles`" + ` WHERE user_id = ? FOR UPDATE`
+
+var queryInsertUserProfile = `INSERT INTO ` + "`user_profiles`" + ` (user_id, organization_id, display_name, first_name, last_name, avatar_url, email, email_verified, phone, phone_verified, country_code, region, location, birthday, gender, bio, real_name, id_card_type, id_card, passport_no, driver_license_no, id_card_expiry, issue_country, issuing_authority, passport_photo_url, driver_license_front_url, driver_license_back_url, properties)
+SELECT ?, u.organization_id, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM ` + "`users`" + ` u WHERE u.id = ?`
+
+var queryUpdateUserProfile = `UPDATE ` + "`user_profiles`" + `
+SET display_name = ?, first_name = ?, last_name = ?, avatar_url = ?, email = ?, email_verified = ?,
+    phone = ?, phone_verified = ?, country_code = ?, region = ?, location = ?, birthday = ?, gender = ?,
+    bio = ?, real_name = ?, id_card_type = ?, id_card = ?, passport_no = ?, driver_license_no = ?,
+    id_card_expiry = ?, issue_country = ?, issuing_authority = ?, passport_photo_url = ?,
+    driver_license_front_url = ?, driver_license_back_url = ?, properties = ?, updated_at = NOW(6),
+    revision = revision + 1
+WHERE user_id = ?`
 
 var queryUpsertUserCredentials = `INSERT INTO ` + "`user_credentials`" + ` (user_id, password_hash, password_algo, password_updated_at, access_key, access_secret_hash, access_secret_rotated_at, need_update_password, access_secret_hash_prev, access_secret_prev_expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ` + mysqlshared.Dialect.Upsert(dialect.DialectUpsert{UpdateColumns: []string{"password_hash", "password_algo", "password_updated_at", "access_key", "access_secret_hash", "access_secret_rotated_at", "need_update_password", "access_secret_hash_prev", "access_secret_prev_expires_at", columnUpdatedAt}}, nil) + `

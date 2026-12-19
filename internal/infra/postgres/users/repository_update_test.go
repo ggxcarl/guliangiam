@@ -134,14 +134,20 @@ func TestUpdateProfile_ExecError(t *testing.T) {
 func TestUpdateProfile_Success(t *testing.T) {
 	ctx := context.Background()
 	userProfile := &domain.UserProfile{}
+	var profileSQL string
 	mockDB := &shared.MockDBTX{
 		ExecFn: func(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+			if strings.Contains(sql, "INTO guliangiam.user_profiles") {
+				profileSQL = sql
+			}
 			return pgconn.NewCommandTag("UPDATE 1"), nil
 		},
 	}
 	repo := NewRepository(mockDB)
 	err := repo.UpdateProfile(ctx, userProfile)
 	assert.NoError(t, err)
+	assert.Contains(t, profileSQL, "updated_at = now()")
+	assert.Contains(t, profileSQL, "revision = user_profiles.revision + 1")
 }
 
 // 证件列必须随 PUT /profile 一起进入 UPSERT：$19-$26 对应

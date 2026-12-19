@@ -89,6 +89,7 @@ func (row organizationPublicRow) toDomain() (*domain.Organization, error) {
 type Repository struct {
 	db         shared.DBTX
 	publicPool publicDiscoveryPool // optional — set for pool-level RLS-bypass queries
+	policyPool mfaPolicyPool       // optional — root pool for exact-ID ancestor policy reads
 }
 
 // publicDiscoveryPool/publicDiscoveryConn/publicDiscoveryTx narrow the pgx
@@ -160,6 +161,7 @@ func NewRepository(db shared.DBTX, pools ...*pgxpool.Pool) Repository {
 	r := Repository{db: db}
 	if len(pools) > 0 && pools[0] != nil {
 		r.publicPool = pgxPublicDiscoveryPool{pool: pools[0]}
+		r.policyPool = pgxMFAPolicyPool{pool: pools[0]}
 	}
 	return r
 }
@@ -300,7 +302,7 @@ func (r Repository) GetBySlugPublic(ctx context.Context, slug string) (*domain.O
 
 func (r Repository) List(ctx context.Context, query domain.ListQuery) ([]*domain.Organization, int64, error) {
 	offset := shared.PageOffset(query.Page, query.PageSize)
-	rows, err := r.db.Query(ctx, queryListOrganizations, query.Keyword, query.Status, shared.ClampPageSize(query.PageSize), offset)
+	rows, err := r.db.Query(ctx, queryListOrganizations, query.Keyword, query.Status, query.OrganizationID, shared.ClampPageSize(query.PageSize), offset)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -327,7 +329,7 @@ func (r Repository) List(ctx context.Context, query domain.ListQuery) ([]*domain
 	}
 
 	var total int64
-	if err := r.db.QueryRow(ctx, queryCountOrganizations, query.Keyword, query.Status).Scan(&total); err != nil {
+	if err := r.db.QueryRow(ctx, queryCountOrganizations, query.Keyword, query.Status, query.OrganizationID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 

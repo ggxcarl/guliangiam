@@ -18,6 +18,7 @@ import (
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	platformhttp "github.com/guliangiam/guliangiam/internal/platform/http"
 )
 
 // schemeHTTP 是 SSRF 校验允许的明文协议。
@@ -193,29 +194,32 @@ func IsSafeIP(ip net.IP) bool {
 	return true
 }
 
+// CheckRedirect validates every redirect target before the client follows it.
+// The dial-time IP check remains the authoritative SSRF gate; this check also
+// blocks non-HTTP schemes and redirect chains beyond ten hops.
+func CheckRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return apperrors.NewUnavailable("ssrf: too many redirects")
+	}
+	if req.URL.Scheme != "http" && req.URL.Scheme != schemeHTTPS {
+		return apperrors.NewInvalidArgumentf("ssrf: redirect to %q not allowed", req.URL.Scheme)
+	}
+	if err := ValidateURL(req.URL.String()); err != nil {
+		return err
+	}
+	platformhttp.HardenCrossOriginRedirect(req, via)
+	return nil
+}
+
 // SafeHTTPClient 返回一个带 SSRF 防护和超时的 *http.Client。
 func SafeHTTPClient(timeout time.Duration) *http.Client {
 	if timeout == 0 {
 		timeout = 30 * time.Second
 	}
 	return &http.Client{
-		Timeout:   timeout,
-		Transport: SafeTransport(timeout),
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			// 每跳重定向都重新走 dial 时的 IP 校验
-			if len(via) >= 10 {
-				return apperrors.NewUnavailable("ssrf: too many redirects")
-			}
-			// 禁止跨 scheme 重定向（http→file:// 等）
-			if req.URL.Scheme != "http" && req.URL.Scheme != schemeHTTPS {
-				return apperrors.NewInvalidArgumentf("ssrf: redirect to %q not allowed", req.URL.Scheme)
-			}
-			// 目标 URL 基础校验
-			if err := ValidateURL(req.URL.String()); err != nil {
-				return err
-			}
-			return nil
-		},
+		Timeout:       timeout,
+		Transport:     SafeTransport(timeout),
+		CheckRedirect: CheckRedirect,
 	}
 }
 
@@ -295,11 +299,5 @@ func parseAllowlist(items []string) ipAllowlist {
 }
 
 func redirectCheck(req *http.Request, via []*http.Request) error {
-	if len(via) >= 10 {
-		return apperrors.NewUnavailable("ssrf: too many redirects")
-	}
-	if req.URL.Scheme != "http" && req.URL.Scheme != schemeHTTPS {
-		return apperrors.NewInvalidArgumentf("ssrf: redirect to %q not allowed", req.URL.Scheme)
-	}
-	return nil
+	return CheckRedirect(req, via)
 }

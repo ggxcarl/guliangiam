@@ -20,7 +20,9 @@ export function StatCard({ title, value, delta, icon, loading, onClick }: StatCa
     >
       <div className="gl-metric-card__header">
         {icon && <span className="gl-metric-card__icon">{icon}</span>}
-        <div className="gl-metric-card__label">{title}</div>
+        <div className="gl-metric-card__label" title={title}>
+          {title}
+        </div>
       </div>
       <div className="gl-metric-card__body">
         {loading ? (

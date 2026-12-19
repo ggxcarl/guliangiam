@@ -364,6 +364,9 @@ func (s *Service) GetUserInfo(ctx context.Context, accessToken string) (*UserInf
 	if err != nil {
 		return nil, err
 	}
+	if err := validateAccountUserActive(user); err != nil {
+		return nil, err
+	}
 
 	// `openid` guarantees only `sub`.
 	response := &UserInfoResponse{Sub: user.ID}

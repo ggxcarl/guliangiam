@@ -1,5 +1,7 @@
 {
   "user": {
+    "unrecognizedBirthday": "Unrecognized date value: {{value}}",
+    "unrecognizedBirthdayHint": "Select a valid date before saving. The birthday column is a DATE; if this value came from stored data, it also requires a data-integrity investigation.",
     "title": "Người dùng",
     "jobTitle": "Chức vụ",
     "detailTitle": "Người dùng: {{name}}",
@@ -496,7 +498,7 @@
     "trustedDeviceStatusRevoked": "Đã thu hồi",
     "trustedDeviceStatusExpired": "Đã hết hạn",
     "propertiesOwnerHint": "{{count}} thuộc tính tùy chỉnh. Hãy chỉnh sửa tại tab «Properties» để cả hai tab luôn đồng bộ.",
-    "adminHint": "Administrators bypass role-based permission checks.",
+    "adminHint": "Legacy administrator flag for console permission projection and compatible flows. Changing it requires users:admin; self-revocation and removing the last active administrator are rejected.",
     "contactVerification": "Contact verification",
     "contactVerificationDesc": "Verification codes are sent to the saved email or phone only. Update and save the profile before verifying a new contact.",
     "manageProviders": "Manage providers",
@@ -1284,6 +1286,11 @@
     "footerHtml": "HTML chân trang",
     "signupPageHtml": "HTML trang đăng ký",
     "signinPageHtml": "HTML trang đăng nhập",
+    "signinHtmlOverrideHint": "Full-page override: when set, the live sign-in page renders only this HTML; header/footer, custom CSS, form CSS, side panel HTML and sign-in item layout no longer apply. The HTML is sanitized (scripts and event attributes are removed).",
+    "signinHtmlOverrideActive": "Full-page sign-in HTML is active. The live sign-in page renders only this HTML; the built-in form and all other sign-in page customization below are bypassed.",
+    "signupHtmlOverrideHint": "Full-page override: when set, the live sign-up page renders only this HTML; header/footer, custom CSS, form CSS, side panel HTML and sign-up item layout no longer apply. The HTML is sanitized (scripts and event attributes are removed).",
+    "signupHtmlOverrideActive": "Full-page sign-up HTML is active. The live sign-up page renders only this HTML; the built-in form and all other sign-up page customization below are bypassed.",
+    "fullPageHtmlOverriddenPrefix": "Filled but not applied in full-page mode:",
     "customCss": "CSS tùy chỉnh (toàn cục)",
     "customHeader": "Đầu trang tùy chỉnh (meta/style ngoài)",
     "brandSection": "Thương hiệu ứng dụng",
@@ -2067,6 +2074,9 @@
     "providerEnabled": "Đã bật nhà cung cấp.",
     "enableFailed": "Không thể bật nhà cung cấp.",
     "enableConfirm": "Bật nhà cung cấp này? Nó sẽ tham gia định tuyến ngay lập tức.",
+    "disableConfirm": "Disable this provider? It stops participating in routing until re-enabled; its configuration and credentials are retained.",
+    "providerDisabled": "Provider disabled.",
+    "disableFailed": "Failed to disable provider.",
     "mfa": {
       "radiusServer": "Máy chủ RADIUS",
       "radiusServerHint": "URL tuyệt đối kèm máy chủ và cổng, ví dụ radius://radius.example.com:1812. Runtime đăng nhập suy ra máy chủ và cổng RADIUS từ giá trị này.",
@@ -3642,6 +3652,8 @@
     "userAgent": "User-Agent"
   },
   "faceId": {
+    "accessKeyId": "AccessKey ID",
+    "accessKeySecret": "AccessKey Secret",
     "title": "Face ID Providers",
     "description": "Manage face recognition providers, configure endpoints and recognition parameters.",
     "searchPlaceholder": "Filter by provider name",

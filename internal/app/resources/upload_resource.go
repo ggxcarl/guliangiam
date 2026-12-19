@@ -20,7 +20,8 @@ import (
 // UploadResourceCommand contains the parameters for uploading a file.
 type UploadResourceCommand struct {
 	Owner    string // trusted organization ID or platform-admin-selected slug
-	User     string // username or user ID
+	ActorID  string // verified session user ID; never taken from the query "user"
+	User     string // legacy display/upload attribution, not an authorization principal
 	Tag      string // avatar, logo, favicon, idCard, etc.
 	FileName string // original file name
 	FileSize int64
@@ -70,6 +71,7 @@ func (s Service) UploadResource(ctx context.Context, command UploadResourceComma
 	resource := &domain.Resource{
 		ID:             id,
 		OrganizationID: command.Owner,
+		CreatedBy:      command.ActorID,
 		Name:           filePath,
 		DisplayName:    command.FileName,
 		Type:           resourceType,

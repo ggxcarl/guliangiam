@@ -77,12 +77,16 @@ func (r Repository) Update(ctx context.Context, t *domain.Transaction) error {
 	} else {
 		metadata = json.RawMessage(`{}`)
 	}
-	tag, err := r.db.Exec(ctx, QueryUpdate, t.Status, metadata, t.UpdatedAt, t.Revision, t.ID, t.OrganizationID)
+	expectedRevision := t.Revision - 1
+	tag, err := r.db.Exec(ctx, QueryUpdate, t.Status, metadata, t.UpdatedAt, t.Revision, t.ID, t.OrganizationID, expectedRevision)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return apperrors.NewNotFound("transaction not found")
+		return shared.ClassifyRevisionZeroRows(
+			ctx, r.db, querySelectRevision, "transaction", "transaction not found",
+			expectedRevision, t.ID, t.OrganizationID,
+		)
 	}
 	return nil
 }

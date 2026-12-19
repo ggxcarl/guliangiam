@@ -5,7 +5,6 @@ import (
 
 	"github.com/guliangiam/guliangiam/internal/app/jml"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
-	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
@@ -27,7 +26,7 @@ func (s *Service) DeleteUser(ctx context.Context, command DeleteUserCommand) err
 		return apperrors.NewInvalidArgument("id is required")
 	}
 
-	var deletedUserID, deletedOrgID, deletedOrgSlug, deletedUsername string
+	var deletedOrgID, deletedOrgSlug, deletedUsername string
 	if err := runInTx(ctx, s.UOW, func(ctx context.Context, tx appuow.UnitOfWork) error {
 		// A foreign user id must look deleted-or-missing, not forbidden: no
 		// existence probe, no write, no audit.
@@ -43,13 +42,29 @@ func (s *Service) DeleteUser(ctx context.Context, command DeleteUserCommand) err
 		if err := assertCanManagePlatformAdmin(ctx, tx, command.ActorIsPlatformAdmin, user.ID); err != nil {
 			return err
 		}
+		if user.IsAdmin && !userDeactivated(user) {
+			guard, err := lockAdminFlagMutation(ctx, tx, user.OrganizationID)
+			if err != nil {
+				return err
+			}
+			if err := rejectIfLastActiveAdmin(ctx, guard, user); err != nil {
+				return err
+			}
+		}
 
 		organization, err := tx.Organizations().GetByID(ctx, user.OrganizationID)
 		if err != nil {
 			return err
 		}
+		if s.RolePolicies != nil && (organization == nil || organization.Slug == "") {
+			return apperrors.NewInternal("organization missing for user deletion role projection")
+		}
 		if organization != nil && organization.Slug == "built-in" && user.Username == "admin" {
 			return apperrors.NewForbidden("cannot delete built-in admin user")
+		}
+		organizationSlug := ""
+		if organization != nil {
+			organizationSlug = organization.Slug
 		}
 
 		now := s.Clock.Now()
@@ -86,30 +101,27 @@ func (s *Service) DeleteUser(ctx context.Context, command DeleteUserCommand) err
 			if err := s.JML.OnUserDeactivated(ctx, tx, user.ID, user.OrganizationID, jml.SafeUserPayload(user)); err != nil {
 				return err
 			}
-		} else {
-			if _, err := tx.Sessions().RevokeByUserExcept(ctx, user.ID, "", now); err != nil {
-				return err
-			}
-
-			if _, err := tx.Tokens().RevokeByQuery(ctx, tokendomain.RevokeQuery{UserID: user.ID}, now); err != nil {
-				return err
-			}
+		} else if err := jml.RevokeUserAccessWithoutLeaver(ctx, tx, user.ID, now); err != nil {
+			return err
 		}
 
-		deletedUserID = user.ID
+		// Deletion changes the grouping subject even though the soft-deleted
+		// user may no longer be readable by the worker. Carry the stable org
+		// slug/username and enqueue in the same transaction as the deletion.
+		if err := s.enqueueDeletedRoleProjection(ctx, tx, user.OrganizationID, organizationSlug, user.Username, user.ID); err != nil {
+			return err
+		}
+
 		deletedOrgID = user.OrganizationID
-		deletedOrgSlug = organization.Slug
+		deletedOrgSlug = organizationSlug
 		deletedUsername = user.Username
 		return nil
 	}); err != nil {
 		return err
 	}
 
-	// A soft-deleted user must not keep role inheritance in Casbin.
-	if s.RolePolicies != nil && deletedUserID != "" {
-		if syncErr := s.RolePolicies.SyncUserRoles(ctx, deletedOrgID, deletedOrgSlug, deletedUsername, nil); syncErr != nil {
-			return apperrors.WrapInternal(syncErr, "delete user: clear casbin role inheritance")
-		}
-	}
+	// Best-effort fast path; the transactional outbox event remains the
+	// durability boundary for clearing the deleted user's groupings.
+	s.projectDeletedUserRolesAfterCommit(ctx, deletedOrgID, deletedOrgSlug, deletedUsername)
 	return nil
 }

@@ -50,6 +50,7 @@ Why this exists
 
 from __future__ import annotations
 
+import argparse
 import glob
 import os
 import re
@@ -244,6 +245,12 @@ def validate_indirect_gates(
 
 
 def main() -> int:
+    global DOC_GLOB
+    parser = argparse.ArgumentParser(description="检查门禁接线及文档路径引用")
+    parser.add_argument("--docs-root", default=os.path.join(REPO, "docs"))
+    args = parser.parse_args()
+    DOC_GLOB = os.path.join(args.docs_root, "**", "*.md")
+    staging = os.path.basename(args.docs_root) == "docs-next"
     problems: list[str] = []
 
     gates = sorted(
@@ -354,6 +361,8 @@ def main() -> int:
                 if not path_ref_re.match(candidate):
                     continue
                 exists = os.path.exists(os.path.join(REPO, candidate))
+                if not exists and staging and candidate.startswith("docs/"):
+                    exists = os.path.exists(os.path.join(args.docs_root, candidate[len("docs/"):]))
                 marked_target = line[match.end():].lstrip().startswith(TARGET_STATE_MARKER)
                 if exists and marked_target:
                     problems.append(

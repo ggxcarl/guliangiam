@@ -63,6 +63,7 @@ export async function submitPromptResponse(values: {
   const redirectUrl = resolvePromptRedirectUrlImpl({
     search: values.search,
     storedSigninUrl: loadStoredSigninUrlImpl(),
+    allowedRedirectUris: values.application.redirectUris ?? undefined,
   });
 
   if (redirectUrl) {

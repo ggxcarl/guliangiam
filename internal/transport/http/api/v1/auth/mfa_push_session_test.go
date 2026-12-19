@@ -16,6 +16,7 @@ import (
 	appauth "github.com/guliangiam/guliangiam/internal/app/auth"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	notificationproviderdomain "github.com/guliangiam/guliangiam/internal/domain/notificationproviders"
+	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	domainproviders "github.com/guliangiam/guliangiam/internal/domain/providers"
 	domainsessions "github.com/guliangiam/guliangiam/internal/domain/sessions"
 	domaintokens "github.com/guliangiam/guliangiam/internal/domain/tokens"
@@ -36,6 +37,7 @@ const (
 type pushMfaUserRepo struct {
 	domainusers.Repository
 	requested []string
+	updates   int
 	user      *domainusers.User
 }
 
@@ -58,7 +60,10 @@ func (r *pushMfaUserRepo) GetByIDForOrganization(ctx context.Context, id, organi
 	return user, nil
 }
 
-func (r *pushMfaUserRepo) Update(_ context.Context, _ *domainusers.User) error { return nil }
+func (r *pushMfaUserRepo) Update(_ context.Context, _ *domainusers.User) error {
+	r.updates++
+	return nil
+}
 
 func (r *pushMfaUserRepo) ReplaceMfaMethods(_ context.Context, _ string, _ []domainusers.UserMfaMethod) error {
 	return nil
@@ -140,6 +145,18 @@ func (r *pushMfaTokenRepo) RevokeByQuery(_ context.Context, query domaintokens.R
 	return 0, nil
 }
 
+type pushMfaOrgRepo struct {
+	orgdomain.Repository
+	organization *orgdomain.Organization
+}
+
+func (r *pushMfaOrgRepo) GetByID(_ context.Context, id string) (*orgdomain.Organization, error) {
+	if r.organization == nil || r.organization.ID != id {
+		return nil, apperrors.NewNotFound("organization not found")
+	}
+	return r.organization, nil
+}
+
 type pushMfaUUID struct{}
 
 func (pushMfaUUID) NewString() (string, error) { return "generated-push-mfa-id", nil }
@@ -149,6 +166,7 @@ func (pushMfaUUID) NewString() (string, error) { return "generated-push-mfa-id",
 type pushMfaTestUOW struct {
 	audituow.AuditUOW
 	users                 *pushMfaUserRepo
+	orgs                  *pushMfaOrgRepo
 	providers             *pushMfaProviderRepo
 	notificationProviders *pushMfaChallengeNativeProviderRepo
 	sessions              *pushMfaSessionRepo
@@ -161,6 +179,8 @@ func (u *pushMfaTestUOW) WithinTransaction(ctx context.Context, fn func(context.
 
 func (u *pushMfaTestUOW) Users() domainusers.Repository { return u.users }
 
+func (u *pushMfaTestUOW) Organizations() orgdomain.Repository { return u.orgs }
+
 func (u *pushMfaTestUOW) Providers() domainproviders.Repository { return u.providers }
 
 func (u *pushMfaTestUOW) NotificationProviders() notificationproviderdomain.Repository {
@@ -171,7 +191,7 @@ func (u *pushMfaTestUOW) Sessions() domainsessions.Repository { return u.session
 
 func (u *pushMfaTestUOW) Tokens() domaintokens.Repository { return u.tokens }
 
-func newPushMfaTestHandler(t *testing.T) (Handler, *pushMfaUserRepo, *pushMfaSessionRepo, *pushMfaTokenRepo) {
+func newPushMfaTestHandler(t *testing.T) (Handler, *pushMfaUserRepo, *pushMfaSessionRepo, *pushMfaTokenRepo, *pushMfaTestUOW) {
 	t.Helper()
 	users := &pushMfaUserRepo{user: &domainusers.User{
 		ID:             pushMfaSessionUser,
@@ -186,6 +206,9 @@ func newPushMfaTestHandler(t *testing.T) (Handler, *pushMfaUserRepo, *pushMfaSes
 	tokens := &pushMfaTokenRepo{}
 	uow := &pushMfaTestUOW{
 		users: users,
+		orgs: &pushMfaOrgRepo{organization: &orgdomain.Organization{
+			ID: pushMfaOrgID, Slug: "org-a", DisplayName: "Org A",
+		}},
 		providers: &pushMfaProviderRepo{provider: &domainproviders.Provider{
 			ID: pushMfaProviderID, OrganizationID: pushMfaOrgID,
 			Category:     domainproviders.ProviderCategory("Notification"),
@@ -200,7 +223,7 @@ func newPushMfaTestHandler(t *testing.T) (Handler, *pushMfaUserRepo, *pushMfaSes
 		tokens:   tokens,
 	}
 	service := &appauth.Service{Clock: clock.SystemClock{}, UUIDGenerator: pushMfaUUID{}, UOW: uow}
-	return Handler{Service: service}, users, sessions, tokens
+	return Handler{Service: service}, users, sessions, tokens, uow
 }
 
 func pushMfaSessionRequest(path, body, userID string) *http.Request {
@@ -222,7 +245,7 @@ func pushMfaRouter(handler Handler) *chi.Mux {
 }
 
 func TestPushMfaEnableBindsUserIDToSession(t *testing.T) {
-	handler, users, _, _ := newPushMfaTestHandler(t)
+	handler, users, _, _, _ := newPushMfaTestHandler(t)
 	req := pushMfaSessionRequest("/mfa/push/enable",
 		`{"mfaPushReceiver":"receiver-a","mfaPushProvider":"`+pushMfaProviderID+`"}`, pushMfaSessionUser)
 
@@ -234,8 +257,22 @@ func TestPushMfaEnableBindsUserIDToSession(t *testing.T) {
 		"enable must resolve the session user, not a body-supplied id")
 }
 
+func TestPushMfaEnableDisabledReturns403(t *testing.T) {
+	handler, users, _, _, uow := newPushMfaTestHandler(t)
+	uow.orgs.organization.Settings.MfaItems = []orgdomain.MfaItem{{Name: "Push", Rule: "Disabled"}}
+	req := pushMfaSessionRequest("/mfa/push/enable",
+		`{"mfaPushReceiver":"receiver-b","mfaPushProvider":"`+pushMfaProviderID+`"}`, pushMfaSessionUser)
+
+	recorder := httptest.NewRecorder()
+	pushMfaRouter(handler).ServeHTTP(recorder, req)
+
+	require.Equal(t, http.StatusForbidden, recorder.Code, recorder.Body.String())
+	assert.Contains(t, recorder.Body.String(), "mfa_method_disabled")
+	assert.Zero(t, users.updates, "disabled enable must not persist user MFA state")
+}
+
 func TestPushMfaEnableRejectsForeignUserID(t *testing.T) {
-	handler, users, _, _ := newPushMfaTestHandler(t)
+	handler, users, _, _, _ := newPushMfaTestHandler(t)
 	req := pushMfaSessionRequest("/mfa/push/enable",
 		`{"userId":"`+pushMfaForeignUser+`","mfaPushReceiver":"attacker-receiver","mfaPushProvider":"`+pushMfaProviderID+`"}`,
 		pushMfaSessionUser)
@@ -249,7 +286,7 @@ func TestPushMfaEnableRejectsForeignUserID(t *testing.T) {
 }
 
 func TestPushMfaDisableBindsUserIDToSession(t *testing.T) {
-	handler, users, sessions, tokens := newPushMfaTestHandler(t)
+	handler, users, sessions, tokens, _ := newPushMfaTestHandler(t)
 	req := pushMfaSessionRequest("/mfa/push/disable",
 		`{"userId":"`+pushMfaSessionUser+`"}`, pushMfaSessionUser)
 
@@ -263,7 +300,7 @@ func TestPushMfaDisableBindsUserIDToSession(t *testing.T) {
 }
 
 func TestPushMfaDisableRejectsForeignUserID(t *testing.T) {
-	handler, users, sessions, _ := newPushMfaTestHandler(t)
+	handler, users, sessions, _, _ := newPushMfaTestHandler(t)
 	req := pushMfaSessionRequest("/mfa/push/disable",
 		`{"userId":"`+pushMfaForeignUser+`"}`, pushMfaSessionUser)
 

@@ -79,6 +79,10 @@ func (h Handler) Patch(ctx context.Context, id string, request PatchOrganization
 	return h.Service.PatchOrganization(ctx, request.toCommand(id))
 }
 
+func (h Handler) GetParentMoveConstraints(ctx context.Context, id string) (*apporganizations.ParentMoveConstraints, error) {
+	return h.Service.GetParentMoveConstraints(ctx, id)
+}
+
 // Delete soft-deletes an organization.
 func (h Handler) Delete(ctx context.Context, id string) error {
 	return h.Service.DeleteOrganization(ctx, apporganizations.DeleteOrganizationCommand{ID: id})

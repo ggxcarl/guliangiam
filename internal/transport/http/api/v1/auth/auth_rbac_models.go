@@ -87,6 +87,13 @@ m = (r.sub == p.sub || g(r.sub, p.sub, "*")) && (p.obj == "*" || r.obj == p.obj)
 //   - "platform_admin" → platformAdminRBACModel（org 通配符）
 //   - "service_account" / "user" / 空 → defaultRBACModel（org 强制匹配）
 func principalModel(principalType string) string {
+	return PrincipalModel(principalType)
+}
+
+// PrincipalModel exposes the same tenant-matching model selection to narrow
+// object-level PEPs (for example /uploads) that do not run the whole route
+// middleware chain.
+func PrincipalModel(principalType string) string {
 	switch principalType {
 	case "platform_admin":
 		return platformAdminRBACModel()
@@ -101,6 +108,14 @@ func principalModel(principalType string) string {
 // super-admin "*"/"*" policy may match. It is selected per route through
 // PermissionConfig.RestrictWildcardPolicies; ordinary routes keep the default
 // wildcard semantics.
+//
+// RestrictedPrincipalModel exposes the same exact-grant matcher to narrow PEPs for
+// sensitive field-level capabilities (for example users:admin) that must not
+// be satisfied by a broad object/action wildcard.
+func RestrictedPrincipalModel(principalType string) string {
+	return restrictedPermissionModel(principalType)
+}
+
 func restrictedPermissionModel(principalType string) string {
 	orgMatcher := "r.org == p.org"
 	roleDomain := "r.org"

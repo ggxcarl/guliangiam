@@ -105,7 +105,7 @@ func (r Repository) Create(ctx context.Context, s *domain.McpServer) error {
 	return err
 }
 
-// Update 更新 McpServer。PG 版没有 RETURNING，MySQL 直接 ExecContext。
+// Update 按实体的新 revision 写入，并以其前一个 revision 作为乐观锁守卫。
 func (r Repository) Update(ctx context.Context, s *domain.McpServer) error {
 	toolsJSON, err := json.Marshal(s.Tools)
 	if err != nil {
@@ -115,9 +115,10 @@ func (r Repository) Update(ctx context.Context, s *domain.McpServer) error {
 	if err != nil {
 		return err
 	}
+	expectedRevision := s.Revision - 1
 	result, err := r.db.ExecContext(ctx, queryUpdateMcpServer,
 		s.DisplayName, s.URL, token, s.Application, string(toolsJSON),
-		s.IsEnabled, s.UpdatedAt, s.Revision, s.ID, s.OrganizationID,
+		s.IsEnabled, s.UpdatedAt, s.Revision, s.ID, s.OrganizationID, expectedRevision,
 	)
 	if err != nil {
 		return err
@@ -127,7 +128,10 @@ func (r Repository) Update(ctx context.Context, s *domain.McpServer) error {
 		return rowsErr
 	}
 	if rows == 0 {
-		return apperrors.NewNotFound("mcp server not found")
+		return mysqlshared.ClassifyRevisionZeroRows(
+			ctx, r.db, querySelectRevision, "mcp server", "mcp server not found",
+			expectedRevision, s.ID, s.OrganizationID,
+		)
 	}
 	return nil
 }

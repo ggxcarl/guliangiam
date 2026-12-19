@@ -60,6 +60,15 @@ const (
 		  FROM "guliangiam".pay_callback_receipts
 		 WHERE channel = $1 AND payload_sha256 = $2
 	`
+	ReceiptGetByPayloadSHA256ForOrganization = `
+		SELECT id, organization_id, channel, payload_sha256, payload,
+		       headers, received_at, client_ip, process_state,
+		       event_key, out_trade_no, raw_event, error_message,
+		       created_at, updated_at, revision
+		  FROM "guliangiam".pay_callback_receipts
+		 WHERE organization_id = guliangiam.resolve_org_id($1)
+		   AND channel = $2 AND payload_sha256 = $3
+	`
 	ReceiptGetByEventKey = `
 		SELECT id, organization_id, channel, payload_sha256, payload,
 		       headers, received_at, client_ip, process_state,
@@ -74,6 +83,15 @@ const (
 		       raw_event=$4::jsonb, error_message=$5,
 		       updated_at=$6, revision=revision+1
 		 WHERE id=$7
+	`
+	ReceiptUpdateExpectedRevision = `
+		UPDATE "guliangiam".pay_callback_receipts
+		   SET process_state=$1, event_key=$2, out_trade_no=$3,
+		       raw_event=$4::jsonb, error_message=$5,
+		       updated_at=$6, revision=revision+1
+		 WHERE id=$7
+		   AND organization_id = guliangiam.resolve_org_id($8)
+		   AND revision=$9
 	`
 	ReceiptList = `
 		SELECT id, organization_id, channel, payload_sha256, payload,
@@ -134,12 +152,48 @@ const (
 		  FROM "guliangiam".pay_refunds
 		 WHERE channel = $1 AND out_refund_no = $2
 	`
+	RefundGetByOutRefundNoForOrganization = `
+		SELECT id, organization_id, payment_id, out_refund_no,
+		       channel, amount, currency, reason, state,
+		       channel_refund_no, error_code, error_message,
+		       requested_at, completed_at, created_at, updated_at, revision
+		  FROM "guliangiam".pay_refunds
+		 WHERE organization_id = guliangiam.resolve_org_id($1)
+		   AND channel = $2 AND out_refund_no = $3
+	`
 	RefundUpdate = `
 		UPDATE "guliangiam".pay_refunds
 		   SET channel_refund_no=$1, state=$2,
 		       error_code=$3, error_message=$4, completed_at=$5,
 		       updated_at=$6, revision=revision+1
 		 WHERE id=$7
+	`
+	RefundTransitionStateFrom = `
+		UPDATE "guliangiam".pay_refunds
+		   SET channel_refund_no=$4, state=$5,
+		       error_code=$6, error_message=$7, completed_at=$8,
+		       updated_at=$9, revision=revision+1
+		 WHERE id=$1::uuid
+		   AND organization_id=guliangiam.resolve_org_id($2)
+		   AND state=$3
+		RETURNING revision
+	`
+	RefundRevisionByIDForOrganization = `
+		SELECT revision FROM "guliangiam".pay_refunds
+		 WHERE id=$1::uuid
+		   AND organization_id=guliangiam.resolve_org_id($2)
+	`
+	RefundListProcessingAfter = `
+		SELECT id, organization_id, payment_id, out_refund_no,
+		       channel, amount, currency, reason, state,
+		       channel_refund_no, error_code, error_message,
+		       requested_at, completed_at, created_at, updated_at, revision
+		  FROM "guliangiam".pay_refunds
+		 WHERE state = 'processing'
+		   AND deleted_at IS NULL
+		   AND id > COALESCE(NULLIF($1, '')::uuid, '00000000-0000-0000-0000-000000000000'::uuid)
+		 ORDER BY id ASC
+		 LIMIT $2
 	`
 	RefundListByPayment = `
 		SELECT id, organization_id, payment_id, out_refund_no,
@@ -166,7 +220,7 @@ const (
 		               WHERE r.payment_id = p.id AND r.state = 'succeeded'), 0) AS refunded_amount,
 		    COALESCE((SELECT SUM(r.amount) FROM "guliangiam".pay_refunds r
 		               WHERE r.payment_id = p.id AND r.state IN ('requested', 'processing')), 0) AS refunding_amount,
-		    p.price, p.status, p.provider, p.out_order_id, p.currency
+		    p.price, p.status, p.provider, p.out_order_id, p.channel_order_no, p.currency
 		  FROM "guliangiam".payments p
 		 WHERE p.id = $1::uuid
 		   AND p.status IN ('succeeded', 'partially_refunded')

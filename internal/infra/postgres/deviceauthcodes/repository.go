@@ -60,7 +60,7 @@ func (r Repository) Create(ctx context.Context, code *domain.DeviceAuthCode) err
 	_, err := r.db.Exec(ctx, queryCreate,
 		code.ID, code.DeviceCode, code.UserCode, code.ClientID, code.Scope,
 		code.ExpiresAt, code.PollIntervalSec, code.Verified, code.VerifiedAt,
-		code.UserID, code.Username, code.OrganizationID,
+		nullableUUID(code.UserID), code.Username, nullableUUID(code.OrganizationID),
 		code.LastPolledAt, code.SlowDownCount,
 		code.CreatedAt, code.UpdatedAt, code.Revision,
 	)
@@ -89,8 +89,8 @@ func (r Repository) ResetSlowDown(ctx context.Context, deviceCode string, polled
 func (r Repository) UpdateVerification(ctx context.Context, code *domain.DeviceAuthCode) error {
 	tag, err := r.db.Exec(ctx, queryUpdateVerification,
 		code.DeviceCode, code.Revision,
-		code.Verified, code.VerifiedAt, code.UserID, code.Username,
-		code.OrganizationID, code.UpdatedAt,
+		code.Verified, code.VerifiedAt, nullableUUID(code.UserID), code.Username,
+		nullableUUID(code.OrganizationID), code.UpdatedAt,
 	)
 	if err != nil {
 		return err
@@ -104,6 +104,14 @@ func (r Repository) UpdateVerification(ctx context.Context, code *domain.DeviceA
 func (r Repository) DeleteByDeviceCode(ctx context.Context, deviceCode string) error {
 	_, err := r.db.Exec(ctx, queryDeleteByDeviceCode, deviceCode)
 	return err
+}
+
+func (r Repository) ConsumeVerifiedByDeviceCode(ctx context.Context, deviceCode, clientID string, now time.Time) (bool, error) {
+	tag, err := r.db.Exec(ctx, queryConsumeVerifiedByDeviceCode, deviceCode, clientID, now)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 func (r Repository) DeleteByUserCode(ctx context.Context, userCode string) error {

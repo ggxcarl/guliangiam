@@ -252,6 +252,13 @@ func (s *Service) UpdateWebAuthnCredentialStatus(ctx context.Context, command Up
 		if err != nil {
 			return err
 		}
+		if command.Status == webauthndomain.CredentialStatusActive {
+			// Restoring a deactivated credential is re-enrollment into the active
+			// factor set; a currently Disabled organization policy must deny it.
+			if err := s.ensureMfaEnrollmentAllowedWith(ctx, tx.Organizations(), effectiveUserOrganizationID(user.OrganizationID, command.OrganizationID), "webauthn"); err != nil {
+				return err
+			}
+		}
 
 		if err := tx.WebAuthnCredentials().UpdateStatus(ctx, cred.ID, command.Status); err != nil {
 			return apperrors.WrapInternal(err, "update webauthn credential status")
@@ -320,7 +327,13 @@ func (s *Service) revokeUserAccessCascade(ctx context.Context, tx appuow.UnitOfW
 	// 先抓调用者自己的会话上下文：下面的 RevokeByUser 会让这行消失。
 	var oldSess *sessionsdomain.Session
 	if strings.TrimSpace(previousSessionID) != "" {
-		if sess, getErr := tx.Sessions().GetByID(ctx, previousSessionID); getErr == nil {
+		sess, getErr := tx.Sessions().GetByID(ctx, previousSessionID)
+		if getErr != nil {
+			code := apperrors.FromError(getErr).Code
+			if code != apperrors.CodeNotFound && code != apperrors.CodeUnauthorized {
+				return "", "", apperrors.WrapInternal(getErr, "read caller session before access revocation")
+			}
+		} else if sess != nil {
 			oldSess = sess
 		}
 	}

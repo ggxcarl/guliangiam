@@ -62,8 +62,8 @@ export function ProviderInlineCreateModal({
   });
 
   // Captcha 只走统一详情页（分流专用端点）：内联弹窗固定调统一 createProvider，
-  // 会命中 managed kind 的 422，因此这里排除 Captcha 类别。FaceId 等专用控制台
-  // 类别以重定向方式提供（选中即跳转独立创建页），与 ProviderDetailPage 一致。
+  // 会命中 managed kind 的 422，因此这里排除 Captcha 类别。FaceId 选中后转到
+  // 完整统一创建页，由其 adapter 调用专用 API；Payment 仍去独立渠道工作台。
   const categoryOptions = [
     ...(allowedCategories
       ? CREATABLE_PROVIDER_CATEGORIES.filter((option) => allowedCategories.includes(option.value))

@@ -2130,6 +2130,7 @@ export type RememberMeTokens = {
 export type Resources = {
   id: string; // NOT NULL
   organization_id: string; // NOT NULL
+  created_by: string | null;
   application_id: string | null;
   name: string; // NOT NULL
   display_name: string; // NOT NULL
@@ -2722,6 +2723,7 @@ export type UserPasswordHistory = {
 // UserProfiles — rows of guliangiam.user_profiles.
 export type UserProfiles = {
   user_id: string; // NOT NULL
+  organization_id: string; // NOT NULL
   display_name: string | null;
   first_name: string | null;
   last_name: string | null;
@@ -2816,6 +2818,8 @@ export type Verifications = {
   id: string; // NOT NULL
   organization_id: string; // NOT NULL
   type: string; // NOT NULL
+  purpose: string; // NOT NULL
+  user_id: string | null;
   recipient: string; // NOT NULL
   code: string; // NOT NULL
   status: string; // NOT NULL

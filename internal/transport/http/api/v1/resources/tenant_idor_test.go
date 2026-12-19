@@ -50,6 +50,15 @@ func (r *idorRepo) GetByID(_ context.Context, id, organizationID string) (*domai
 	return nil, apperrors.NewNotFound("resource not found")
 }
 
+func (r *idorRepo) GetByFilePath(_ context.Context, filePath, organizationID string) (*domain.Resource, error) {
+	for _, item := range r.items {
+		if item.FilePath == filePath && item.OrganizationID == organizationID {
+			return item, nil
+		}
+	}
+	return nil, apperrors.NewNotFound("resource not found")
+}
+
 func (r *idorRepo) List(context.Context, domain.ListQuery) ([]*domain.Resource, int64, error) {
 	return r.items, int64(len(r.items)), nil
 }

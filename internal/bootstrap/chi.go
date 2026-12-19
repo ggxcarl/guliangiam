@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/pprof"
-	"net/url"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
@@ -24,6 +22,7 @@ import (
 	httpmw "github.com/guliangiam/guliangiam/internal/transport/http/middleware"
 	httputil "github.com/guliangiam/guliangiam/internal/transport/http/util"
 
+	mysqlrebac "github.com/guliangiam/guliangiam/internal/infra/mysql/rebac"
 	rebacpostgres "github.com/guliangiam/guliangiam/internal/infra/postgres/rebac"
 	actionstransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/actions"
 	"github.com/guliangiam/guliangiam/internal/transport/http/api/v1/adapters"
@@ -174,7 +173,12 @@ func mountIdempotency(face chi.Router, repo domainidem.Repository) {
 	if repo == nil {
 		return
 	}
-	face.Use(mw.IdempotencyMiddleware(repo, idempotencyIdentity))
+	face.Use(mw.IdempotencyMiddleware(repo, idempotencyIdentity, func(r *http.Request) bool {
+		// Payment providers do not send our Idempotency-Key header. Their
+		// verified payload hash/event key and the order/receipt state machines
+		// provide replay protection; all other writes keep the standard gate.
+		return auth.IsSignatureVerifiedServerCallback(r.Method, r.URL.Path)
+	}))
 }
 
 func requestBodyLimitMiddleware(next http.Handler) http.Handler {
@@ -329,7 +333,8 @@ func NewChiRouter(runtime *Runtime) chi.Router {
 	// client has no session cookie, so it can never present a double-submit
 	// token. The predicate is the same one the PEP uses (single source of truth).
 	protected.Use(mw.CSRFTokenMiddlewareWithExemption(func(r *http.Request) bool {
-		return auth.IsClientAuthenticatedProtocolEndpoint(r.Method, r.URL.Path)
+		return auth.IsClientAuthenticatedProtocolEndpoint(r.Method, r.URL.Path) ||
+			auth.IsSignatureVerifiedServerCallback(r.Method, r.URL.Path)
 	}, auth.HasValidatedBearerSession))
 	// Phase B-D4: TenantResolutionMiddleware — 解析显式 target_tenant（跨租户操作时）
 	// 必须在 SessionContextMiddleware 之后（依赖 session），在 APIAuthorizationMiddleware 之前
@@ -340,8 +345,11 @@ func NewChiRouter(runtime *Runtime) chi.Router {
 	protected.Use(httpmw.TenantResolutionMiddlewareWithRegionGuard(runtime.Middleware.OrganizationSlugResolver, runtime.Middleware.RegionResolver, runtime.Middleware.RegionResidencyMode))
 	var nsResolver auth.NamespaceResolver = runtime.Middleware.ReBACNamespaceResolver
 	if nsResolver == nil {
-		if resolver := rebacpostgres.NewNamespaceResolver(runtime.DB.Pool); resolver != nil {
-			nsResolver = resolver
+		switch runtime.DB.Driver {
+		case driverMySQL:
+			nsResolver = mysqlrebac.NewNamespaceResolver(runtime.DB.MySQLPool)
+		default:
+			nsResolver = rebacpostgres.NewNamespaceResolver(runtime.DB.Pool)
 		}
 	}
 	// 强制改密门禁：默认 enforce（未设置时）；warn 只计数+结构化日志；enforce 对非豁免路由分别返回
@@ -389,6 +397,7 @@ func NewChiRouter(runtime *Runtime) chi.Router {
 	// management 组会连带继承 ADR-018 的 428 门与管理面 surface 钉，而按声明
 	// 遵循契约的客户端从不发送 Idempotency-Key。
 	verifications.RegisterAuthChiRoutes(authentication, runtime.Handlers.VerificationHandler)
+	userstransport.RegisterSelfServiceChiRoutes(authentication, runtime.Handlers.UserHandler)
 
 	management := protected.Group(nil)
 	management.Use(route.WithSurface(route.SurfaceManagement))
@@ -475,22 +484,38 @@ func RegisterPublicRoutes(router chi.Router, runtime *Runtime) {
 	}
 	absDir, _ := filepath.Abs(uploadsDir)
 	if info, err := os.Stat(absDir); err == nil && info.IsDir() {
-		fileServer := http.StripPrefix("/uploads/", http.FileServer(http.Dir(absDir)))
-		serveUploads := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			// 活跃内容（SVG/HTML/JS 等）禁止内联渲染，命中
-			// STORAGE_ATTACHMENT_EXTENSIONS 时固定下发附件（手册 4.17.2）。
-			if config.IsAttachmentExtension(filepath.Ext(r.URL.Path)) {
-				name := path.Base(r.URL.Path)
-				w.Header().Set("Content-Disposition", "attachment; filename*=UTF-8''"+url.PathEscape(name))
+		// Use the same driver-aware namespace fallback as the main API PEP.
+		// Reading the optional Runtime override directly made non-owner object
+		// reads fail closed as 503 in compositions where chi.go itself would
+		// otherwise construct the MySQL/PostgreSQL resolver.
+		objectNamespaceResolver := runtime.Middleware.ReBACNamespaceResolver
+		if objectNamespaceResolver == nil {
+			switch runtime.DB.Driver {
+			case driverMySQL:
+				objectNamespaceResolver = mysqlrebac.NewNamespaceResolver(runtime.DB.MySQLPool)
+			default:
+				objectNamespaceResolver = rebacpostgres.NewNamespaceResolver(runtime.DB.Pool)
 			}
-			fileServer.ServeHTTP(w, r)
+		}
+		objectHandler := resources.ServeUploadedObject(runtime.Services.ResourceService, resources.ObjectReadAuthorizer{
+			Casbin:          runtime.Infra.CasbinManager,
+			Privileged:      runtime.Infra.CasbinManager,
+			ReBAC:           runtime.Infra.RebacEngine,
+			Namespaces:      objectNamespaceResolver,
+			ScopeAuthorizer: runtime.Infra.ScopeAuthorizer,
 		})
-		// 静态代理只有读语义，按方法注册 GET/HEAD：Handle 的全方法兜底会把
-		// POST/PUT/DELETE 等一并变成匿名可达路由，违反启动白名单门禁的
-		// 逐条登记契约（rootPublicRoutes 只登记 GET/HEAD）。FileServer 对
-		// 其他方法本就返回 405，行为不变，只是把拒绝点移到路由层。
-		router.Get("/uploads/*", serveUploads)
-		router.Head("/uploads/*", serveUploads)
+		// /uploads remains root-public only so pre-login branding images can
+		// resolve. The handler performs optional session resolution itself:
+		// anonymous requests are limited to explicitly referenced branding
+		// objects; all other objects require an authenticated owner or
+		// resources/read grant. No directory listing or raw FileServer is exposed.
+		uploadsWithOptionalSession := auth.SessionContextMiddleware(
+			runtime.Handlers.AuthHandler,
+			runtime.Infra.JWTIssuer,
+			runtime.Infra.PrincipalResolver,
+		)(objectHandler)
+		router.Get("/uploads/*", uploadsWithOptionalSession.ServeHTTP)
+		router.Head("/uploads/*", uploadsWithOptionalSession.ServeHTTP)
 	}
 }
 
@@ -542,7 +567,7 @@ func RegisterManagementRoutes(router chi.Router, runtime *Runtime) {
 	subscriptions.RegisterChiRoutes(router, runtime.Handlers.SubscriptionHandler)
 	tickets.RegisterChiRoutes(router, runtime.Handlers.TicketHandler)
 	tokens.RegisterChiRoutes(router, runtime.Handlers.TokenHandler)
-	userstransport.RegisterChiRoutes(router, runtime.Handlers.UserHandler)
+	userstransport.RegisterManagementChiRoutes(router, runtime.Handlers.UserHandler)
 	batchtransport.RegisterChiRoutes(router, runtime.Handlers.BatchHandler)
 	coupons.RegisterChiRoutes(router, runtime.Handlers.CouponHandler)
 	dashboard.RegisterChiRoutes(router, runtime.Handlers.DashboardHandler)

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { App } from "antd";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -6,6 +6,7 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestQueryClient } from "@/test-utils/render";
 import type { UserDetail } from "@/shared/api/iam/user";
+import { HttpError } from "@/shared/api/http";
 import type { listUserSessions as ListUserSessions } from "@/shared/api/iam/session";
 import UserDetailPage from "./UserDetailPage";
 import { USER_DETAIL_TABS } from "./user-detail-tabs";
@@ -22,6 +23,7 @@ const api = vi.hoisted(() => ({
   getUserByOrganizationSlugAndUsername: vi.fn<() => Promise<unknown>>(),
   updateUser: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   updateUserProfile: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
+  updateUserCollections: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   updateUserCredentials: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   verifyIdentification: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
   replaceUserIdentities: vi.fn<(...args: unknown[]) => Promise<unknown>>(),
@@ -94,6 +96,21 @@ vi.mock("@/shared/api/iam/application", () => ({
 }));
 vi.mock("@/shared/lib/cloudauth-sdk", () => sdk);
 vi.mock("@/shared/api/iam/idv", () => idv);
+// 破坏性 MFA 变更会先弹 step-up；页面级测试用可控按钮替代真实 begin/finish 网络仪式。
+vi.mock("@/shared/ui/StepUpConfirmModal", () => ({
+  StepUpConfirmModal: ({
+    open,
+    onConfirmed,
+  }: {
+    open: boolean;
+    onConfirmed: (challengeId: string) => void;
+  }) =>
+    open ? (
+      <button type="button" onClick={() => onConfirmed("step-challenge")}>
+        step-up-confirm
+      </button>
+    ) : null,
+}));
 
 vi.mock("@/shared/hooks/usePrefetch", () => ({
   usePrefetch: () => ({ prefetchUserRelated: queries.prefetchUserRelated }),
@@ -112,7 +129,13 @@ vi.mock("@/shared/hooks/usePermissions", () => ({
 vi.mock("@/shared/ui/ImageCropUpload", () => ({ ImageCropUpload: () => null }));
 vi.mock("@/shared/ui/CountryCodeSelect", () => ({ CountryCodeSelect: () => <input /> }));
 vi.mock("@/shared/ui/RegionSelect", () => ({ RegionSelect: () => <input /> }));
-vi.mock("@/shared/ui/AddressTable", () => ({ default: () => null }));
+vi.mock("@/shared/ui/AddressTable", () => ({
+  default: ({ onChange }: { onChange: (value: unknown[]) => void }) => (
+    <button type="button" onClick={() => onChange([{ id: "address-draft" }])}>
+      set-address-draft
+    </button>
+  ),
+}));
 vi.mock("@/shared/ui/ResetContactModal", () => ({ ResetContactModal: () => null }));
 vi.mock("@/shared/ui/OAuthWidget", () => ({ OAuthWidget: () => null }));
 vi.mock("@/shared/ui/SamlWidget", () => ({ SamlWidget: () => null }));
@@ -226,7 +249,7 @@ function renderPage(initialEntry = "/users/built-in/alice") {
     </QueryClientProvider>,
   );
 
-  return { ...utils, queryClient, invalidateSpy, router };
+  return { ...utils, queryClient, invalidateSpy, router, navigate: router.navigate };
 }
 
 /**
@@ -255,6 +278,7 @@ beforeEach(() => {
   api.getUserByOrganizationSlugAndUsername.mockResolvedValue(buildUser());
   api.updateUser.mockResolvedValue(undefined);
   api.updateUserProfile.mockResolvedValue(undefined);
+  api.updateUserCollections.mockResolvedValue(undefined);
   api.updateUserCredentials.mockResolvedValue(undefined);
   api.verifyIdentification.mockResolvedValue(undefined);
   sdk.collectMetaInfo.mockResolvedValue(JSON.stringify({ deviceType: "web" }));
@@ -318,6 +342,36 @@ describe("UserDetailPage session query contract", () => {
       expect(consoleError.mock.calls.flat().join(" ")).not.toContain(
         "Query data cannot be undefined",
       );
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+});
+
+describe("UserDetailPage snapshot reconciliation (UI-011)", () => {
+  it("adopts a clean refetched snapshot without render-phase AntD store updates", async () => {
+    // UI-011: reconciling a fresh user object into the shared AntD form during
+    // render made React warn "Cannot update a component (InternalFormItem)
+    // while rendering a different component (UserDetailPage)". The warning
+    // only fires once fields are mounted, i.e. on a post-load refetch.
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      const { queryClient } = renderPage();
+      const externalId = await screen.findByLabelText("resource:user.externalId");
+      await waitFor(() => expect(externalId).toHaveValue("ext-1"));
+
+      await act(async () => {
+        queryClient.setQueryData(["user", "path", "built-in", "alice"], {
+          ...buildUser(),
+          externalId: "ext-refetched",
+          revision: 4,
+        });
+      });
+      await waitFor(() => expect(externalId).toHaveValue("ext-refetched"));
+
+      const renderedMessages = consoleError.mock.calls.flat().map(String).join("\n");
+      expect(renderedMessages).not.toContain("Cannot update a component");
+      expect(renderedMessages).not.toContain("Cannot update during an existing state transition");
     } finally {
       consoleError.mockRestore();
     }
@@ -417,6 +471,130 @@ describe("UserDetailPage basic/account save", () => {
     expect(screen.getByLabelText("resource:user.externalId")).toHaveValue("ext-unsaved");
   });
 
+  it.each([
+    [409, "common:serverError.conflict"],
+    [412, "common:serverError.preconditionFailed"],
+    [403, "common:forbidden"],
+  ])("keeps unsaved input and surfaces the %s server decision", async (status, messageKey) => {
+    const user = userEvent.setup();
+    const { invalidateSpy } = renderPage();
+    api.updateUser.mockRejectedValueOnce(new HttpError(status, {}, "rejected"));
+
+    const externalId = await screen.findByLabelText("resource:user.externalId");
+    await user.clear(externalId);
+    await user.type(externalId, "ext-still-editing");
+    invalidateSpy.mockClear();
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    expect(await screen.findByText(messageKey)).toBeInTheDocument();
+    expect(api.updateUserProfile).not.toHaveBeenCalled();
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["user"] });
+    expect(screen.getByLabelText("resource:user.externalId")).toHaveValue("ext-still-editing");
+  });
+
+  it("blocks saving a stale dirty form after another tab changes the user revision", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderPage();
+    const externalId = await screen.findByLabelText("resource:user.externalId");
+    await user.clear(externalId);
+    await user.type(externalId, "ext-draft-based-on-revision-3");
+    api.getUserByOrganizationSlugAndUsername.mockResolvedValue({
+      ...buildUser(),
+      externalId: "ext-from-other-tab",
+      revision: 4,
+    });
+
+    act(() => {
+      queryClient.setQueryData(["user", "path", "built-in", "alice"], {
+        ...buildUser(),
+        externalId: "ext-from-other-tab",
+        revision: 4,
+      });
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "guliangiam:profile-sync:v1",
+          newValue: JSON.stringify({ v: 1, userId: "u-1", eventId: "other-tab-1" }),
+        }),
+      );
+    });
+
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    await waitFor(() => expect(api.updateUser).not.toHaveBeenCalled());
+    expect(api.updateUserProfile).not.toHaveBeenCalled();
+    await waitFor(() => {
+      expect(
+        screen.queryByText("common:serverError.preconditionFailed") ||
+          screen.queryByText("数据已被其他会话修改，请刷新后重试。"),
+      ).toBeTruthy();
+    });
+    expect(screen.getByLabelText("resource:user.externalId")).toHaveValue(
+      "ext-draft-based-on-revision-3",
+    );
+  });
+
+  it("allows a new edit and save after a clean external snapshot is accepted", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderPage();
+    const externalId = await screen.findByLabelText("resource:user.externalId");
+    api.getUserByOrganizationSlugAndUsername.mockResolvedValue({
+      ...buildUser(),
+      externalId: "ext-from-other-tab",
+      revision: 4,
+    });
+
+    act(() => {
+      queryClient.setQueryData(["user", "path", "built-in", "alice"], {
+        ...buildUser(),
+        externalId: "ext-from-other-tab",
+        revision: 4,
+      });
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "guliangiam:profile-sync:v1",
+          newValue: JSON.stringify({ v: 1, userId: "u-1", eventId: "other-tab-clean-2" }),
+        }),
+      );
+    });
+    await waitFor(() => expect(externalId).toHaveValue("ext-from-other-tab"));
+
+    await user.clear(externalId);
+    await user.type(externalId, "ext-new-after-sync");
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    await waitFor(() => expect(api.updateUser).toHaveBeenCalledTimes(1));
+    expect(api.updateUser.mock.calls[0][1]).toMatchObject({
+      externalId: "ext-new-after-sync",
+      revision: 4,
+    });
+  });
+
+  it("preserves custom property drafts when an external user snapshot arrives", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderPage();
+    await openTab(user, "resource:user.tabs.realname");
+    const department = await screen.findByDisplayValue("Engineering");
+    await user.clear(department);
+    await user.type(department, "Draft Platform");
+
+    act(() => {
+      queryClient.setQueryData(["user", "path", "built-in", "alice"], {
+        ...buildUser(),
+        revision: 4,
+        profile: { ...buildUser().profile, department: "Other Tab" },
+      });
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "guliangiam:profile-sync:v1",
+          newValue: JSON.stringify({ v: 1, userId: "u-1", eventId: "other-tab-2" }),
+        }),
+      );
+    });
+
+    await waitFor(() => expect(screen.getByDisplayValue("Draft Platform")).toBeInTheDocument());
+    expect(screen.queryByDisplayValue("Other Tab")).not.toBeInTheDocument();
+  });
+
   it("names the failed stage when a later request in the serial save fails", async () => {
     const user = userEvent.setup();
     const { invalidateSpy } = renderPage();
@@ -431,6 +609,328 @@ describe("UserDetailPage basic/account save", () => {
     ).toBeTruthy();
     expect(api.updateUserCredentials).not.toHaveBeenCalled();
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["user"] });
+  });
+
+  it("does not adopt an unknown higher revision as its own after a partial save", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderPage();
+    api.updateUser.mockResolvedValueOnce(4);
+    api.updateUserProfile.mockRejectedValueOnce(new Error("profile unavailable"));
+
+    await openTab(user, "resource:user.tabs.basic");
+    const homepage = await screen.findByLabelText("resource:user.homepage");
+    await user.clear(homepage);
+    await user.type(homepage, "https://own-profile-draft.example.com");
+    await user.click(screen.getByRole("button", { name: "save" }));
+    await screen.findByText("resource:user.saveUserFailed: resource:user.tabs.profile");
+
+    act(() => {
+      queryClient.setQueryData(["user", "path", "built-in", "alice"], {
+        ...buildUser(),
+        homepage: "https://external-writer.example.com",
+        revision: 5,
+      });
+    });
+    await waitFor(() =>
+      expect(screen.getByDisplayValue("https://own-profile-draft.example.com")).toBeInTheDocument(),
+    );
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    expect(api.updateUser).toHaveBeenCalledTimes(1);
+    expect(api.updateUserProfile).toHaveBeenCalledTimes(1);
+    expect(api.updateUserProfile.mock.calls[0][1].revision).toBe(4);
+  });
+
+  it("preserves edits made after success when the own delayed snapshot arrives", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderPage();
+    api.updateUser.mockResolvedValueOnce(4);
+    api.updateUserProfile.mockResolvedValueOnce(5);
+
+    await openTab(user, "resource:user.tabs.basic");
+    const homepage = await screen.findByLabelText("resource:user.homepage");
+    await user.clear(homepage);
+    await user.type(homepage, "https://submitted.example.com");
+    await user.click(screen.getByRole("button", { name: "save" }));
+    await waitFor(() => expect(api.updateUserProfile).toHaveBeenCalledTimes(1));
+
+    const externalId = screen.getByLabelText("resource:user.externalId");
+    await user.clear(externalId);
+    await user.type(externalId, "ext-after-success-before-get");
+    act(() => {
+      queryClient.setQueryData(["user", "path", "built-in", "alice"], {
+        ...buildUser(),
+        homepage: "https://submitted.example.com",
+        externalId: "ext-server-old",
+        revision: 5,
+      });
+    });
+
+    await waitFor(() =>
+      expect(screen.getByLabelText("resource:user.externalId")).toHaveValue(
+        "ext-after-success-before-get",
+      ),
+    );
+  });
+
+  it("resets write revision and retry markers when the route changes to another user", async () => {
+    const user = userEvent.setup();
+    const { navigate } = renderPage();
+    api.updateUser.mockResolvedValueOnce(4);
+    api.updateUserProfile.mockResolvedValue(5);
+
+    const aliceExternalId = await screen.findByLabelText("resource:user.externalId");
+    await user.clear(aliceExternalId);
+    await user.type(aliceExternalId, "ext-alice");
+    await user.click(screen.getByRole("button", { name: "save" }));
+    await waitFor(() => expect(api.updateUser).toHaveBeenCalledTimes(1));
+
+    api.getUserByOrganizationSlugAndUsername.mockImplementation(async (_org, username) => ({
+      ...buildUser(),
+      id: "u-bob",
+      username,
+      externalId: "ext-bob",
+      revision: 3,
+    }));
+    await act(async () => {
+      await navigate("/users/built-in/bob");
+    });
+    const bobExternalId = await screen.findByLabelText("resource:user.externalId");
+    await waitFor(() =>
+      expect(api.getUserByOrganizationSlugAndUsername).toHaveBeenLastCalledWith("built-in", "bob"),
+    );
+    await waitFor(() => expect(bobExternalId).toHaveValue("ext-bob"));
+    await user.clear(bobExternalId);
+    await user.type(bobExternalId, "ext-bob-new");
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    await waitFor(() => expect(api.updateUser).toHaveBeenCalledTimes(2));
+    expect(api.updateUser.mock.calls[1][0]).toBe("u-bob");
+    expect(api.updateUser.mock.calls[1][1]).toMatchObject({
+      externalId: "ext-bob-new",
+      revision: 3,
+    });
+  });
+
+  it("does not let user A high revision mask user B unknown external changes", async () => {
+    const user = userEvent.setup();
+    const { navigate, queryClient } = renderPage();
+    api.updateUser.mockResolvedValueOnce(4);
+    api.updateUserProfile.mockResolvedValue(5);
+
+    const aliceExternalId = await screen.findByLabelText("resource:user.externalId");
+    await user.clear(aliceExternalId);
+    await user.type(aliceExternalId, "ext-alice");
+    await user.click(screen.getByRole("button", { name: "save" }));
+    await waitFor(() => expect(api.updateUser).toHaveBeenCalledTimes(1));
+
+    api.getUserByOrganizationSlugAndUsername.mockImplementation(async (_org, username) => ({
+      ...buildUser(),
+      id: "u-bob",
+      username,
+      externalId: "ext-bob",
+      revision: 3,
+    }));
+    await act(async () => {
+      await navigate("/users/built-in/bob");
+    });
+    const bobExternalId = await screen.findByLabelText("resource:user.externalId");
+    await waitFor(() => expect(bobExternalId).toHaveValue("ext-bob"));
+    await user.clear(bobExternalId);
+    await user.type(bobExternalId, "ext-bob-draft");
+
+    act(() => {
+      queryClient.setQueryData(["user", "path", "built-in", "bob"], {
+        ...buildUser(),
+        id: "u-bob",
+        username: "bob",
+        externalId: "ext-bob-external",
+        revision: 5,
+      });
+    });
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    expect(api.updateUser).toHaveBeenCalledTimes(1);
+    expect(api.updateUserProfile).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps post-success edits when a same-revision collection sync arrives before GET", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderPage();
+    api.updateUser.mockResolvedValueOnce(4);
+    api.updateUserProfile.mockResolvedValueOnce(5);
+
+    const externalId = await screen.findByLabelText("resource:user.externalId");
+    await user.clear(externalId);
+    await user.type(externalId, "ext-submitted");
+    await user.click(screen.getByRole("button", { name: "save" }));
+    await waitFor(() => expect(api.updateUserProfile).toHaveBeenCalledTimes(1));
+
+    await user.clear(externalId);
+    await user.type(externalId, "ext-new-draft");
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "guliangiam:profile-sync:v1",
+          newValue: JSON.stringify({ v: 1, userId: "u-1", eventId: "collection-same-revision" }),
+        }),
+      );
+      queryClient.setQueryData(["user", "path", "built-in", "alice"], {
+        ...buildUser(),
+        externalId: "ext-server-submitted",
+        revision: 5,
+      });
+    });
+
+    await waitFor(() =>
+      expect(screen.getByLabelText("resource:user.externalId")).toHaveValue("ext-new-draft"),
+    );
+  });
+
+  it("does not replay PATCH after a same-revision collection sync during partial-save retry", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    api.updateUser.mockResolvedValueOnce(4);
+    api.updateUserProfile.mockRejectedValueOnce(new Error("profile unavailable"));
+
+    await openTab(user, "resource:user.tabs.basic");
+    await user.click(screen.getByRole("button", { name: "save" }));
+    await screen.findByText("resource:user.saveUserFailed: resource:user.tabs.profile");
+
+    act(() => {
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: "guliangiam:profile-sync:v1",
+          newValue: JSON.stringify({ v: 1, userId: "u-1", eventId: "collection-retry-window" }),
+        }),
+      );
+    });
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    await waitFor(() => expect(api.updateUserProfile).toHaveBeenCalledTimes(2));
+    expect(api.updateUser).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not absorb an unexpected revision jump returned by collections", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderPage();
+    api.updateUserCollections.mockResolvedValueOnce(4);
+    api.getUserByOrganizationSlugAndUsername.mockResolvedValue({
+      ...buildUser(),
+      externalId: "ext-external-writer",
+      revision: 4,
+    });
+
+    await openTab(user, "resource:user.tabs.basic");
+    await user.click(screen.getByRole("button", { name: "set-address-draft" }));
+    await openTab(user, "resource:user.tabs.sessions");
+    await user.click(screen.getByRole("button", { name: "save" }));
+    await waitFor(() => expect(api.updateUserCollections).toHaveBeenCalledTimes(1));
+    expect(api.updateUser).not.toHaveBeenCalled();
+    await screen.findByText("resource:user.saveUserFailed: resource:user.assetsSection");
+    await waitFor(() =>
+      expect(queryClient.getQueryData(["user", "path", "built-in", "alice"])).toMatchObject({
+        revision: 4,
+      }),
+    );
+
+    await openTab(user, "resource:user.tabs.basic");
+    const externalId = await screen.findByLabelText("resource:user.externalId");
+    await user.clear(externalId);
+    await user.type(externalId, "ext-based-on-old-form");
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    await waitFor(() => expect(api.updateUser).not.toHaveBeenCalled());
+    expect(api.updateUserProfile).not.toHaveBeenCalled();
+  });
+
+  it("retries only the failed credentials stage with the same editor snapshot", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    api.updateUser.mockResolvedValueOnce(4);
+    api.updateUserProfile.mockResolvedValueOnce(5);
+    api.updateUserCredentials.mockRejectedValueOnce(new Error("credentials unavailable"));
+    api.updateUserCredentials.mockResolvedValueOnce({ status: "updated", revision: 6 });
+
+    await openTab(user, "resource:user.tabs.credentials");
+    const needUpdatePassword = await screen.findByLabelText("resource:user.needUpdatePassword");
+    await user.click(needUpdatePassword);
+    await openTab(user, "resource:user.tabs.basic");
+    await user.click(screen.getByRole("button", { name: "save" }));
+    await screen.findByText("resource:user.saveUserFailed: resource:user.tabs.credentials");
+
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    await waitFor(() => expect(api.updateUserCredentials).toHaveBeenCalledTimes(2));
+    expect(api.updateUser).toHaveBeenCalledTimes(1);
+    expect(api.updateUserProfile).toHaveBeenCalledTimes(1);
+    expect(api.updateUserCredentials.mock.calls[1][1]).toEqual({
+      rotateAccessSecret: false,
+      needUpdatePassword: true,
+    });
+  });
+
+  it("keeps the accepted revision chain when a write returns its real next version", async () => {
+    const user = userEvent.setup();
+    api.getUserByOrganizationSlugAndUsername.mockResolvedValue({
+      ...buildUser(),
+      externalId: "ext-accepted-external",
+      revision: 4,
+    });
+    renderPage();
+    const externalId = await screen.findByLabelText("resource:user.externalId");
+    await waitFor(() => expect(externalId).toHaveValue("ext-accepted-external"));
+
+    api.updateUser.mockResolvedValueOnce(5);
+    api.updateUserProfile.mockResolvedValueOnce(6);
+    await user.clear(externalId);
+    await user.type(externalId, "ext-my-save");
+    await user.click(screen.getByRole("button", { name: "save" }));
+    await waitFor(() => expect(api.updateUserProfile).toHaveBeenCalledTimes(1));
+
+    await user.clear(externalId);
+    await user.type(externalId, "ext-next-save");
+    await user.click(screen.getByRole("button", { name: "save" }));
+
+    await waitFor(() => expect(api.updateUser).toHaveBeenCalledTimes(2));
+    expect(api.updateUser.mock.calls[0][1]).toMatchObject({ revision: 4 });
+    expect(api.updateUser.mock.calls[1][1]).toMatchObject({ revision: 6 });
+  });
+
+  it("uses the write response revision to retry profile before the GET refetch returns", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    api.updateUser.mockResolvedValueOnce(4);
+    api.updateUserProfile.mockRejectedValueOnce(new Error("profile unavailable"));
+    let resolveRetry: (() => void) | undefined;
+    api.updateUserProfile.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRetry = resolve;
+        }),
+    );
+
+    await openTab(user, "resource:user.tabs.basic");
+    const homepage = await screen.findByLabelText("resource:user.homepage");
+    await user.clear(homepage);
+    await user.type(homepage, "https://authoritative-revision.example.com");
+    await user.click(screen.getByRole("button", { name: "save" }));
+    await screen.findByText("resource:user.saveUserFailed: resource:user.tabs.profile");
+
+    // Do not update the query cache or return a fresh GET: the next stage must
+    // use the revision returned by the already committed PATCH.
+    await user.click(screen.getByRole("button", { name: "save" }));
+    await waitFor(() => expect(api.updateUserProfile).toHaveBeenCalledTimes(2));
+    expect(api.updateUser).toHaveBeenCalledTimes(1);
+    // The first PUT follows the successful PATCH in the same serial save, so
+    // it already uses the PATCH response revision; the retry must stay on it.
+    expect(api.updateUserProfile.mock.calls[0][1].revision).toBe(4);
+    expect(api.updateUserProfile.mock.calls[1][1].revision).toBe(4);
+    await act(async () => {
+      resolveRetry?.();
+      await Promise.resolve();
+    });
+    expect(api.updateUserProfile).toHaveBeenCalledTimes(2);
   });
 });
 
@@ -454,6 +954,36 @@ describe("UserDetailPage profile-style saves", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["user"] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["users"] });
   });
+
+  it.each([422, 409, 412, 403])(
+    "preserves administrator profile edits when PUT /profile returns %i",
+    async (status) => {
+      const user = userEvent.setup();
+      const { invalidateSpy } = renderPage();
+      api.getUserByOrganizationSlugAndUsername.mockResolvedValue({
+        ...buildUser(),
+        profile: { ...buildUser().profile, homepage: "https://server-old.example.com" },
+      });
+      api.updateUserProfile.mockRejectedValueOnce(new HttpError(status, {}, "profile rejected"));
+
+      await openTab(user, "resource:user.tabs.basic");
+      const homepage = await screen.findByLabelText("resource:user.homepage");
+      await user.clear(homepage);
+      await user.type(homepage, "https://unsaved.example.com");
+      invalidateSpy.mockClear();
+      await user.click(screen.getByRole("button", { name: "save" }));
+
+      await waitFor(() => expect(api.updateUserProfile).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(api.getUserByOrganizationSlugAndUsername.mock.calls.length).toBeGreaterThan(1),
+      );
+      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["user"] });
+      expect(screen.getByLabelText("resource:user.homepage")).toHaveValue(
+        "https://unsaved.example.com",
+      );
+      expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["auth", "account"] });
+    },
+  );
 
   it("saves edited custom properties through PUT /profile", async () => {
     const user = userEvent.setup();
@@ -840,12 +1370,17 @@ describe("UserDetailPage MFA side effects", () => {
     expect(row).not.toBeNull();
     await user.click(within(row as HTMLElement).getByRole("switch"));
 
+    // 关闭已验证 TOTP 是破坏性变更：先过 step-up，确认后才发起替换 PUT。
+    expect(api.replaceUserMfaMethods).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: "step-up-confirm" }));
+
     await waitFor(() => expect(api.replaceUserMfaMethods).toHaveBeenCalledTimes(1));
     expect(api.replaceUserMfaMethods.mock.calls[0]).toEqual([
       "u-1",
       3,
       [{ methodType: "totp", enabled: false, displayName: "TOTP" }],
       "built-in",
+      "step-challenge",
     ]);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["user"] });
   });

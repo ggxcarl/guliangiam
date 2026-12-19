@@ -53,6 +53,25 @@ func registerMFARoutes(router chi.Router, handler Handler) {
 		route.WriteJSON(w, http.StatusOK, response)
 	})
 
+	router.Post("/api/v1/users/{id}/mfa-setup/send-code", func(w http.ResponseWriter, r *http.Request) {
+		organizationID, err := trustedOrgID(r, r.URL.Query().Get("organizationId"))
+		if err != nil {
+			route.WriteError(w, r, err)
+			return
+		}
+		var request SendUserMfaSetupCodeRequest
+		if err := route.DecodeJSON(r, &request); err != nil {
+			route.WriteError(w, r, err)
+			return
+		}
+		ticket, err := handler.SendMfaSetupCode(r.Context(), organizationID, chi.URLParam(r, "id"), request)
+		if err != nil {
+			route.WriteError(w, r, err)
+			return
+		}
+		route.WriteJSON(w, http.StatusOK, ticket)
+	})
+
 	router.Post("/api/v1/users/{id}/mfa-setup/verify", func(w http.ResponseWriter, r *http.Request) {
 		organizationID, err := trustedOrgID(r, r.URL.Query().Get("organizationId"))
 		if err != nil {

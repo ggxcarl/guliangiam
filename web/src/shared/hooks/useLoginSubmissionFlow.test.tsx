@@ -105,16 +105,23 @@ describe("useLoginSubmissionFlow error attribution", () => {
     expect(showError).toHaveBeenCalledWith("auth:signin.captcha.verifyFirst");
   });
 
-  it.each([
-    [401, "auth:invalidCredentials"],
-    [403, "auth:accountDisabled"],
-  ])("maps HTTP %i to its own message", async (status, expected) => {
+  it("maps HTTP 401 to invalid credentials", async () => {
     const { showError, submit } = renderFlow();
-    loginMock.mockRejectedValue(new HttpError(status, {}));
+    loginMock.mockRejectedValue(new HttpError(401, {}));
     submit();
 
     await waitFor(() => expect(showError).toHaveBeenCalledTimes(1));
-    expect(showError).toHaveBeenCalledWith(expected);
+    expect(showError).toHaveBeenCalledWith("auth:invalidCredentials");
+  });
+
+  it("does not claim every HTTP 403 means a disabled account", async () => {
+    const { showError, submit } = renderFlow();
+    loginMock.mockRejectedValue(new HttpError(403, {}));
+    submit();
+
+    await waitFor(() => expect(showError).toHaveBeenCalledTimes(1));
+    expect(showError).not.toHaveBeenCalledWith("auth:accountDisabled");
+    expect(showError).toHaveBeenCalledWith("common:forbidden");
   });
 
   it("reserves the network message for HTTP 5xx", async () => {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -180,7 +181,7 @@ func TestSCIMUserWritePathsPostgres(t *testing.T) {
 	})
 
 	t.Run("profile failure rolls back the whole create", func(t *testing.T) {
-		ownerEmail := "scim-rollback-" + suffix + "@example.com"
+		ownerEmail := "SCIM-Rollback-" + suffix + "@Example.COM"
 		_, err := svc.CreateUser(ctxA, orgA, ScimUser{
 			UserName:    "scim-rollback-owner-" + suffix,
 			DisplayName: "Rollback Owner",
@@ -194,9 +195,11 @@ func TestSCIMUserWritePathsPostgres(t *testing.T) {
 			UserName:    duplicateUserName,
 			DisplayName: "Rollback Duplicate",
 			Active:      true,
-			Emails:      []ScimEmail{{Value: ownerEmail}},
+			Emails:      []ScimEmail{{Value: strings.ToLower(ownerEmail)}},
 		})
-		require.Error(t, err, "duplicate profile email must fail")
+		requireAppErrorCode(t, err, apperrors.CodeConflict)
+		assert.Equal(t, "email_conflict", apperrors.FromError(err).Meta["reason"])
+		assert.Equal(t, "email", apperrors.FromError(err).Meta["field"])
 
 		var lookupErr error
 		_ = uow.WithinTransaction(ctxA, func(ctx context.Context, tx appuow.UnitOfWork) error {
@@ -204,6 +207,46 @@ func TestSCIMUserWritePathsPostgres(t *testing.T) {
 			return nil
 		})
 		requireAppErrorCode(t, lookupErr, apperrors.CodeNotFound)
+
+		raceEmail := "SCIM-PG-Race-" + suffix + "@Example.COM"
+		start := make(chan struct{})
+		errs := make(chan error, 2)
+		var wg sync.WaitGroup
+		for i := 0; i < 2; i++ {
+			username := "scim-pg-race-" + string(rune('a'+i)) + "-" + suffix
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				_, createErr := svc.CreateUser(ctxA, orgA, ScimUser{
+					UserName: username, DisplayName: "SCIM PG Race", Active: true,
+					Emails: []ScimEmail{{Value: raceEmail}},
+				})
+				errs <- createErr
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(errs)
+		successes, conflicts := 0, 0
+		for createErr := range errs {
+			if createErr == nil {
+				successes++
+				continue
+			}
+			requireAppErrorCode(t, createErr, apperrors.CodeConflict)
+			assert.Equal(t, "email_conflict", apperrors.FromError(createErr).Meta["reason"])
+			conflicts++
+		}
+		assert.Equal(t, 1, successes)
+		assert.Equal(t, 1, conflicts)
+		var users, profiles int
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM guliangiam.users WHERE organization_id = $1::uuid`, orgA).Scan(&users))
+		require.NoError(t, pool.QueryRow(ctx,
+			`SELECT COUNT(*) FROM guliangiam.user_profiles WHERE organization_id = $1::uuid`, orgA).Scan(&profiles))
+		assert.Equal(t, 3, users, "initial user, rollback owner and one concurrent race winner")
+		assert.Equal(t, 3, profiles)
 	})
 }
 

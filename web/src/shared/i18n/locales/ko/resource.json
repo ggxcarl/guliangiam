@@ -1,5 +1,7 @@
 {
   "user": {
+    "unrecognizedBirthday": "Unrecognized date value: {{value}}",
+    "unrecognizedBirthdayHint": "Select a valid date before saving. The birthday column is a DATE; if this value came from stored data, it also requires a data-integrity investigation.",
     "title": "사용자",
     "jobTitle": "직함",
     "detailTitle": "사용자: {{name}}",
@@ -496,7 +498,7 @@
     "trustedDeviceStatusRevoked": "해지됨",
     "trustedDeviceStatusExpired": "만료됨",
     "propertiesOwnerHint": "사용자 정의 속성 {{count}}개입니다. 두 탭이 동일하게 유지되도록 '속성' 탭에서 편집하세요.",
-    "adminHint": "Administrators bypass role-based permission checks.",
+    "adminHint": "Legacy administrator flag for console permission projection and compatible flows. Changing it requires users:admin; self-revocation and removing the last active administrator are rejected.",
     "contactVerification": "Contact verification",
     "contactVerificationDesc": "Verification codes are sent to the saved email or phone only. Update and save the profile before verifying a new contact.",
     "manageProviders": "Manage providers",
@@ -1284,6 +1286,11 @@
     "footerHtml": "푸터 HTML",
     "signupPageHtml": "가입 페이지 HTML",
     "signinPageHtml": "로그인 페이지 HTML",
+    "signinHtmlOverrideHint": "Full-page override: when set, the live sign-in page renders only this HTML; header/footer, custom CSS, form CSS, side panel HTML and sign-in item layout no longer apply. The HTML is sanitized (scripts and event attributes are removed).",
+    "signinHtmlOverrideActive": "Full-page sign-in HTML is active. The live sign-in page renders only this HTML; the built-in form and all other sign-in page customization below are bypassed.",
+    "signupHtmlOverrideHint": "Full-page override: when set, the live sign-up page renders only this HTML; header/footer, custom CSS, form CSS, side panel HTML and sign-up item layout no longer apply. The HTML is sanitized (scripts and event attributes are removed).",
+    "signupHtmlOverrideActive": "Full-page sign-up HTML is active. The live sign-up page renders only this HTML; the built-in form and all other sign-up page customization below are bypassed.",
+    "fullPageHtmlOverriddenPrefix": "Filled but not applied in full-page mode:",
     "customCss": "사용자 지정 CSS(전역)",
     "customHeader": "사용자 정의 헤더(meta/외부 스타일)",
     "brandSection": "앱 브랜드",
@@ -2067,6 +2074,9 @@
     "providerEnabled": "공급자가 활성화되었습니다.",
     "enableFailed": "공급자를 활성화하지 못했습니다.",
     "enableConfirm": "이 공급자를 활성화할까요? 즉시 라우팅 대상이 됩니다.",
+    "disableConfirm": "Disable this provider? It stops participating in routing until re-enabled; its configuration and credentials are retained.",
+    "providerDisabled": "Provider disabled.",
+    "disableFailed": "Failed to disable provider.",
     "mfa": {
       "radiusServer": "RADIUS 서버",
       "radiusServerHint": "호스트와 포트가 포함된 절대 URL(예: radius://radius.example.com:1812). 로그인 런타임이 이 값에서 RADIUS 호스트와 포트를 추출합니다.",
@@ -3803,6 +3813,8 @@
     "menu": "System"
   },
   "faceId": {
+    "accessKeyId": "AccessKey ID",
+    "accessKeySecret": "AccessKey Secret",
     "title": "Face ID Providers",
     "description": "Manage face recognition providers, configure endpoints and recognition parameters.",
     "searchPlaceholder": "Filter by provider name",

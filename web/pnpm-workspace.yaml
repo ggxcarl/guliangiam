@@ -1,3 +1,7 @@
+overrides:
+  # Monaco 0.57.0 仍传递依赖 DOMPurify 3.4.15（GHSA-hrxw-jjj6-2g2j）。
+  # 直接依赖已使用 >=3.5.1；此覆盖统一 npm 依赖树的安全补丁版本。
+  "monaco-editor>dompurify": "3.5.1"
 allowBuilds:
   "@reown/appkit": true
   cypress: true

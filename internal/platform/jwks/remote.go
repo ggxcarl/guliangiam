@@ -6,15 +6,23 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
-	"io"
+	"errors"
 	"math/big"
 	"net/http"
 	"sync"
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 	"github.com/guliangiam/guliangiam/internal/platform/recover"
+	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
+
+// maxJWKSResponseBodyBytes caps a single remote JWKS document. A typical
+// JWKS with a handful of RSA keys is a few KiB; 1 MiB leaves ample headroom
+// while preventing a malicious/compromised JWKS endpoint from streaming
+// unbounded data into the token-verification path.
+const maxJWKSResponseBodyBytes int64 = 1 << 20
 
 const (
 	// defaultUnknownKidCooldown bounds how often one unknown kid may trigger a
@@ -98,7 +106,7 @@ func NewRemoteJWKSCache(refreshInterval, maxAge time.Duration, httpClient *http.
 		maxAge = 30 * time.Minute
 	}
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 10 * time.Second}
+		httpClient = ssrf.SafeHTTPClient(10 * time.Second)
 	}
 	c := &RemoteJWKSCache{
 		cache:              make(map[string]*cachedJWKS),
@@ -353,8 +361,11 @@ func (c *RemoteJWKSCache) fetch(ctx context.Context, jwksURI string) (cached *ca
 		return nil, apperrors.Newf(apperrors.CodeUnavailable, "JWKS fetch: HTTP %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // 最多 1MB
+	body, err := httpbody.ReadLimited(resp.Body, maxJWKSResponseBodyBytes)
 	if err != nil {
+		if errors.Is(err, httpbody.ErrBodyTooLarge) {
+			return nil, apperrors.Wrapf(apperrors.CodeUnavailable, err, "JWKS fetch: response too large")
+		}
 		return nil, err
 	}
 

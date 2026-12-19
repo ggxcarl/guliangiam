@@ -69,16 +69,20 @@ func (r Repository) Create(ctx context.Context, ra *domain.RadiusAccounting) err
 }
 
 func (r Repository) Update(ctx context.Context, ra *domain.RadiusAccounting) error {
+	expectedRevision := ra.Revision - 1
 	tag, err := r.db.Exec(ctx, QueryUpdate,
 		ra.AcctSessionTime, ra.AcctInputTotal, ra.AcctOutputTotal, ra.AcctInputPackets,
 		ra.AcctOutputPackets, ra.AcctTerminateCause, ra.AcctStopTime, ra.LastUpdate,
-		ra.UpdatedAt, ra.Revision, ra.ID, ra.OrganizationID,
+		ra.UpdatedAt, ra.Revision, ra.ID, ra.OrganizationID, expectedRevision,
 	)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return apperrors.NewNotFound("radius accounting not found")
+		return shared.ClassifyRevisionZeroRows(
+			ctx, r.db, querySelectRevision, "radius accounting", "radius accounting not found",
+			expectedRevision, ra.ID, ra.OrganizationID,
+		)
 	}
 	return nil
 }

@@ -238,18 +238,50 @@ func (r *mockOrganizationsRepo) HasDeletedWithSlug(ctx context.Context, slug str
 // Test UOW
 // ---------------------------------------------------------------------------
 
+type invitationRoleRepo struct {
+	roledomain.Repository
+	orgID      string
+	foreignIDs map[string]bool
+	lookups    int
+}
+
+func (r *invitationRoleRepo) GetByIDForOrganization(_ context.Context, id, organizationID string) (*roledomain.Role, error) {
+	r.lookups++
+	if organizationID != r.orgID || r.foreignIDs[id] {
+		return nil, apperrors.NewNotFound("role not found")
+	}
+	return &roledomain.Role{ID: id, OrganizationID: organizationID}, nil
+}
+
+type invitationGroupRepo struct {
+	groupsdomain.Repository
+	orgID      string
+	foreignIDs map[string]bool
+	lookups    int
+}
+
+func (r *invitationGroupRepo) GetByIDForOrganization(_ context.Context, id, organizationID string) (*groupsdomain.Group, error) {
+	r.lookups++
+	if organizationID != r.orgID || r.foreignIDs[id] {
+		return nil, apperrors.NewNotFound("group not found")
+	}
+	return &groupsdomain.Group{ID: id, OrganizationID: organizationID}, nil
+}
+
 type testUnitOfWork struct {
 	audituow.AuditUOW
 	invitationRepo *mockInvitationRepo
 	orgRepo        *mockOrganizationsRepo
 	users          userdomain.Repository
+	roles          roledomain.Repository
+	groups         groupsdomain.Repository
 }
 
 func (u testUnitOfWork) Applications() applications.Repository                        { return nil }
 func (u testUnitOfWork) AuthorizationCodes() authorizationcodedomain.Repository       { return nil }
 func (u testUnitOfWork) Consents() consentdomain.Repository                           { return nil }
 func (u testUnitOfWork) Gateway() gatewaydomain.Repository                            { return nil }
-func (u testUnitOfWork) Groups() groupsdomain.Repository                              { return nil }
+func (u testUnitOfWork) Groups() groupsdomain.Repository                              { return u.groups }
 func (u testUnitOfWork) Invitations() domain.Repository                               { return u.invitationRepo }
 func (u testUnitOfWork) MfaChallenges() mfachallengedomain.Repository                 { return nil }
 func (u testUnitOfWork) Organizations() orgdomain.Repository                          { return u.orgRepo }
@@ -276,7 +308,7 @@ func (u testUnitOfWork) Pricings() pricingdomain.Repository                     
 func (u testUnitOfWork) Products() productdomain.Repository                               { return nil }
 func (u *testUnitOfWork) Records() recordsdomain.Repository                               { return u.RecordsOrNoop(nil) }
 func (u testUnitOfWork) Resources() resourcedomain.Repository                             { return nil }
-func (u testUnitOfWork) Roles() roledomain.Repository                                     { return nil }
+func (u testUnitOfWork) Roles() roledomain.Repository                                     { return u.roles }
 func (u testUnitOfWork) Syncers() syncerdomain.Repository                                 { return nil }
 func (u testUnitOfWork) Sessions() sessiondomain.Repository                               { return nil }
 func (u testUnitOfWork) Subscriptions() subscriptiondomain.Repository                     { return nil }
@@ -372,6 +404,57 @@ func TestService_CreateInvitation_Validation(t *testing.T) {
 				t.Errorf("CreateInvitation() error = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestCreateInvitation_RejectsForeignRoleAndGroupBeforeInsert(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		foreign   string
+		roleIDs   []string
+		groupIDs  []string
+		wantRoles int
+		wantGroup int
+	}{
+		{name: "foreign role", foreign: "role-foreign", roleIDs: []string{"role-foreign"}, wantRoles: 1},
+		{name: "foreign group", foreign: "group-foreign", groupIDs: []string{"group-foreign"}, wantGroup: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &mockInvitationRepo{}
+			roles := &invitationRoleRepo{orgID: "org-1", foreignIDs: map[string]bool{tc.foreign: true}}
+			groups := &invitationGroupRepo{orgID: "org-1", foreignIDs: map[string]bool{tc.foreign: true}}
+			uow := &testUnitOfWork{invitationRepo: repo, roles: roles, groups: groups}
+			svc := Service{Clock: fakeClock{fixedTime: time.Now()}, UUID: &fakeUUIDGenerator{fixedID: "inv-1"}, UOW: uow}
+			_, err := svc.CreateInvitation(context.Background(), CreateInvitationCommand{
+				OrganizationID: "org-1", Email: "user@example.com", RoleIDs: tc.roleIDs, GroupIDs: tc.groupIDs,
+			})
+			if code := apperrors.FromError(err).Code; code != apperrors.CodeNotFound {
+				t.Fatalf("error code = %s, want not_found (%v)", code, err)
+			}
+			if len(repo.invitations) != 0 || len(uow.AuditRecords()) != 0 {
+				t.Fatalf("foreign invitation left writes: invitations=%d audit=%d", len(repo.invitations), len(uow.AuditRecords()))
+			}
+			if roles.lookups != tc.wantRoles || groups.lookups != tc.wantGroup {
+				t.Fatalf("lookups roles=%d groups=%d, want %d/%d", roles.lookups, groups.lookups, tc.wantRoles, tc.wantGroup)
+			}
+		})
+	}
+}
+
+func TestCreateInvitation_AcceptsSameTenantReferences(t *testing.T) {
+	repo := &mockInvitationRepo{}
+	roles := &invitationRoleRepo{orgID: "org-1"}
+	groups := &invitationGroupRepo{orgID: "org-1"}
+	uow := &testUnitOfWork{invitationRepo: repo, roles: roles, groups: groups}
+	svc := Service{Clock: fakeClock{fixedTime: time.Now()}, UUID: &fakeUUIDGenerator{fixedID: "inv-1"}, UOW: uow}
+	_, err := svc.CreateInvitation(context.Background(), CreateInvitationCommand{
+		OrganizationID: "org-1", Email: "user@example.com", RoleIDs: []string{"role-1"}, GroupIDs: []string{"group-1"},
+	})
+	if err != nil {
+		t.Fatalf("same-tenant references rejected: %v", err)
+	}
+	if roles.lookups != 1 || groups.lookups != 1 || len(repo.invitations) != 1 {
+		t.Fatalf("roles=%d groups=%d invitations=%d, want 1/1/1", roles.lookups, groups.lookups, len(repo.invitations))
 	}
 }
 

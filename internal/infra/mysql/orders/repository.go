@@ -116,6 +116,13 @@ func (r Repository) List(ctx context.Context, q domain.ListQuery) ([]*domain.Ord
 
 // Create 插入订单。
 // 参数顺序：与 INSERT 列严格对齐，21 个 ?。
+func nullableOrderUser(user string) any {
+	if user == "" {
+		return nil
+	}
+	return user
+}
+
 func (r Repository) Create(ctx context.Context, o *domain.Order) error {
 	products, err := json.Marshal(o.Products)
 	if err != nil {
@@ -132,7 +139,7 @@ func (r Repository) Create(ctx context.Context, o *domain.Order) error {
 	}
 
 	_, err = r.db.ExecContext(ctx, queryInsertOrder,
-		o.ID, o.OrganizationID, o.Name, o.DisplayName, o.User,
+		o.ID, o.OrganizationID, o.Name, o.DisplayName, nullableOrderUser(o.User),
 		products, productInfos,
 		o.Payment, o.Price, o.Currency, o.State, o.Message,
 		o.PaymentURL, o.TradeNo, o.CouponName, o.CouponDiscount,
@@ -155,7 +162,7 @@ func (r Repository) Update(ctx context.Context, o *domain.Order) error {
 	}
 
 	res, err := r.db.ExecContext(ctx, queryUpdateOrder,
-		o.DisplayName, o.User, o.Payment, o.Price, o.Currency,
+		o.DisplayName, nullableOrderUser(o.User), o.Payment, o.Price, o.Currency,
 		o.State, o.Message, o.PaymentURL, o.TradeNo,
 		o.CouponName, o.CouponDiscount, idempotencyKey,
 		o.UpdatedAt, o.PaidAt,

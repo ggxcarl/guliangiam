@@ -21,14 +21,16 @@ import (
 type scimRecordingRepo struct {
 	users.Repository
 
-	store        map[string]*users.User
-	profiles     map[string]users.UserProfile
-	createErr    error
-	updateErr    error
-	profileErr   error
-	createCalls  int
-	updateCalls  int
-	profileCalls int
+	store            map[string]*users.User
+	profiles         map[string]users.UserProfile
+	createErr        error
+	updateErr        error
+	profileErr       error
+	createCalls      int
+	updateCalls      int
+	profileCalls     int
+	activeAdminCount int64
+	adminLockCalls   int
 }
 
 func newSCIMRecordingRepo() *scimRecordingRepo {
@@ -55,6 +57,15 @@ func (r *scimRecordingRepo) GetByIDForOrganization(_ context.Context, id, organi
 	}
 	copied := *user
 	return &copied, nil
+}
+
+func (r *scimRecordingRepo) LockAdminFlagMutations(_ context.Context, _ string) error {
+	r.adminLockCalls++
+	return nil
+}
+
+func (r *scimRecordingRepo) CountActiveAdmins(_ context.Context, _ string) (int64, error) {
+	return r.activeAdminCount, nil
 }
 
 func (r *scimRecordingRepo) Create(_ context.Context, user *users.User) error {
@@ -385,6 +396,24 @@ func TestService_ReplaceUser_ContactVerificationFollowsValueChanges(t *testing.T
 			assert.Equal(t, tc.wantPhoneVerified, profile.PhoneVerified)
 		})
 	}
+}
+
+func TestService_ReplaceUser_LastActiveAdminDeactivationRejected(t *testing.T) {
+	repo := newSCIMRecordingRepo()
+	seeded := seedSCIMRecordingUser(repo)
+	seeded.IsAdmin = true
+	repo.store[seeded.ID] = seeded
+	repo.activeAdminCount = 1
+	svc := newSCIMRecordingService(repo)
+
+	_, err := svc.ReplaceUser(context.Background(), seeded.OrganizationID, seeded.ID, ScimUser{
+		UserName: seeded.Username,
+		Active:   false,
+	})
+	requireAppErrorCode(t, err, apperrors.CodeConflict)
+	assert.Equal(t, 1, repo.adminLockCalls)
+	assert.Zero(t, repo.updateCalls, "deactivation must be rejected before the aggregate write")
+	assert.False(t, repo.store[seeded.ID].IsForbidden, "rolled-back fixture must remain active")
 }
 
 // TestService_ReplaceUser_ProfileFailureRollsBackAggregate pins that a failing

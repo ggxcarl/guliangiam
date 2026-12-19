@@ -9,6 +9,7 @@ import (
 
 	"github.com/guliangiam/guliangiam/internal/domain/providers"
 	"github.com/guliangiam/guliangiam/internal/infra/saml"
+	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
 // Factory creates IdP Provider instances based on Provider configuration.
@@ -142,6 +143,8 @@ func (f *Factory) newOAuthProvider(pType string, p *providers.Provider, options 
 		return NewBilibiliProvider(config), nil
 	case "douyin":
 		return NewDouyinProvider(config), nil
+	case "mailru":
+		return NewMailruProvider(config), nil
 	case "okta":
 		return NewOktaProvider(config), nil
 	case "auth0":
@@ -173,8 +176,12 @@ func (f *Factory) newOAuthProvider(pType string, p *providers.Provider, options 
 		if IsGothProvider(pType) {
 			gothProv, err := NewGothProvider(pType, config)
 			if err == nil {
-				if config.HTTPClient != nil {
-					gothProv.SetHTTPClient(config.HTTPClient)
+				gothClient := config.HTTPClient
+				if gothClient == nil {
+					gothClient = ssrf.DefaultHTTPClient
+				}
+				if err := gothProv.SetHTTPClient(gothClient); err != nil {
+					return nil, err
 				}
 				return gothProv, nil
 			}

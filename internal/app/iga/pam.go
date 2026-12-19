@@ -2,12 +2,14 @@ package iga
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	domain "github.com/guliangiam/guliangiam/internal/domain/iga"
 	sessionsdomain "github.com/guliangiam/guliangiam/internal/domain/sessions"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
 
 type PrivilegedSessionDTO struct {
@@ -127,8 +129,22 @@ func (s Service) AuditPrivilegedOperation(ctx context.Context, orgID, sessionID,
 	if orgID == "" || sessionID == "" || actorID == "" {
 		return apperrors.NewInvalidArgument("organization, session and actor are required")
 	}
-	return s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
-		session, err := tx.Sessions().GetByID(ctx, sessionID)
+	// orgID is the trusted session organization projected by authentication,
+	// not the target tenant of a cross-tenant platform operation. Pin the
+	// audit transaction to the source tenant so PostgreSQL RLS can read the
+	// session and its lifecycle even when the request targets another org.
+	auditCtx := tenantctx.WithTenantScope(ctx, orgID, "", tenantctx.TenantFilterStrict)
+	return s.UOW.WithinTransaction(auditCtx, func(ctx context.Context, tx appuow.UnitOfWork) error {
+		// Prefer the authoritative activity/security read: tx.Sessions().GetByID
+		// may be served by the session cache, whose privilege projection can
+		// lag a direct worker revocation or elevation.
+		var session *sessionsdomain.Session
+		var err error
+		if activityRepo, ok := tx.Sessions().(sessionsdomain.ActivityRepository); ok {
+			session, err = activityRepo.GetActivity(ctx, sessionID)
+		} else {
+			session, err = tx.Sessions().GetByID(ctx, sessionID)
+		}
 		if err != nil {
 			return err
 		}
@@ -138,6 +154,14 @@ func (s Service) AuditPrivilegedOperation(ctx context.Context, orgID, sessionID,
 		}
 		lifecycle, err := tx.IGA().GetLifecycle(ctx, session.LifecycleID, orgID)
 		if err != nil {
+			// A missing grant means the session's elevation no longer has a
+			// backing lifecycle (deleted, never existed, or stale after a
+			// restore). It is an authorization failure, not a server fault;
+			// real database/outage errors must still surface as 5xx.
+			var appErr *apperrors.Error
+			if errors.As(err, &appErr) && appErr.Code == apperrors.CodeNotFound {
+				return apperrors.NewForbidden("privileged grant is not active")
+			}
 			return err
 		}
 		if lifecycle.Status != domain.LifecycleActive || now.Before(lifecycle.StartsAt) || !now.Before(lifecycle.ExpiresAt) {

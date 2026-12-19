@@ -1,5 +1,7 @@
 {
   "user": {
+    "unrecognizedBirthday": "Unrecognized date value: {{value}}",
+    "unrecognizedBirthdayHint": "Select a valid date before saving. The birthday column is a DATE; if this value came from stored data, it also requires a data-integrity investigation.",
     "title": "Пользователи",
     "jobTitle": "Должность",
     "detailTitle": "Пользователь: {{name}}",
@@ -496,7 +498,7 @@
     "trustedDeviceStatusRevoked": "Отозвано",
     "trustedDeviceStatusExpired": "Истекло",
     "propertiesOwnerHint": "Пользовательских свойств: {{count}}. Редактируйте их во вкладке «Properties», чтобы обе вкладки совпадали.",
-    "adminHint": "Administrators bypass role-based permission checks.",
+    "adminHint": "Legacy administrator flag for console permission projection and compatible flows. Changing it requires users:admin; self-revocation and removing the last active administrator are rejected.",
     "contactVerification": "Contact verification",
     "contactVerificationDesc": "Verification codes are sent to the saved email or phone only. Update and save the profile before verifying a new contact.",
     "manageProviders": "Manage providers",
@@ -1284,6 +1286,11 @@
     "footerHtml": "HTML нижнего колонтитула",
     "signupPageHtml": "HTML страницы регистрации",
     "signinPageHtml": "HTML страницы входа",
+    "signinHtmlOverrideHint": "Full-page override: when set, the live sign-in page renders only this HTML; header/footer, custom CSS, form CSS, side panel HTML and sign-in item layout no longer apply. The HTML is sanitized (scripts and event attributes are removed).",
+    "signinHtmlOverrideActive": "Full-page sign-in HTML is active. The live sign-in page renders only this HTML; the built-in form and all other sign-in page customization below are bypassed.",
+    "signupHtmlOverrideHint": "Full-page override: when set, the live sign-up page renders only this HTML; header/footer, custom CSS, form CSS, side panel HTML and sign-up item layout no longer apply. The HTML is sanitized (scripts and event attributes are removed).",
+    "signupHtmlOverrideActive": "Full-page sign-up HTML is active. The live sign-up page renders only this HTML; the built-in form and all other sign-up page customization below are bypassed.",
+    "fullPageHtmlOverriddenPrefix": "Filled but not applied in full-page mode:",
     "customCss": "Пользовательский CSS (глобальный)",
     "customHeader": "Пользовательский заголовок (meta/внешние стили)",
     "brandSection": "Бренд приложения",
@@ -2067,6 +2074,9 @@
     "providerEnabled": "Провайдер включён.",
     "enableFailed": "Не удалось включить провайдера.",
     "enableConfirm": "Включить этого провайдера? Он сразу станет доступен для маршрутизации.",
+    "disableConfirm": "Disable this provider? It stops participating in routing until re-enabled; its configuration and credentials are retained.",
+    "providerDisabled": "Provider disabled.",
+    "disableFailed": "Failed to disable provider.",
     "mfa": {
       "radiusServer": "Сервер RADIUS",
       "radiusServerHint": "Абсолютный URL с хостом и портом, например radius://radius.example.com:1812. Среда входа определяет хост и порт RADIUS из этого значения.",
@@ -3803,6 +3813,8 @@
     "menu": "System"
   },
   "faceId": {
+    "accessKeyId": "AccessKey ID",
+    "accessKeySecret": "AccessKey Secret",
     "title": "Провайдеры Face ID",
     "description": "Управление провайдерами аутентификации по распознаванию лица.",
     "searchPlaceholder": "Фильтровать по имени провайдера",

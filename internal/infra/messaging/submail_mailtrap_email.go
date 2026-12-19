@@ -3,12 +3,12 @@ package messaging
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 	ssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
@@ -62,7 +62,7 @@ func (s *SubmailEmailSender) Send(ctx context.Context, to, subject, body string)
 	}
 	defer response.Body.Close()
 
-	payload, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	payload, err := httpbody.ReadLimited(response.Body, maxMessagingResponseBodyBytes)
 	if err != nil {
 		return apperrors.WrapInternalf(err, "submail email: read response")
 	}

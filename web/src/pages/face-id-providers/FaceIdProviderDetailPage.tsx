@@ -150,7 +150,7 @@ function FaceIdProviderDetailContent() {
       }}
       extra={
         <PermissionGuard
-          action="face-id-provider:write"
+          action="face-id-provider:delete"
           resource="face-id-providers"
           fallback={null}
         >

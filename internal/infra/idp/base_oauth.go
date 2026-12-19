@@ -10,10 +10,15 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
+
+// maxOAuthResponseBodyBytes bounds identity-provider JSON responses. IdP
+// token/user endpoints are compact JSON; discovery/JWKS use their own limits.
+const maxOAuthResponseBodyBytes int64 = 1 << 20
 
 // BaseOAuthProvider provides a generic OAuth2 implementation that specific
 // providers can embed and customize by overriding methods.
@@ -94,7 +99,7 @@ func (p *BaseOAuthProvider) requestJSON(ctx context.Context, method, rawURL stri
 	}
 	defer resp.Body.Close()
 
-	data, err := io.ReadAll(resp.Body)
+	data, err := httpbody.ReadLimited(resp.Body, maxOAuthResponseBodyBytes)
 	if err != nil {
 		return nil, resp.StatusCode, apperrors.WrapInternalf(err, "read response")
 	}
@@ -174,7 +179,7 @@ func (p *BaseOAuthProvider) ExchangeCode(ctx context.Context, code string) (*OAu
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxOAuthResponseBodyBytes)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "read token response")
 	}
@@ -260,7 +265,7 @@ func (p *BaseOAuthProvider) GetUserInfo(ctx context.Context, token *OAuthToken) 
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxOAuthResponseBodyBytes)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "read user info response")
 	}
@@ -309,6 +314,24 @@ func (p *BaseOAuthProvider) parseUserInfo(body []byte) (*UserInfo, error) {
 	if v, ok := raw["email"].(string); ok {
 		info.Email = v
 	}
+	emailVerified, err := optionalBooleanClaim(raw, "email_verified")
+	if err != nil {
+		return nil, err
+	}
+	info.EmailVerified = emailVerified
+	phoneVerified, err := optionalBooleanClaim(raw, "phone_number_verified")
+	if err != nil {
+		return nil, err
+	}
+	if phoneVerified == nil {
+		// Casdoor and several enterprise userinfo endpoints expose this shorter
+		// claim name. Keep it distinct from an absent verification claim.
+		phoneVerified, err = optionalBooleanClaim(raw, "phone_verified")
+		if err != nil {
+			return nil, err
+		}
+	}
+	info.PhoneVerified = phoneVerified
 	if v, ok := raw["avatar_url"].(string); ok {
 		info.AvatarURL = v
 	} else if v, ok := raw["picture"].(string); ok {
@@ -321,6 +344,34 @@ func (p *BaseOAuthProvider) parseUserInfo(body []byte) (*UserInfo, error) {
 	}
 
 	return info, nil
+}
+
+// optionalBooleanClaim preserves the tri-state meaning of an OIDC verification
+// claim: absent/unsupported is nil, while an explicit false remains false. Some
+// providers serialize booleans as strings; malformed present values reject the
+// assertion instead of being silently treated as "unknown" and allowed to link.
+func optionalBooleanClaim(claims map[string]interface{}, key string) (*bool, error) {
+	value, ok := claims[key]
+	if !ok || value == nil {
+		return nil, nil
+	}
+	var result bool
+	switch typed := value.(type) {
+	case bool:
+		result = typed
+	case string:
+		switch strings.ToLower(strings.TrimSpace(typed)) {
+		case "true":
+			result = true
+		case "false":
+			result = false
+		default:
+			return nil, apperrors.NewUnauthorizedf("IdP claim %s is not a boolean", key)
+		}
+	default:
+		return nil, apperrors.NewUnauthorizedf("IdP claim %s is not a boolean", key)
+	}
+	return &result, nil
 }
 
 func firstNonEmptyString(values ...string) string {

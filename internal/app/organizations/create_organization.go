@@ -12,6 +12,9 @@ import (
 )
 
 func (s *Service) CreateOrganization(ctx context.Context, command CreateOrganizationCommand) (*orgdomain.Organization, error) {
+	if err := authorizeOrganizationCreate(ctx); err != nil {
+		return nil, err
+	}
 	if err := validateCreateOrganizationCommand(command); err != nil {
 		return nil, err
 	}
@@ -50,6 +53,9 @@ func (s *Service) CreateOrganization(ctx context.Context, command CreateOrganiza
 		}
 		if hasDeleted {
 			return apperrors.NewAlreadyExists("organization slug already exists (soft-deleted); permanently delete the existing organization or use a different slug")
+		}
+		if err := lockOrganizationTreeForMutation(ctx, tx.Organizations()); err != nil {
+			return err
 		}
 		if err := validateOrganizationParentChain(ctx, tx.Organizations(), organization.ID, command.ParentID); err != nil {
 			return err

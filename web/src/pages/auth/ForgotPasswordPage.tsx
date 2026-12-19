@@ -98,6 +98,7 @@ export default function ForgotPasswordPage() {
       return sendVerificationCode({
         organizationId: organizationSlug,
         applicationId,
+        purpose: "password_reset",
         dest,
         type,
         countryCode: values.countryCode,

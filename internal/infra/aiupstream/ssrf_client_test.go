@@ -1,8 +1,11 @@
 package aiupstream
 
 import (
+	"bytes"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -128,6 +131,63 @@ func TestNewSSRFClient_ReturnsHTTPClient(t *testing.T) {
 	require.True(t, ok, "Transport must be *http.Transport")
 	assert.NotNil(t, transport.DialContext, "DialContext must be set")
 	assert.NotNil(t, transport.Proxy, "Proxy should be set (env-based)")
+	assert.NotNil(t, client.CheckRedirect, "redirects must share the platform credential/body policy")
+}
+
+func TestSSRFClientStripsCredentialsAndBodyOnCrossOriginRedirect(t *testing.T) {
+	var targetAuth, targetBody, targetContentType string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetAuth = r.Header.Get("Authorization")
+		targetContentType = r.Header.Get("Content-Type")
+		body, _ := io.ReadAll(r.Body)
+		targetBody = string(body)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer target.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/catch", http.StatusTemporaryRedirect)
+	}))
+	defer origin.Close()
+
+	client := NewSSRFClient(5 * time.Second)
+	req, err := http.NewRequest(http.MethodPost, origin.URL+"/v1/chat", bytes.NewBufferString(`{"secret":"prompt"}`))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer ai-provider-key")
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
+	assert.Empty(t, targetAuth)
+	assert.Empty(t, targetContentType)
+	assert.Empty(t, targetBody)
+}
+
+func TestSSRFClientPreservesBodyOnSameOriginRedirect(t *testing.T) {
+	var targetAuth, targetBody string
+	var origin *httptest.Server
+	origin = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/start" {
+			http.Redirect(w, r, origin.URL+"/final", http.StatusPermanentRedirect)
+			return
+		}
+		targetAuth = r.Header.Get("Authorization")
+		body, _ := io.ReadAll(r.Body)
+		targetBody = string(body)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer origin.Close()
+
+	client := NewSSRFClient(5 * time.Second)
+	req, err := http.NewRequest(http.MethodPost, origin.URL+"/start", bytes.NewBufferString(`{"prompt":"same-origin"}`))
+	require.NoError(t, err)
+	req.Header.Set("Authorization", "Bearer ai-provider-key")
+	resp, err := client.Do(req)
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
+	assert.Equal(t, "Bearer ai-provider-key", targetAuth)
+	assert.Equal(t, `{"prompt":"same-origin"}`, targetBody)
 }
 
 func TestNewSSRFClient_WithZeroTimeout_SetsTransportTimeouts(t *testing.T) {

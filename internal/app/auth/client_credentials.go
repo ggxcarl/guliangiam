@@ -242,6 +242,9 @@ func (s *Service) authenticateApplicationClient(ctx context.Context, tx appuow.U
 	if application == nil {
 		return nil, invalidClientCredentials()
 	}
+	if !application.TokensAllowed() {
+		return nil, newClientCredentialsProtocolError(http.StatusBadRequest, "unauthorized_client", "application is not allowed to request tokens")
+	}
 	if !application.IsConfidential() {
 		return nil, newClientCredentialsProtocolError(http.StatusBadRequest, "unsupported_grant_type", "client_credentials grant requires a confidential client")
 	}

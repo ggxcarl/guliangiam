@@ -46,7 +46,7 @@ func (s *Service) WebAuthnAuthenticationBegin(ctx context.Context, command WebAu
 	if err != nil {
 		return nil, mapWebAuthnUserLookupError(err)
 	}
-	if !isUserAllowedToLogin(user.Status, user.IsForbidden) {
+	if !user.CanLogin() {
 		return nil, apperrors.NewForbidden("user cannot sign in")
 	}
 
@@ -168,7 +168,7 @@ func (s *Service) WebAuthnAuthenticationFinish(ctx context.Context, command WebA
 	if err != nil {
 		return nil, "", mapWebAuthnUserLookupError(err)
 	}
-	if !isUserAllowedToLogin(user.Status, user.IsForbidden) {
+	if !user.CanLogin() {
 		return nil, "", apperrors.NewForbidden("user cannot sign in")
 	}
 

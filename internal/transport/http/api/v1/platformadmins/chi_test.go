@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	appplatformadmins "github.com/guliangiam/guliangiam/internal/app/platform_admins"
+	"github.com/guliangiam/guliangiam/internal/platform/scopeauthorizer"
 	authtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/auth"
 )
 
@@ -21,8 +22,9 @@ func newTestRouter(stub *stubService, withSession bool) chi.Router {
 		router.Use(func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				ctx := authtransport.WithSessionContext(r.Context(), authtransport.SessionContext{
-					UserID: testOperatorUserID,
+					UserID: testOperatorUserID, PrincipalType: "platform_admin",
 				})
+				ctx = scopeauthorizer.WithAdminScope(ctx, scopeauthorizer.AdminScope{Class: scopeauthorizer.AdminScopeClassAll})
 				next.ServeHTTP(w, r.WithContext(ctx))
 			})
 		})
@@ -80,6 +82,13 @@ func TestChi_CreateWithoutSession401(t *testing.T) {
 
 func TestChi_Unwired501(t *testing.T) {
 	router := chi.NewRouter()
+	router.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := authtransport.WithSessionContext(r.Context(), authtransport.SessionContext{UserID: testOperatorUserID, PrincipalType: "platform_admin"})
+			ctx = scopeauthorizer.WithAdminScope(ctx, scopeauthorizer.AdminScope{Class: scopeauthorizer.AdminScopeClassAll})
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	})
 	RegisterChiRoutes(router, Handler{})
 	rec := doJSON(router, http.MethodPost, "/api/v1/platform-admins", `{"userId":"`+testTargetUserID+`"}`)
 	assert.Equal(t, http.StatusNotImplemented, rec.Code, rec.Body.String())
@@ -107,6 +116,48 @@ func TestChi_ApproveSuccess(t *testing.T) {
 	rec := doJSON(router, http.MethodPost, "/api/v1/platform-admin-scopes/"+testScopeID+":approve", `{}`)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, testOperatorUserID, stub.gotApprove.ApproverID)
+}
+
+func TestChi_RequiresExplicitAllScope(t *testing.T) {
+	tests := []struct {
+		name          string
+		principalType string
+		scope         *scopeauthorizer.AdminScope
+		withSession   bool
+		wantStatus    int
+	}{
+		{name: "missing session", withSession: false, wantStatus: http.StatusUnauthorized},
+		{name: "tenant principal", withSession: true, principalType: "user", scope: &scopeauthorizer.AdminScope{Class: scopeauthorizer.AdminScopeClassAll}, wantStatus: http.StatusForbidden},
+		{name: "unclassified platform admin", withSession: true, principalType: "platform_admin", wantStatus: http.StatusForbidden},
+		{name: "targeted", withSession: true, principalType: "platform_admin", scope: &scopeauthorizer.AdminScope{Class: scopeauthorizer.AdminScopeClassTargeted}, wantStatus: http.StatusForbidden},
+		{name: "none", withSession: true, principalType: "platform_admin", scope: &scopeauthorizer.AdminScope{Class: scopeauthorizer.AdminScopeClassNone}, wantStatus: http.StatusForbidden},
+		{name: "unknown", withSession: true, principalType: "platform_admin", scope: &scopeauthorizer.AdminScope{Class: scopeauthorizer.AdminScopeClassUnknown}, wantStatus: http.StatusForbidden},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			stub := activeOperatorStub()
+			router := chi.NewRouter()
+			router.Use(func(next http.Handler) http.Handler {
+				return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if !tt.withSession {
+						next.ServeHTTP(w, r)
+						return
+					}
+					ctx := authtransport.WithSessionContext(r.Context(), authtransport.SessionContext{
+						UserID: testOperatorUserID, PrincipalType: tt.principalType,
+					})
+					if tt.scope != nil {
+						ctx = scopeauthorizer.WithAdminScope(ctx, *tt.scope)
+					}
+					next.ServeHTTP(w, r.WithContext(ctx))
+				})
+			})
+			RegisterChiRoutes(router, NewHandler(stub))
+			rec := doJSON(router, http.MethodGet, "/api/v1/platform-admins", "")
+			assert.Equal(t, tt.wantStatus, rec.Code, rec.Body.String())
+			assert.Zero(t, stub.gotListQuery.Page, "handler must not run when the all-scope gate denies")
+		})
+	}
 }
 
 func TestChi_ListParsesQuery(t *testing.T) {

@@ -8,18 +8,23 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 	platformjwks "github.com/guliangiam/guliangiam/internal/platform/jwks"
 	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
 const oidcWellKnownPath = "/.well-known/openid-configuration"
+
+// maxOIDCDiscoveryResponseBodyBytes caps the OIDC discovery document. Real
+// providers publish a few KiB; the bound prevents a compromised issuer
+// endpoint from streaming unbounded data during login.
+const maxOIDCDiscoveryResponseBodyBytes int64 = 1 << 20
 
 // oidcDiscoveryTTL bounds how long a discovered document is reused. It is a
 // variable so tests can shorten it.
@@ -238,7 +243,7 @@ func fetchOIDCDiscovery(ctx context.Context, issuer string) (*oidcDiscoveryDocum
 		return nil, apperrors.NewUnavailablef("OIDC discovery failed (status %d)", response.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(response.Body, 1<<20))
+	body, err := httpbody.ReadLimited(response.Body, maxOIDCDiscoveryResponseBodyBytes)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "read OIDC discovery document")
 	}
@@ -332,6 +337,11 @@ func verifyOIDCIDToken(ctx context.Context, rawToken, expectedIssuer, clientID, 
 	if clientID != "" && !containsString(oidcAudiences(claims["aud"]), clientID) {
 		return nil, apperrors.NewUnauthorized("id_token audience does not match the client id")
 	}
+	// OIDC Core §3.1.3.7: azp is optional for single-audience tokens, but when
+	// present it identifies the authorized party and must be this client.
+	if azp := stringClaim(claims, "azp"); azp != "" && clientID != "" && azp != clientID {
+		return nil, apperrors.NewUnauthorized("id_token azp does not match the client id")
+	}
 	expiresAt, ok := claims["exp"].(float64)
 	if !ok {
 		return nil, apperrors.NewUnauthorized("id_token is missing exp")
@@ -356,13 +366,23 @@ func userInfoFromOIDCClaims(claims map[string]interface{}) (*UserInfo, error) {
 	if subject == "" {
 		return nil, apperrors.NewUnauthorized("id_token is missing sub")
 	}
+	emailVerified, err := optionalBooleanClaim(claims, "email_verified")
+	if err != nil {
+		return nil, err
+	}
+	phoneVerified, err := optionalBooleanClaim(claims, "phone_number_verified")
+	if err != nil {
+		return nil, err
+	}
 	return &UserInfo{
-		ID:          subject,
-		Username:    stringClaim(claims, "preferred_username"),
-		DisplayName: stringClaim(claims, "name"),
-		Email:       stringClaim(claims, "email"),
-		Phone:       stringClaim(claims, "phone_number"),
-		AvatarURL:   stringClaim(claims, "picture"),
+		ID:            subject,
+		Username:      stringClaim(claims, "preferred_username"),
+		DisplayName:   stringClaim(claims, "name"),
+		Email:         stringClaim(claims, "email"),
+		EmailVerified: emailVerified,
+		Phone:         stringClaim(claims, "phone_number"),
+		PhoneVerified: phoneVerified,
+		AvatarURL:     stringClaim(claims, "picture"),
 	}, nil
 }
 

@@ -53,6 +53,7 @@ type byIDRepo struct {
 	updateCalls            int
 	updateProfileCalls     int
 	updateCredentialsCalls int
+	updateCollectionsCalls int
 	replaceMfaCalls        int
 }
 
@@ -94,6 +95,11 @@ func (r *byIDRepo) UpdateProfile(context.Context, *userdomain.UserProfile) error
 
 func (r *byIDRepo) UpdateCredentials(context.Context, *userdomain.UserCredentials) error {
 	r.updateCredentialsCalls++
+	return nil
+}
+
+func (r *byIDRepo) UpdateCollectionsForOrganization(_ context.Context, _, _ string, _ userdomain.UserCollections) error {
+	r.updateCollectionsCalls++
 	return nil
 }
 
@@ -151,6 +157,10 @@ type byIDTokens struct {
 
 func (r *byIDTokens) RevokeByQuery(context.Context, tokendomain.RevokeQuery, time.Time) (int64, error) {
 	r.revokeCalls++
+	return 0, nil
+}
+
+func (r *byIDTokens) RevokeRefreshByUser(context.Context, string, time.Time) (int64, error) {
 	return 0, nil
 }
 
@@ -375,6 +385,59 @@ func TestUserByID_OwnTenantSucceeds(t *testing.T) {
 				assert.Contains(t, recorder.Body.String(), "a***@example.com")
 				assert.NotContains(t, recorder.Body.String(), "alice@example.com")
 			}
+		})
+	}
+}
+
+func TestUserWriteRoutes_ReturnAuthoritativeRevision(t *testing.T) {
+	tests := []struct {
+		name         string
+		method       string
+		path         string
+		body         string
+		wantRevision int64
+		topLevel     bool
+	}{
+		{
+			name: "patch", method: http.MethodPatch,
+			path: "/api/v1/users/" + byIDUserID,
+			body: `{"tag":"revision-response","revision":1}`, wantRevision: 2,
+		},
+		{
+			name: "profile", method: http.MethodPut,
+			path: "/api/v1/users/" + byIDUserID + "/profile",
+			body: `{"displayName":"Revision Response","revision":1}`, wantRevision: 2,
+		},
+		{
+			name: "collections leave parent revision unchanged", method: http.MethodPatch,
+			path: "/api/v1/users/" + byIDUserID + "/collections",
+			body: `{}`, wantRevision: 1,
+		},
+		{
+			name: "credentials", method: http.MethodPut,
+			path: "/api/v1/users/" + byIDUserID + "/credentials",
+			body: `{"needUpdatePassword":false}`, wantRevision: 2, topLevel: true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newByIDHarness(forgedOrgSessionID)
+			recorder := byIDServe(h.router, byIDRequest(tt.method, tt.path, tt.body))
+			require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+
+			var payload struct {
+				Data struct {
+					Revision int64 `json:"revision"`
+				} `json:"data"`
+				Revision int64 `json:"revision"`
+			}
+			require.NoError(t, json.Unmarshal(recorder.Body.Bytes(), &payload))
+			if tt.topLevel {
+				assert.Equal(t, tt.wantRevision, payload.Revision)
+				return
+			}
+			assert.Equal(t, tt.wantRevision, payload.Data.Revision)
 		})
 	}
 }

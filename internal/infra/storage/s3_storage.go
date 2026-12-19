@@ -7,6 +7,7 @@ import (
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/config"
@@ -79,7 +80,7 @@ func (s *S3Storage) Get(ctx context.Context, key string) ([]byte, error) {
 		return nil, apperrors.WrapInternalf(err, "s3 get")
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(resp.Body)
+	data, err := httpbody.ReadLimited(resp.Body, objectGetBodyLimit())
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "s3 read body")
 	}

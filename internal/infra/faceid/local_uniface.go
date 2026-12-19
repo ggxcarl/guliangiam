@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 // LocalUniFaceVerifier implements FaceVerifier against a self-hosted UniFace
@@ -78,7 +78,7 @@ func (v *LocalUniFaceVerifier) CompareFace(ctx context.Context, imageData, store
 
 	client := v.HTTPClient
 	if client == nil {
-		client = http.DefaultClient
+		client = ssrf.SafeHTTPClient(30 * time.Second)
 	}
 	resp, err := client.Do(req)
 	if err != nil {
@@ -86,7 +86,7 @@ func (v *LocalUniFaceVerifier) CompareFace(ctx context.Context, imageData, store
 	}
 	defer resp.Body.Close()
 
-	responseBody, err := io.ReadAll(resp.Body)
+	responseBody, err := httpbody.ReadLimited(resp.Body, maxFaceVerificationResponseBodyBytes)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "local uniface read response")
 	}

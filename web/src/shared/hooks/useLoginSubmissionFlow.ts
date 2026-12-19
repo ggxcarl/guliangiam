@@ -205,9 +205,7 @@ export function useLoginSubmissionFlow<
             ? t("auth:signin.networkError", "无法连接到服务器，请检查网络后重试")
             : error.status === 401
               ? t("auth:invalidCredentials")
-              : error.status === 403
-                ? t("auth:accountDisabled")
-                : serverErrorMessage(error, t, "auth:signin.loginFailed");
+              : serverErrorMessage(error, t, "auth:signin.loginFailed");
       showError(message);
     },
   });

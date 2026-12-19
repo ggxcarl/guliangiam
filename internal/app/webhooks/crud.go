@@ -119,7 +119,9 @@ func (s Service) PatchWebhook(ctx context.Context, organizationID string, c Patc
 			return err
 		}
 	}
-	if c.Headers != nil {
+	// The whole-blob mask is only meaningful after the stored legacy value is
+	// loaded. Every other submitted shape keeps the existing early rejection.
+	if c.Headers != nil && *c.Headers != webhookHTTPHeaderMask && !isWebhookHeaderJSONArray(*c.Headers) {
 		if err := validateWebhookHeaders(*c.Headers); err != nil {
 			return err
 		}
@@ -128,6 +130,18 @@ func (s Service) PatchWebhook(ctx context.Context, organizationID string, c Patc
 		w, err := loadWebhookForTenant(ctx, tx.Webhooks(), c.ID, organizationID)
 		if err != nil {
 			return err
+		}
+		if c.Headers != nil {
+			submittedTrimmed := strings.TrimSpace(*c.Headers)
+			preserveStoredBlob := w.Headers != "" && (submittedTrimmed == "" || *c.Headers == webhookHTTPHeaderMask)
+			mergedHeaders := mergeWebhookHeaderSecrets(c.Headers, w.Headers)
+			unchangedLegacyBlob := w.Headers != "" && isWebhookHeaderJSONArray(w.Headers) && equivalentWebhookHeaderBlob(*mergedHeaders, w.Headers)
+			if !preserveStoredBlob && !unchangedLegacyBlob {
+				if err := validateWebhookHeaders(*mergedHeaders); err != nil {
+					return err
+				}
+			}
+			c.Headers = mergedHeaders
 		}
 		if c.Revision > 0 && w.Revision != c.Revision {
 			return apperrors.NewRevisionMismatch("webhook", w.Revision)
@@ -171,6 +185,7 @@ func (s Service) PatchWebhook(ctx context.Context, organizationID string, c Patc
 			w.CustomBody = *c.CustomBody
 		}
 		if c.CustomHeaders != nil {
+			c.CustomHeaders = mergeWebhookHeaderSecrets(c.CustomHeaders, w.CustomHeaders)
 			w.CustomHeaders = *c.CustomHeaders
 		}
 		if c.CertID != nil {

@@ -7,6 +7,12 @@ type CaptchaChallengeModalProps = {
   gate: CaptchaSendGate;
   /** Extra context shown above the challenge, e.g. the destination address. */
   hint?: string;
+  /**
+   * Override the confirm button label. The default is the code-send wording;
+   * non-send gates (e.g. the sign-up submit gate) must pass their own label so
+   * the button describes the action that actually runs after confirmation.
+   */
+  okText?: string;
 };
 
 /**
@@ -14,14 +20,14 @@ type CaptchaChallengeModalProps = {
  * caller stores the pending send in `gate.requestSend`, so nothing reaches the
  * SMS/email provider until the answer is confirmed here and the server accepts it.
  */
-export function CaptchaChallengeModal({ gate, hint }: CaptchaChallengeModalProps) {
+export function CaptchaChallengeModal({ gate, hint, okText }: CaptchaChallengeModalProps) {
   const { t } = useTranslation("auth");
 
   return (
     <Modal
       open={gate.open}
       title={t("captchaGateTitle")}
-      okText={t("captchaGateConfirm")}
+      okText={okText ?? t("captchaGateConfirm")}
       onOk={() =>
         void gate
           .confirm()

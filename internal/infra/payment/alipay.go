@@ -25,8 +25,9 @@ import (
 //   - 异步通知验签（剔除 sign/sign_type、字典序、已解码值原样拼接）在
 //     transport 层完成，向量测试钉契约（notify.go/notify_security_test.go）。
 type AlipayGateway struct {
-	Client    *alipay.Client
-	IsSandbox bool
+	Client      *alipay.Client
+	refundQuery func(context.Context, alipay.TradeFastPayRefundQuery) (*alipay.TradeFastPayRefundQueryRsp, error)
+	IsSandbox   bool
 }
 
 // NewAlipayGateway creates a new Alipay payment gateway.
@@ -127,6 +128,83 @@ func (g *AlipayGateway) RefundWithOutRefundNo(ctx context.Context, outTradeNo st
 		RefundNo: rsp.TradeNo,
 		Status:   status,
 	}, nil
+}
+
+func (g *AlipayGateway) RefundWithRequest(ctx context.Context, req RefundRequest) (*RefundResult, error) {
+	outTradeNo := strings.TrimSpace(req.OutTradeNo)
+	if outTradeNo == "" {
+		return nil, apperrors.NewInvalidArgument("alipay refund requires the merchant out_trade_no; channel trade_no cannot replace it in this request")
+	}
+	return g.RefundWithOutRefundNo(ctx, outTradeNo, req.Amount, req.Reason, req.OutRefundNo)
+}
+
+// QueryRefundByOutRefundNo recovers one Alipay refund using both the merchant
+// trade number and the unique refund request number. An empty refund status is
+// not treated as failure: Alipay documents it as not received/failed, but that
+// conclusion cannot safely authorize another refund after an ambiguous timeout.
+func (g *AlipayGateway) QueryRefundByOutRefundNo(ctx context.Context, req RefundQueryRequest) (*RefundResult, error) {
+	outTradeNo := strings.TrimSpace(req.OutTradeNo)
+	channelTradeNo := strings.TrimSpace(req.ChannelOrderNo)
+	outRefundNo := strings.TrimSpace(req.OutRefundNo)
+	if outRefundNo == "" || (outTradeNo == "" && channelTradeNo == "") {
+		return nil, apperrors.NewInvalidArgument("alipay refund query requires outRefundNo and either outTradeNo or channelOrderNo")
+	}
+	p := alipay.TradeFastPayRefundQuery{OutRequestNo: outRefundNo}
+	if outTradeNo != "" {
+		p.OutTradeNo = outTradeNo
+	} else {
+		p.TradeNo = channelTradeNo
+	}
+	var (
+		rsp *alipay.TradeFastPayRefundQueryRsp
+		err error
+	)
+	if g.refundQuery != nil {
+		rsp, err = g.refundQuery(ctx, p)
+	} else {
+		rsp, err = g.Client.TradeFastPayRefundQuery(ctx, p)
+	}
+	if err != nil {
+		return nil, apperrors.WrapInternalf(err, "alipay trade fastpay refund query")
+	}
+	if rsp == nil {
+		return nil, apperrors.NewUnavailable("alipay refund query returned empty response")
+	}
+	if !rsp.IsSuccess() {
+		if rsp.Code == "ACQ.TRADE_NOT_EXIST" || rsp.Code == "ACQ.REFUND_NOT_EXIST" {
+			return nil, apperrors.NewNotFoundf("alipay refund not found for out_request_no %s", outRefundNo)
+		}
+		return nil, apperrors.NewUnavailablef("alipay refund query unsuccessful: %s", rsp.SubCode)
+	}
+	if rsp.OutRequestNo != outRefundNo {
+		return nil, apperrors.NewConflict("alipay refund query is missing or returned a different out_request_no")
+	}
+	if outTradeNo != "" && rsp.OutTradeNo != outTradeNo {
+		return nil, apperrors.NewConflict("alipay refund query is missing or belongs to a different out_trade_no")
+	}
+	if outTradeNo == "" && rsp.TradeNo != channelTradeNo {
+		return nil, apperrors.NewConflict("alipay refund query is missing or belongs to a different trade_no")
+	}
+	status := statusProcessing
+	switch rsp.RefundStatus {
+	case "REFUND_SUCCESS":
+		status = statusSuccess
+	case "REFUND_FAIL":
+		status = statusFailed
+	case "REFUND_PROCESSING", "":
+		status = statusProcessing
+	default:
+		return nil, apperrors.NewUnavailablef("alipay refund query returned unknown status %q", rsp.RefundStatus)
+	}
+	var amount *float64
+	if strings.TrimSpace(rsp.RefundAmount) != "" {
+		parsed, parseErr := parseAmount(rsp.RefundAmount)
+		if parseErr != nil {
+			return nil, parseErr
+		}
+		amount = &parsed
+	}
+	return &RefundResult{RefundNo: req.ChannelRefundNo, Status: status, Amount: amount}, nil
 }
 
 // VerifyNotify verifies a payment notification from Alipay using RSA2 signature.

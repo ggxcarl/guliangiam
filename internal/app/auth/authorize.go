@@ -156,8 +156,17 @@ func (s *Service) resolveAuthorizeContext(ctx context.Context, command Authorize
 	if err != nil {
 		return nil, nil, nil, nil, apperrors.WrapInternalf(err, "lookup application by client_id %q", command.ClientID)
 	}
-	if application.OrganizationID != organization.ID {
+	if organization == nil || !organization.IsSigninAllowed() {
+		return nil, nil, nil, nil, apperrors.NewForbidden("organization sign-in is disabled")
+	}
+	if !user.CanLogin() {
+		return nil, nil, nil, nil, apperrors.NewForbidden("user cannot sign in")
+	}
+	if application == nil || application.OrganizationID != organization.ID {
 		return nil, nil, nil, nil, apperrors.NewInvalidArgument("application does not belong to organization")
+	}
+	if !application.SigninAllowed() {
+		return nil, nil, nil, nil, apperrors.NewForbidden("application sign-in is disabled")
 	}
 	if !applicationdomain.MatchRedirectURI(command.RedirectURI, application.RedirectURIs) {
 		return nil, nil, nil, nil, apperrors.NewInvalidArgument("redirectUri is not registered for the application")

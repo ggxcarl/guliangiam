@@ -22,8 +22,10 @@ import (
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	aiuow "github.com/guliangiam/guliangiam/internal/app/uow/ai"
 	appusernotifications "github.com/guliangiam/guliangiam/internal/app/usernotifications"
+	appusers "github.com/guliangiam/guliangiam/internal/app/users"
 	appwebhooks "github.com/guliangiam/guliangiam/internal/app/webhooks"
 
+	"github.com/guliangiam/guliangiam/internal/infra/casbin"
 	mysqlag "github.com/guliangiam/guliangiam/internal/infra/mysql/aigateway"
 	mysqlidem "github.com/guliangiam/guliangiam/internal/infra/mysql/idempotency"
 	mysqloutbox "github.com/guliangiam/guliangiam/internal/infra/mysql/outbox"
@@ -49,11 +51,12 @@ import (
 
 // outboxDeps 聚合 Outbox/幂等/Webhook 投递与审计链 Worker。
 type outboxDeps struct {
-	OutboxWorker     *platformoutbox.Worker
-	Idempotency      domainidem.Repository
-	OutboxRepo       domainoutbox.Repository
-	SSFSigner        *ssfoutbound.SignerHolder
-	AuditChainWorker *auditprovider.ChainWorker
+	OutboxWorker          *platformoutbox.Worker
+	RoleProjectionHandler *appusers.RoleProjectionOutboxHandler
+	Idempotency           domainidem.Repository
+	OutboxRepo            domainoutbox.Repository
+	SSFSigner             *ssfoutbound.SignerHolder
+	AuditChainWorker      *auditprovider.ChainWorker
 }
 
 // wireOutboxDeps 构造 Outbox/幂等/Webhook/审计链依赖，聚合为 outboxDeps。
@@ -66,7 +69,7 @@ type outboxDeps struct {
 //   - MySQL：outbox / idempotency / metering / SSF 使用 mysql 镜像仓储；审计哈希链
 //     按 ADR-031 不提供（不启动 ChainWorker）。缺少可用数据库连接时不注册 SSF
 //     Handler，事件保留在 outbox 等待管理员处置，而不是在 nil 连接上 panic。
-func wireOutboxDeps(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, driver string, unitOfWork appuow.UnitOfWork, pushNotifier func() appauth.PushNotifier) outboxDeps {
+func wireOutboxDeps(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, driver string, unitOfWork appuow.UnitOfWork, casbinManager *casbin.Manager, pushNotifier func() appauth.PushNotifier) outboxDeps {
 	// ── Outbox / Idempotency / Metering 仓储按方言选择 ──────────────────
 	var (
 		platformRepo platformoutbox.Repository
@@ -99,9 +102,12 @@ func wireOutboxDeps(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, dr
 	//     (a) llm_metering_events — AI Gateway 审计表
 	//     (b) metering_events — Commerce billing 计费表 (仅 llm_usage + ai.usage.recorded)
 	ssfSignerHolder := ssfoutbound.NewSignerHolder()
+	roleProjectionHandler := appusers.NewRoleProjectionOutboxHandler(unitOfWork, casbinManager)
 	outboxRegistry := platformoutbox.MapRegistry{
 		appauth.PushMfaOutboxAggregateType:    appauth.NewPushMfaOutboxHandler(unitOfWork, pushNotifierSource{load: pushNotifier}, platformclock.SystemClock{}, slog.Default()),
 		appproviders.ConsistencyAggregateType: appproviders.NewConsistencyOutboxHandler(slog.Default()),
+		appusers.RoleProjectionAggregateType:  roleProjectionHandler,
+		appusers.RoleLifecycleAggregateType:   roleProjectionHandler,
 		"webhook":                             appwebhooks.NewDeliveryOutboxHandler(unitOfWork, webhookDeliverySender, slog.Default()),
 	}
 	// 提供方登出（S-12）：登出请求只做本地吊销 + 入队；外部 POST 由本 Handler 在
@@ -186,11 +192,12 @@ func wireOutboxDeps(ctx context.Context, pool *pgxpool.Pool, mysqlDB *sql.DB, dr
 	}
 
 	return outboxDeps{
-		OutboxWorker:     outboxWorker,
-		Idempotency:      idempotency,
-		OutboxRepo:       outboxRepo,
-		SSFSigner:        ssfSignerHolder,
-		AuditChainWorker: auditChainWorker,
+		OutboxWorker:          outboxWorker,
+		RoleProjectionHandler: roleProjectionHandler,
+		Idempotency:           idempotency,
+		OutboxRepo:            outboxRepo,
+		SSFSigner:             ssfSignerHolder,
+		AuditChainWorker:      auditChainWorker,
 	}
 }
 

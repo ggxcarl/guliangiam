@@ -168,7 +168,7 @@ func (r *workflowRepo) GetLifecycleForUpdate(_ context.Context, orgID, id string
 
 func (r *workflowRepo) getLifecycle(id, orgID string) (*domainiga.AccessLifecycle, error) {
 	if r.lifecycle == nil || r.lifecycle.ID != id || r.lifecycle.OrganizationID != orgID {
-		return nil, errors.New("lifecycle not found")
+		return nil, apperrors.NewNotFound("lifecycle not found")
 	}
 	item := *r.lifecycle
 	return &item, nil
@@ -304,8 +304,20 @@ func TestApproveAccessRequest_TwoLevelsProvisionJITWithSlug(t *testing.T) {
 	require.Equal(t, "pending_sap", repo.messages[1].Action)
 	require.Equal(t, "approved_sap", repo.messages[2].Action)
 	require.Equal(t, "provisioned", repo.messages[3].Action)
-	require.Len(t, uow.outbox.items, 4)
-	require.Equal(t, "iga.jit.granted", uow.outbox.items[3].EventType)
+	var grantedEvents, projectionEvents int
+	for _, event := range uow.outbox.items {
+		switch event.EventType {
+		case "iga.jit.granted":
+			grantedEvents++
+		case "user.role_bindings.projection_requested":
+			projectionEvents++
+			require.Equal(t, "user-1", event.AggregateID)
+			require.NotNil(t, event.OrganizationID)
+			require.Equal(t, "org-uuid", *event.OrganizationID)
+		}
+	}
+	require.Equal(t, 1, grantedEvents)
+	require.Equal(t, 1, projectionEvents)
 }
 
 func TestWithdrawAccessRequest_RequesterCanWithdrawPendingSAP(t *testing.T) {

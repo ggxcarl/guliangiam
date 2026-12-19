@@ -28,11 +28,12 @@ import (
 //     经官方 notify 解析器完成（payments/notify.go，向量测试钉契约）；
 //   - 元→分转换修复为 math.Round（原 float64 截断 88.88 元→8887 分，资损偏差）。
 type WeChatPayGateway struct {
-	Svc       *native.NativeApiService
-	RefundSvc *refunddomestic.RefundsApiService
-	AppID     string
-	MchID     string
-	IsSandbox bool
+	Svc         *native.NativeApiService
+	RefundSvc   *refunddomestic.RefundsApiService
+	refundQuery func(context.Context, refunddomestic.QueryByOutRefundNoRequest) (*refunddomestic.Refund, error)
+	AppID       string
+	MchID       string
+	IsSandbox   bool
 }
 
 // NewWeChatPayGateway creates a new WeChat Pay gateway.
@@ -184,6 +185,83 @@ func (g *WeChatPayGateway) RefundWithOutRefundNo(ctx context.Context, outTradeNo
 		RefundNo: refundNo,
 		Status:   status,
 	}, nil
+}
+
+func (g *WeChatPayGateway) RefundWithRequest(ctx context.Context, req RefundRequest) (*RefundResult, error) {
+	outTradeNo := strings.TrimSpace(req.OutTradeNo)
+	if outTradeNo == "" {
+		return nil, apperrors.NewInvalidArgument("wechat refund requires the merchant out_trade_no; transaction_id requires a separate request path")
+	}
+	return g.RefundWithOutRefundNo(ctx, outTradeNo, req.Amount, req.Reason, req.OutRefundNo)
+}
+
+// QueryRefundByOutRefundNo recovers a WeChat refund by its unique merchant
+// refund number and verifies the original merchant trade number. CLOSED and
+// ABNORMAL stay non-successful; callers must not retry Refund from these states.
+func (g *WeChatPayGateway) QueryRefundByOutRefundNo(ctx context.Context, req RefundQueryRequest) (*RefundResult, error) {
+	outRefundNo := strings.TrimSpace(req.OutRefundNo)
+	if outRefundNo == "" {
+		return nil, apperrors.NewInvalidArgument("wechat refund query requires outRefundNo")
+	}
+	queryReq := refunddomestic.QueryByOutRefundNoRequest{OutRefundNo: &outRefundNo}
+	var (
+		resp *refunddomestic.Refund
+		err  error
+	)
+	if g.refundQuery != nil {
+		resp, err = g.refundQuery(ctx, queryReq)
+	} else {
+		var result *core.APIResult
+		resp, result, err = g.RefundSvc.QueryByOutRefundNo(ctx, queryReq)
+		_ = result // Response body is decoded by the SDK; keep APIResult out of the domain adapter.
+	}
+	if err != nil {
+		return nil, apperrors.WrapInternalf(err, "wechat pay query refund")
+	}
+	if resp == nil {
+		return nil, apperrors.NewUnavailable("wechat refund query returned empty response")
+	}
+	if resp.OutRefundNo == nil || *resp.OutRefundNo != outRefundNo {
+		return nil, apperrors.NewConflict("wechat refund query is missing or returned a different out_refund_no")
+	}
+	expectedTradeNo := strings.TrimSpace(req.OutTradeNo)
+	expectedTransactionID := strings.TrimSpace(req.ChannelOrderNo)
+	if expectedTradeNo == "" && expectedTransactionID == "" {
+		return nil, apperrors.NewInvalidArgument("wechat refund query requires outTradeNo or channelOrderNo")
+	}
+	if expectedTradeNo != "" && (resp.OutTradeNo == nil || *resp.OutTradeNo != expectedTradeNo) {
+		return nil, apperrors.NewConflict("wechat refund query is missing or belongs to a different out_trade_no")
+	}
+	// Historical rows may have copied out_trade_no into channel_order_no.
+	// When both local references are identical there is no distinct transaction
+	// id to compare; the out_trade_no and unique refund number still must match.
+	if expectedTransactionID != "" && expectedTransactionID != expectedTradeNo &&
+		(resp.TransactionId == nil || *resp.TransactionId != expectedTransactionID) {
+		return nil, apperrors.NewConflict("wechat refund query is missing or belongs to a different transaction_id")
+	}
+	status := statusProcessing
+	if resp.Status != nil {
+		switch *resp.Status {
+		case refunddomestic.STATUS_SUCCESS:
+			status = statusSuccess
+		case refunddomestic.STATUS_CLOSED:
+			status = statusFailed
+		case refunddomestic.STATUS_PROCESSING, refunddomestic.STATUS_ABNORMAL:
+			status = statusProcessing
+		default:
+			return nil, apperrors.NewUnavailablef("wechat refund query returned unknown status %q", *resp.Status)
+		}
+	}
+	refundNo := req.ChannelRefundNo
+	if resp.RefundId != nil && *resp.RefundId != "" {
+		refundNo = *resp.RefundId
+	}
+	var amount *float64
+	if resp.Amount != nil && resp.Amount.Refund != nil {
+		parsed := float64(*resp.Amount.Refund) / 100.0
+		amount = &parsed
+	}
+	return &RefundResult{RefundNo: refundNo, Status: status, Amount: amount}, nil
 }
 
 // VerifyNotify verifies a payment notification from WeChat Pay.

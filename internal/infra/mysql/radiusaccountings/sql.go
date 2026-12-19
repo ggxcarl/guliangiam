@@ -25,8 +25,11 @@ const queryCountRA = `SELECT COUNT(*) FROM ` + btRA + ` WHERE (CASE WHEN ? = '' 
 
 const queryInsertRA = `INSERT INTO ` + btRA + ` (id, organization_id, name, username, service_type, nas_id, nas_ip_addr, nas_port_id, nas_port_type, nas_port, framed_ip_addr, framed_ip_netmask, acct_session_id, acct_session_time, acct_input_total, acct_output_total, acct_input_packets, acct_output_packets, acct_terminate_cause, acct_start_time, acct_stop_time, last_update, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-// queryUpdateRA 占位符：10 个计费字段 + id(11) + organization_id(12)
-const queryUpdateRA = `UPDATE ` + btRA + ` SET acct_session_time=?, acct_input_total=?, acct_output_total=?, acct_input_packets=?, acct_output_packets=?, acct_terminate_cause=?, acct_stop_time=?, last_update=?, updated_at=?, revision=? WHERE id=? AND organization_id=?`
+// queryUpdateRA 占位符：10 个 SET 字段 + id(11) + organization_id(12) + expected revision(13)
+const queryUpdateRA = `UPDATE ` + btRA + ` SET acct_session_time=?, acct_input_total=?, acct_output_total=?, acct_input_packets=?, acct_output_packets=?, acct_terminate_cause=?, acct_stop_time=?, last_update=?, updated_at=?, revision=? WHERE id=? AND organization_id=? AND revision=?`
+
+// querySelectRevision 在零行后探测同租户当前版本：id(1)、organization_id(2)。
+const querySelectRevision = `SELECT revision FROM ` + btRA + ` WHERE id = ? AND organization_id = ?`
 
 // queryDeleteRA 占位符：id(1)、organization_id(2)
 const queryDeleteRA = `DELETE FROM ` + btRA + ` WHERE id = ? AND organization_id = ?`

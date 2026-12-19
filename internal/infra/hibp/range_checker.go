@@ -8,12 +8,12 @@ import (
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
-	"io"
 	"net/http"
 	"strings"
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 const (
@@ -98,7 +98,7 @@ func (c *RangeChecker) rangeBody(ctx context.Context, prefix string) (string, er
 	if resp.StatusCode != http.StatusOK {
 		return "", apperrors.NewUnavailablef("HIBP range status %d", resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, rangeResponseLimit))
+	raw, err := httpbody.ReadLimited(resp.Body, rangeResponseLimit)
 	if err != nil {
 		return "", apperrors.WrapUnavailable(err, "read HIBP range body")
 	}

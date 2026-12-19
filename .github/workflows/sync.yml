@@ -18,10 +18,19 @@ jobs:
   synchronize-with-crowdin:
     name: Sync translations
     runs-on: ubuntu-latest
-    # 需要 CROWDIN_PERSONAL_TOKEN，fork 上不具备，因此限定本仓库。
-    if: github.repository == 'guliangiam/guliangiam'
+    # 需要显式启用、CROWDIN_PERSONAL_TOKEN 和根目录 crowdin.yml。
+    # 未配置翻译项目的仓库保持 skipped，不让每次 main push 都因缺配置失败。
+    if: github.repository == 'guliangiam/guliangiam' && vars.CROWDIN_ENABLED == 'true'
     steps:
       - uses: actions/checkout@v4
+
+      - name: Validate Crowdin configuration
+        env:
+          CROWDIN_PERSONAL_TOKEN: ${{ secrets.CROWDIN_PERSONAL_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -f crowdin.yml || { echo "::error::CROWDIN_ENABLED=true but crowdin.yml is missing"; exit 1; }
+          test -n "${CROWDIN_PERSONAL_TOKEN:-}" || { echo "::error::CROWDIN_PERSONAL_TOKEN secret is missing"; exit 1; }
 
       - name: Crowdin sync
         uses: crowdin/github-action@v1

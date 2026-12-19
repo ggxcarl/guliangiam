@@ -51,8 +51,10 @@ export const getIamFaceIdProvidersPaginated = (params?: IamListParams) =>
   iamListWithPagination<IamFaceIdProviderItem>(FACE_ID_PROVIDERS, params);
 export const getIamFaceIdProvider = (id: string, organizationId?: string) =>
   iamGet<IamFaceIdProviderDetail>(withOrgQuery(FACE_ID_PROVIDER_BY_ID(id), organizationId));
-export const createIamFaceIdProvider = (p: IamCreateFaceIdProviderPayload) =>
-  iamCreate(FACE_ID_PROVIDERS, p);
+export const createIamFaceIdProvider = (
+  p: IamCreateFaceIdProviderPayload,
+  idempotencyKey?: string,
+) => iamCreate(FACE_ID_PROVIDERS, p, idempotencyKey);
 export const patchIamFaceIdProvider = (
   id: string,
   p: IamPatchFaceIdProviderPayload,

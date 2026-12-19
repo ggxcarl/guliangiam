@@ -1,12 +1,17 @@
 package actions
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestNoopProxy_AlwaysDenied(t *testing.T) {
@@ -61,7 +66,7 @@ func TestWhitelistProxy_GetAllowed(t *testing.T) {
 
 	// whitelist the hostname (strip port) — easier: just whitelist the
 	// full host:port for this test
-	p := NewWhitelistProxy([]string{u.Hostname()}, nil)
+	p := NewWhitelistProxy([]string{u.Hostname()}, srv.Client())
 	if !p.Allowed(u.Hostname()) {
 		t.Fatalf("test hostname %q not allowed by proxy setup", u.Hostname())
 	}
@@ -81,7 +86,7 @@ func TestWhitelistProxy_RejectsOversizedResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
-	p := NewWhitelistProxy([]string{u.Hostname()}, nil)
+	p := NewWhitelistProxy([]string{u.Hostname()}, srv.Client())
 
 	if _, err := p.Get(context.Background(), srv.URL); err == nil {
 		t.Fatal("expected oversized upstream response to be rejected")
@@ -105,7 +110,7 @@ func TestWhitelistProxy_PostAllowed(t *testing.T) {
 	}))
 	defer srv.Close()
 	u, _ := url.Parse(srv.URL)
-	p := NewWhitelistProxy([]string{u.Hostname()}, nil)
+	p := NewWhitelistProxy([]string{u.Hostname()}, srv.Client())
 
 	data, err := p.Post(context.Background(), srv.URL, []byte(`{"a":1}`))
 	if err != nil {
@@ -114,6 +119,36 @@ func TestWhitelistProxy_PostAllowed(t *testing.T) {
 	if string(data) != "posted" {
 		t.Errorf("body = %q", data)
 	}
+}
+
+func TestWhitelistProxy_CrossOrigin307DropsBodyAndSensitiveHeaders(t *testing.T) {
+	type observed struct {
+		body, apiKey string
+	}
+	seen := make(chan observed, 1)
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		seen <- observed{body: string(body), apiKey: r.Header.Get("X-API-Key")}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer target.Close()
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/final", http.StatusTemporaryRedirect)
+	}))
+	defer source.Close()
+	sourceURL, err := url.Parse(source.URL)
+	require.NoError(t, err)
+	p := NewWhitelistProxy([]string{sourceURL.Hostname()}, source.Client())
+
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, source.URL+"/start", bytes.NewReader([]byte(`{"secret":"synthetic"}`)))
+	require.NoError(t, err)
+	req.Header.Set("X-API-Key", "synthetic-key")
+	_, err = p.do(req)
+	require.NoError(t, err)
+	got := <-seen
+	assert.Empty(t, got.body)
+	assert.Empty(t, got.apiKey)
 }
 
 func TestWhitelistProxy_EmptyWhitelistDeniesEverything(t *testing.T) {

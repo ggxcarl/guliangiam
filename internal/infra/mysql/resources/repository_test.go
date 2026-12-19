@@ -139,7 +139,7 @@ func TestRepository_Create(t *testing.T) {
 
 	mock.ExpectExec(regexp.QuoteMeta(queryInsertResource)).
 		WithArgs(
-			testResID, testOrgID9, testAppID9, "asset-001", "Asset 001", "image", "tag-a",
+			testResID, testOrgID9, nil, testAppID9, "asset-001", "Asset 001", "image", "tag-a",
 			"/files/img.png", int64(10240), "image/png", fixedNow9, fixedNow9, int64(1),
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))

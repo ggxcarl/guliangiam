@@ -289,6 +289,7 @@ func (s *Service) createUserFromLDAP(ctx context.Context, ldapConfig *ldaps.Ldap
 		return
 	}
 
+	now := time.Now().UTC()
 	user := &users.User{
 		ID:             id,
 		OrganizationID: ldapConfig.OrganizationID,
@@ -297,6 +298,9 @@ func (s *Service) createUserFromLDAP(ctx context.Context, ldapConfig *ldaps.Ldap
 		Status:         "active",
 		RegisterType:   "ldap",
 		RegisterSource: ldapConfig.ID,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		Revision:       1,
 		Profile: users.UserProfile{
 			DisplayName: entry.DisplayName,
 			Email:       entry.Email,
@@ -335,12 +339,14 @@ func (s *Service) updateUserFromLDAP(ctx context.Context, user *users.User, entr
 		user.Profile.DisplayName = entry.DisplayName
 		changed = true
 	}
-	if entry.Email != "" && user.Profile.Email != entry.Email {
+	if entry.Email != "" && !strings.EqualFold(user.Profile.Email, entry.Email) {
 		user.Profile.Email = entry.Email
+		user.Profile.EmailVerified = false
 		changed = true
 	}
 	if entry.Phone != "" && user.Profile.Phone != entry.Phone {
 		user.Profile.Phone = entry.Phone
+		user.Profile.PhoneVerified = false
 		changed = true
 	}
 	if entry.FirstName != "" && user.Profile.FirstName != entry.FirstName {

@@ -44,7 +44,9 @@ INSERT INTO guliangiam.app_oauth_config (
 	consent_mode = EXCLUDED.consent_mode,
 	backchannel_logout_uri = EXCLUDED.backchannel_logout_uri,
 	frontchannel_logout_uri = EXCLUDED.frontchannel_logout_uri,
-	frontchannel_logout_session_required = EXCLUDED.frontchannel_logout_session_required`
+	frontchannel_logout_session_required = EXCLUDED.frontchannel_logout_session_required,
+	updated_at = now(),
+	revision = app_oauth_config.revision + 1`
 
 	queryInsertSigninConfig = `
 INSERT INTO guliangiam.app_signin_config (
@@ -82,7 +84,9 @@ INSERT INTO guliangiam.app_signin_config (
 	org_choice_mode = EXCLUDED.org_choice_mode,
 	ip_whitelist = EXCLUDED.ip_whitelist,
 	ip_blacklist = EXCLUDED.ip_blacklist,
-	cors_allowed_origins = EXCLUDED.cors_allowed_origins`
+	cors_allowed_origins = EXCLUDED.cors_allowed_origins,
+	updated_at = now(),
+	revision = app_signin_config.revision + 1`
 
 	queryInsertSamlConfig = `
 INSERT INTO guliangiam.app_saml_config (
@@ -108,7 +112,9 @@ INSERT INTO guliangiam.app_saml_config (
 	enable_saml_assertion_signature = EXCLUDED.enable_saml_assertion_signature,
 	is_email_saml_nameid = EXCLUDED.is_email_saml_nameid,
 	saml_hash_algorithm = EXCLUDED.saml_hash_algorithm,
-	saml_c14n_prefix = EXCLUDED.saml_c14n_prefix`
+	saml_c14n_prefix = EXCLUDED.saml_c14n_prefix,
+	updated_at = now(),
+	revision = app_saml_config.revision + 1`
 
 	queryInsertFormConfig = `
 INSERT INTO guliangiam.app_form_config (
@@ -136,7 +142,9 @@ INSERT INTO guliangiam.app_form_config (
 	page_html = EXCLUDED.page_html,
 	custom_js = EXCLUDED.custom_js,
 	terms_of_use = EXCLUDED.terms_of_use,
-	privacy_policy = EXCLUDED.privacy_policy`
+	privacy_policy = EXCLUDED.privacy_policy,
+	updated_at = now(),
+	revision = app_form_config.revision + 1`
 
 	queryInsertNetworkConfig = `
 INSERT INTO guliangiam.app_network_config (
@@ -151,5 +159,7 @@ INSERT INTO guliangiam.app_network_config (
 	upstream_host = EXCLUDED.upstream_host,
 	ssl_mode = EXCLUDED.ssl_mode,
 	ssl_cert = EXCLUDED.ssl_cert,
-	client_cert = EXCLUDED.client_cert`
+	client_cert = EXCLUDED.client_cert,
+	updated_at = now(),
+	revision = app_network_config.revision + 1`
 )

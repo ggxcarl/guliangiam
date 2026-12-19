@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	appmfa "github.com/guliangiam/guliangiam/internal/app/mfa"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	mfachallengedomain "github.com/guliangiam/guliangiam/internal/domain/mfachallenges"
 	sessionsdomain "github.com/guliangiam/guliangiam/internal/domain/sessions"
@@ -24,17 +25,22 @@ const (
 	// StepUpChallengeTTL bounds how long a step-up challenge may be redeemed.
 	StepUpChallengeTTL = 5 * time.Minute
 
+	stepUpMaxOperationScopeLength = 128
+)
+
+// Wire constants are owned by the mfachallenges domain so sensitive-operation
+// consumers (MFA replacement, and later password/WebAuthn recovery) use the
+// exact same method/metadata/scope values as the issuing ceremony.
+const (
 	// StepUpMethodType is stored in login_challenges.method_type. It marks a
 	// challenge as a session elevation instead of a login MFA challenge.
-	StepUpMethodType = "step_up"
+	StepUpMethodType = mfachallengedomain.StepUpMethodType
 
 	// StepUpMetadataSessionID / StepUpMetadataOperationScope bind the challenge
 	// to one session and one operation. A challenge redeemed from another
 	// session or for another scope is rejected.
-	StepUpMetadataSessionID      = "step_up_session_id"
-	StepUpMetadataOperationScope = "step_up_operation_scope"
-
-	stepUpMaxOperationScopeLength = 128
+	StepUpMetadataSessionID      = mfachallengedomain.StepUpMetadataSessionID
+	StepUpMetadataOperationScope = mfachallengedomain.StepUpMetadataOperationScope
 )
 
 type StepUpBeginCommand struct {
@@ -237,7 +243,21 @@ func (s *Service) FinishStepUp(ctx context.Context, command StepUpFinishCommand)
 
 		factor := mfaTypeTotp
 		if passcode != "" {
-			if strings.TrimSpace(user.TotpSecret) == "" {
+			var totpMethod *userdomain.UserMfaMethod
+			for index := range user.MfaMethods {
+				switch strings.ToLower(strings.TrimSpace(user.MfaMethods[index].MethodType)) {
+				case mfaTypeTotp, keyApp:
+					totpMethod = &user.MfaMethods[index]
+				}
+				if totpMethod != nil {
+					break
+				}
+			}
+			// Step-up must accept exactly the factor login accepts. A retained
+			// secret on a disabled/unverified/removed TOTP row must not become a
+			// hidden AAL2 bypass after an administrator disables the factor.
+			if strings.TrimSpace(user.TotpSecret) == "" || totpMethod == nil ||
+				!totpMethod.Enabled || !totpMethod.Verified {
 				return apperrors.NewUnprocessableEntity("totp is not configured")
 			}
 
@@ -289,13 +309,16 @@ func (s *Service) FinishStepUp(ctx context.Context, command StepUpFinishCommand)
 		}
 
 		// Only the current session is elevated: no other session is revoked and
-		// no global login state is rewritten.
+		// no global login state is rewritten. The session repository owns the
+		// optimistic revision increment (SQL: revision = revision + 1 WHERE
+		// revision = $expected), so pass the loaded revision unchanged and only
+		// mirror the new value in memory after the UPDATE succeeds.
 		session.AssuranceLevel = sessionsdomain.AssuranceLevelAAL2
-		session.Revision++
 		session.UpdatedAt = now
 		if err := tx.Sessions().Update(ctx, session); err != nil {
 			return err
 		}
+		session.Revision++
 
 		if err := s.embedAuditOutboxPlain(tx, ctx,
 			"", "", "authentication",
@@ -375,6 +398,13 @@ func (s *Service) verifyStepUpPasskeyAssertion(
 	}
 	if !passkeyAsSecondFactorEnabled(organization) {
 		return nil, apperrors.NewForbidden("passkey is not enabled as a second factor for this organization")
+	}
+	// The passkey step-up branch must obey the same effective mfaItems policy
+	// (including parent-org inheritance) as every other WebAuthn ceremony and
+	// as the TOTP branch: a method disabled for the organization cannot become
+	// a hidden AAL2 bypass through step-up.
+	if err := appmfa.EnsureMethodEnabled(ctx, tx.Organizations(), s.PolicyInheritance, command.OrganizationID, "webauthn"); err != nil {
+		return nil, err
 	}
 
 	sessionData, err := tx.WebAuthnCredentials().ConsumeChallenge(ctx, command.WebAuthnChallengeID, now)

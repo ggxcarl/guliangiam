@@ -8,12 +8,12 @@ import {
   getUser,
   getUserOptions,
   initiateUserMfaSetup,
+  sendUserMfaSetupCode,
   verifyUserMfaSetup,
 } from "@/shared/api/iam/user";
 import { getOrganizationIdentityBySlug } from "@/shared/api/iam/organization";
 import { getProvidersPaginated } from "@/shared/api/iam/provider-extended";
 import { useCaptchaSendGate, type CaptchaAnswer } from "@/shared/hooks/useCaptchaSendGate";
-import { sendVerificationCode } from "@/shared/lib/auth-verification-shim";
 import {
   buildCompletedMfaSetupLoginUrl,
   consumePendingMfaSetup,
@@ -249,21 +249,25 @@ export function useMfaSetupPageController() {
   const sendCodeMutation = useMutation({
     mutationFn: async (answer?: CaptchaAnswer) => {
       const organizationId = organizationIdentityQuery.data?.id;
-      if (!organizationId) throw new Error(tr("mfa.organizationNotFound"));
+      const userId = userIdentityQuery.data?.id;
+      if (!organizationId || !userId) throw new Error(tr("mfa.userNotResolved"));
       const dest = codeRecipient();
       if (!dest) throw new Error(tr("mfa.codeRecipientMissing"));
       if (captcha.required && !answer?.token) throw new Error(tr("mfa.captchaRequired"));
-      return sendVerificationCode({
+      return sendUserMfaSetupCode(
+        userId,
+        {
+          mfaType: mfaType === "email" ? "email" : "sms",
+          dest,
+          countryCode:
+            initiated?.countryCode ||
+            normalizeIsoCountryCode(form.getFieldValue("countryCode")) ||
+            "",
+          captchaToken: answer?.token ?? "",
+          captchaId: answer?.captchaId ?? "",
+        },
         organizationId,
-        dest,
-        type: mfaType === "email" ? "email" : "phone",
-        countryCode:
-          initiated?.countryCode ||
-          normalizeIsoCountryCode(form.getFieldValue("countryCode")) ||
-          "",
-        captchaToken: answer?.token ?? "",
-        captchaId: answer?.captchaId ?? "",
-      });
+      );
     },
     onSuccess: () => {
       message.success(t("codeSent"));

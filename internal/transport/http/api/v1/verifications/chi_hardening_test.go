@@ -25,7 +25,7 @@ type notFoundVerificationRepo struct {
 	verificationsdomain.Repository
 }
 
-func (notFoundVerificationRepo) GetActiveByRecipient(context.Context, string, string) (*verificationsdomain.Verification, error) {
+func (notFoundVerificationRepo) GetActiveByRecipient(context.Context, string, string, string) (*verificationsdomain.Verification, error) {
 	return nil, apperrors.NewNotFound("verification not found")
 }
 

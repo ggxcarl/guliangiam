@@ -1,32 +1,45 @@
-# ADR-002: PostgreSQL 作为身份事实源
+---
+doc_id: GL-IAM-ADR-002
+title: PostgreSQL 作为身份事实源
+version: 1.0.0
+status: draft
+owner: 架构负责人
+approver: null
+baseline: b90e114
+upstream: []
+downstream: []
+related: [go.mod, contracts/schema/00_infra.yaml, internal/infra/postgres/uow/uow.go, internal/platform/db/migrate.go, docs/database/persistence-portability.md, .trae/documents/sdlc-evidence/database.md]
+classification: internal
+---
 
-- 状态：[Current]
-- 日期：2026-09-14
+# ADR-002：PostgreSQL 作为身份事实源
+
+| 版本 | 日期 | 角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 架构负责人 | 明确 PG 唯一产品基线及 MySQL/国产库证据边界 | 待评审 |
+
+**决策状态：Current**——PostgreSQL 是唯一产品、安全与升级基线；MySQL 镜像和 PG 复用候选不改变该结论。
 
 ## 背景
-
-IAM 的核心数据——用户、组织、应用、策略、会话、令牌以及一次性认证状态（授权码、Nonce、Ticket、MFA challenge）——既要支持强一致写入，又要可审计、可备份恢复。若让缓存、会话存储或外部目录各自成为一部分事实的权威源，丢数、漂移与审计断链会直接转化为认证事故。项目初期即须明确“哪个存储说了算”，其余存储只能派生。
+用户、组织、应用、策略、会话、令牌、一次性认证状态和审计需要事务、外键、条件更新、备份恢复与租户强制隔离。缓存、外部 IdP 和目录都可能暂时不可用，不能与主数据库并列成为不可裁决的权威源。
 
 ## 决策
+- PostgreSQL 承载 IAM、AI、Commerce 的当前事务事实；结构由 `contracts/schema/*.yaml` 声明，PG 维护 V1 与连续增量迁移、配对回滚和校验和账本。
+- 核心写入通过 UoW 和同一事务 DBTX；普通事务设置租户 GUC，连接池采用无上下文默认拒绝，RLS 是应用过滤之外的数据库强制层。
+- Redis 只保存可重建缓存、限流、短期挑战或派生会话视图；外部 IdP/LDAP 是联邦或同步来源，不取代本系统内的授权、会话和审计事实。
+- `DB_DRIVER=mysql` 走独立 `database/sql` 镜像；GaussDB/openGauss/KingbaseES 复用 pgx/PG 仓储仅属部分适配，均不是第二产品基线。
 
-用户、组织、应用、策略、会话、令牌和一次性认证状态的关键事实以 PostgreSQL 为唯一权威；缓存不可替代事务和审计。结构事实源为 `contracts/schema/*.yaml`（声明式 Schema，见 ADR-022），访问路径为 pgx 连接池（见 ADR-006）。
+## 理由与替代方案
+单库 ACID 简化令牌消费、会话撤销、支付状态、审计与 Outbox 的原子性。多存储并列权威会产生跨库一致性和备份拼接问题；让外部 IdP 成为唯一事实源则无法独立承载本产品的租户策略、协议授权与审计。接受 PG 的 HA、容量和升级责任，比模糊多主事实更可控。
 
-## 理由与后果
+## 后果
+PG 不可用时核心认证与管理写入不可用；必须连接池治理、备份恢复、索引容量和迁移演练。MySQL 无同等 RLS，需显式 `organization_id` 谓词，且其 V1 只是当前态全量基线。国产库的真实方言、账本与 RLS 行为不得由 PG 结果外推。
 
-- 正面：单库 ACID 事务覆盖核心写入；备份、恢复、审计链统一；一次性状态可用条件更新原子消费；多租户隔离还可叠加 RLS 兜底层（ADR-016）。
-- 负面：必须持续治理连接池、备份恢复、索引与结构演进（ADR-022）；PostgreSQL 成为关键路径依赖，需要 HA 与容量规划（ADR-011、ADR-020）；Redis 等其他存储的角色被严格限定为可重建缓存或限流状态（ADR-010、ADR-019），不得越界承载事实。
-
-## 替代方案
-
-- **多存储并列权威（文档/关系入 PostgreSQL、会话与令牌入 Redis、画像入文档库）**：放弃理由——跨存储没有事务，注册/注销/撤销等动作无法原子收敛，备份恢复与审计必须跨系统拼接，运维与故障面成倍扩大。
-- **以外部 IdP / 企业目录为事实源、本系统仅做镜像**：放弃理由——产品定位即自建多租户 IAM，协议面与管理面需要自有事实才能签发令牌、承载租户策略；外部 IdP 只作为登录联邦入口（Identity Provider）存在，不充当权威库。
-
-## 验证证据（Current）
-
-- `grep -E 'jackc/pgx|go-sql-driver/mysql|redis/go-redis' go.mod` → 数据库驱动：PostgreSQL 用 `github.com/jackc/pgx/v5`（默认基线）、MySQL 用 `github.com/go-sql-driver/mysql`（第二基线，ADR-023）；无 ORM（ADR-006）。`github.com/redis/go-redis/v9` 仅用于缓存/限流等派生状态（ADR-010/ADR-019），测试用 miniredis 替身。
-- 核对 `contracts/schema/*.yaml`（声明式 Schema 唯一事实源，见 ADR-022）：表/列/索引数量以 `gen_schema.py` 输出为准（不在文档手写计数），全部位于 `guliangiam` schema；一次性状态落库并以条件更新原子消费，例：`internal/infra/postgres/web3identity/sql.go` 的 `UPDATE ... WHERE nonce = $1 AND consumed = false ... RETURNING`；授权码以 `used_at` + 过期时间判定一次性（见 ADR-004 证据）。
-- Redis 的存在不改变「PostgreSQL 为身份事实源」：缓存/限流状态全部可重建，ADR-010/ADR-019 已从纯规划推进为「适配器已实现、部署驱动可选（默认内存，Redis 可选）」的混合状态。
+## 验证证据
+- 代码事实：`internal/bootstrap/wire_db.go` 的 pgx/MySQL 分支；`internal/infra/postgres/uow/uow.go` 的事务与 `setTenantContext`；`internal/platform/db/migrate.go` 的 `(kind, version)` 账本。
+- 结构复验：`python3 scripts/gen_schema.py --dialect postgresql --check && bash scripts/check-migrations.sh`。
+- 隔离库复验：`POSTGRES_TEST_DSN='postgres://.../<新建隔离库>' go test -p=1 ./internal/infra/postgres/uow`；禁止指向开发库。
+- 证据边界：`.trae/documents/sdlc-evidence/database.md` 记录静态事实和登记实测；本轮未连接数据库。`OPEN-API-105/106` 保持 open。
 
 ## 复审条件
-
-引入多区域多活（需要重定义事实源与复制拓扑）、事实源外移到外部托管 IdP、或单库容量/可用性触及上限时复审；ADR-023 多方言落地后，“关系数据库为事实源”不变，但“PostgreSQL 唯一”的表述需要按双基线重新界定。
+引入经批准的多区域写事实源、外部托管身份权威、PG 无法满足的容量/可用性目标，或正式提升其他数据库为产品基线时复审。任何变更都须同时裁决事务、RLS、迁移账本、备份恢复和审计链。

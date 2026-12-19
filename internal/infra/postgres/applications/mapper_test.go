@@ -17,6 +17,25 @@ func TestDerefString(t *testing.T) {
 	})
 }
 
+func TestToApplication_PreservesProviderCanSignInPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		raw     string
+		wantSet bool
+	}{
+		{name: "explicit false", raw: `[{"provider":"p1","canSignIn":false}]`, wantSet: true},
+		{name: "legacy omitted", raw: `[{"provider":"p1","canSignUp":true}]`, wantSet: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := toApplication(applicationRow{ID: "app-1", ProviderItems: []byte(tc.raw)})
+			assert.NoError(t, err)
+			if assert.Len(t, app.ProviderItems, 1) {
+				assert.Equal(t, tc.wantSet, app.ProviderItems[0].CanSignInSet)
+			}
+		})
+	}
+}
+
 func TestToApplication_BasicFields(t *testing.T) {
 	t.Run("basic_mapping", func(t *testing.T) {
 		desc := "My Application"

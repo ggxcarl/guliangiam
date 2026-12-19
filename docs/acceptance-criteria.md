@@ -1,1986 +1,2902 @@
-# GuliangIAM 验收条件清单
+---
+doc_id: GL-IAM-REQ-005
+title: 验收条件
+version: 1.0.0
+status: draft
+owner: 测试负责人
+approver: null
+baseline: b90e114
+upstream:
+- GL-IAM-REQ-001
+downstream: []
+related:
+- docs/requirements/functional.md
+classification: internal
+---
 
-**基线日期**：2026-09-17
-**定位**：本文档描述目标系统的验收条件（Given-When-Then 行为规范），端点以 `openapi/openapi.yaml` 与设计文档为准；变更历史唯一写入 `CHANGELOG.md`。
+# 验收条件
 
-每项 P0/P1 需求必须覆盖成功、拒绝、租户越权、重复请求、并发冲突、依赖不可用和审计结果。
+| 版本 | 日期 | 编制/修改角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 测试负责人 | 逐号重建既有 AC，压缩重复叙述并标注需求映射与验证入口 | 待评审 |
 
-## 标注约定
+## 验收使用方式
 
-本文档为纯目标态规范：所有 AC 描述目标系统必须满足的可验收行为，不以「已实现/未实现」区分实施进度；实施证据由代码、CI 与运行记录另行证明。
+本文是目标态验收规格，不是测试报告；**验收规格不等于执行通过**。所有条目在取得对应版本、环境和执行记录前均为“待验证”，不得把代码存在、历史测试名称或本次文档核对写成运行通过。
 
-AC↔需求的双向全量索引在 `traceability-matrix.md`（以 SRS 原编号为准，由 `scripts/gen_traceability.py` 合并 AC 块作用域解析与附录 A 的显式映射生成）；需求定义见 [requirements/functional.md](requirements/functional.md)；本文件只维护验收条件，不重复需求索引。
+- **Given / When / Then**：Given 描述隔离数据、身份、租户、配置和依赖前置；When 描述正常、拒绝、重放、并发或故障动作；Then 描述可观察的响应、数据库状态、副作用、审计与事件。测试报告还应记录精确版本、隔离库、数据集、命令、退出码和证据位置。
+- **七子句**：按成功、拒绝、越权、重复、并发、依赖不可用、审计逐项判定。本条 Then 直接承载主断言，其余子句可由同域 AC 或明确引用的补充 AC 承载；确属 N/A 时必须在测试记录中写明理由，例如只读查询无重复副作用、纯 fail-close 无成功路径。P0/P1 不得用“未测”冒充 N/A。
+- **错误码事实源**：管理面与认证面应用错误以 `contracts/registries/errors.yaml` 为准；OAuth/OIDC、SAML、SCIM、CAS 等使用各自协议错误契约，不得套用管理信封。配额、策略、权限、CSRF 等明确拒绝与依赖不可用、容量故障不得混同；跨租户资源存在性按防枚举要求处理。
+- **阈值与契约**：密码、锁定、令牌、会话、挑战、限流、保留、RTO/RPO、分页和状态值优先引用 [functional.md](requirements/functional.md)、[non-functional.md](requirements/non-functional.md)、[data.md](requirements/data.md) 及 `contracts/registries/` 中对应注册表。旧 AC 中的具体数值仅在其与当前契约一致或作为待测设计口径时保留，不构成新的统一承诺。
+- **证据等级**：静态核查只能证明约束存在；单元测试证明指定函数和模拟边界；真实数据库测试还须记录数据库版本、迁移起点和隔离库；浏览器 E2E 证明页面旅程与交互；外部系统联调证明指定厂商、版本和账户下的互操作；生产或灾备演练证明指定拓扑、窗口和恢复结果。低等级证据不得外推为高等级结论。
+- **验证锚点与需求映射**：锚点给出真实包目录、测试入口或门禁；未确认具体测试函数时只给可执行验证方式或登记 OPEN，不编造函数名。`需求映射` 来自旧附录显式映射、原标题/需求锚点及本次可直接判定的同域关系；`无直接逐号 REQ` 表示该条承载通用安全、数据、性能、AI 或架构约束，不强行关联不存在的编号；此类 AC 保留为独立风险验收，RTM 不为其虚构 REQ 链接。280 个逐号 REQ 均至少由一个 AC 覆盖。
 
-## 七子句覆盖规则（P0 判定基线）
+## 1. 认证、OAuth 与会话令牌
 
-每条 P0/P1 需求必须覆盖七子句：**成功 / 拒绝 / 越权 / 重复 / 并发 / 依赖不可用 / 审计**。子句定义与典型验证方式：
-
-| 子句 | 定义 | 典型验证方式 |
-|---|---|---|
-| 成功 | 合法输入得到预期结果，含结果可核验（状态、响应体、副作用） | 正向用例 + 响应/状态断言 |
-| 拒绝 | 非法输入被拒，返回**确定错误码**（错误码注册表 §1 业务码或 C.2 协议码）与量化阈值 | 负向用例 + 错误码断言 |
-| 越权 | 跨租户/跨权限点访问被拒，且响应与「资源不存在」不可区分（404 `not_found` 防枚举） | 换租户/降权重放 + 响应形态与时延对比 |
-| 重复 | 同一操作重放：有幂等键语义的重放返回缓存响应（`Idempotency-Replayed: true`）；无幂等键语义的重复产生 `conflict`/`already_exists`，不产生重复副作用 | 同键重放 + 副作用计数 |
-| 并发 | 并发提交相同/冲突操作：恰好一个成功或全部原子生效，计数类不超发不少发 | ≥2 并发压测 + 终态断言 |
-| 依赖不可用 | 下游（DB/Redis/Casbin/KMS/限流存储）故障时 fail-close：认证/授权/写路径拒绝（503 `unavailable` 或保守限流），只读可按 [observability](architecture/observability.md) 降级并告警 | 故障注入 + 拒绝断言 + 告警检查 |
-| 审计 | 写操作与安全事件落 `records`：actor/目标/时间/IP/原因可检索，拒绝与越权同样留痕 | 审计查询 + 字段断言 |
-
-**适用与判定规则**：
-
-1. 每条 P0 AC 至少显式覆盖「成功、拒绝、审计」三基线子句；其余子句按场景判定，标 N/A 必须写明理由（如纯只读查询无重复副作用语义）；基线子句确无语义时同样允许 N/A，但必须写明理由（如 fail-close 类 AC 无成功路径、防枚举拒绝类 AC 无成功响应形态）。
-2. 子句由本条 Given/When/Then 直接承载（✅），或由显式引用的同域补充 AC 承载（➕ AC-xxx-yyy）；承载子句的 AC 同样必须含量化阈值或确定错误码。
-3. 覆盖矩阵中存在「未覆盖且未标 N/A」子句的 P0 需求不得判通过；P1 参照执行，允许一条 AC 合并覆盖相邻两子句。
-4. **403/503 判定规则（全局统一，消除二义）**：配额/策略/权限类拒绝返回 **403 `forbidden`**（Casbin 拒绝、CSRF 失败、策略 deny、租户配额超限）；容量/依赖类返回 **503 `unavailable`**（DB/Redis/Casbin/KMS 不可用、平台级容量不足）。二者不得混用，错误码以 错误码注册表 §1/C.2 为唯一事实源。
-
-### P0 覆盖矩阵（认证/令牌/权限/租户四域）
-
-| AC 编号 | 成功 | 拒绝 | 越权 | 重复 | 并发 | 依赖不可用 | 审计 | 缺口补齐说明 |
-|---|---|---|---|---|---|---|---|---|
-| AC-AUTH-001 | ✅ | ✅ | ✅ | N/A（登录非幂等写：重复登录新建会话属预期，无脏副作用） | ➕ AC-AUTH-006 | ➕ AC-PERM-001 / AC-RATE-002 | ✅ | 并发子句由 AC-AUTH-006（锁定计数原子性）补齐 |
-| AC-AUTH-002 | ✅（锁定事件可查） | ✅（阈值 5 次/锁定 30min） | ✅（不泄露存在性） | ✅（锁定期重复提交不递增计数） | ➕ AC-AUTH-006 | ✅（先判锁定，不进入哈希路径） | ✅ | 15min 滑窗子句由 AC-AUTH-002 正文承载 |
-| AC-AUTH-004 | ✅ | ✅（±90s 漂移外拒绝） | ✅（他人 challenge 拒绝） | ✅（challenge 一次性） | ✅（同一 challenge 并发提交恰好一次成功） | ➕ AC-RATE-002 | ✅ | — |
-| AC-OAUTH-001 | ✅ | ✅（400 `invalid_grant`） | ✅（redirect_uri 精确匹配） | ✅（code 一次性） | ➕ AC-TOKEN-005 | ➕ AC-PERM-001 | ✅ | 令牌侧并发由 AC-TOKEN-005（refresh 并发轮换）补齐 |
-| AC-TOKEN-001 | ✅ | ✅（重用撤销 family） | ✅ | ✅ | ➕ AC-TOKEN-005 | ➕ AC-TOKEN-004（缓存回退 DB） | ✅ | — |
-| AC-TOKEN-002 | ✅ | ✅（`active=false`） | ✅ | ✅（只读幂等） | N/A（内省无写副作用） | ✅（AC-TOKEN-004 回退路径） | ✅ | — |
-| AC-PERM-001 | N/A（fail-close 无成功路径） | ✅（403/503 判定规则） | ✅ | N/A | N/A | ✅（本条即依赖不可用子句） | ✅（告警+审计） | — |
-| AC-PERM-002 | ✅ | N/A（无拒绝语义） | ➕ AC-TENANT-002 | ✅（重复变更幂等收敛） | ✅（30s TTL 上界内并发读写收敛） | ➕ AC-PERM-001 | ✅ | — |
-| AC-TENANT-001 | N/A（跨租户访问防枚举 AC：一律 404 拒绝，无成功路径） | ✅（404 防枚举） | ✅（本条即越权子句） | N/A | ➕ AC-TENANT-004 | ➕ AC-TENANT-003 | ✅ | 并发子句由 AC-TENANT-004（跨租户写并发）补齐 |
-| AC-TENANT-002 | N/A（越权拒绝 AC：无成功路径） | ✅ | ✅（本条即越权子句） | N/A | ➕ AC-TENANT-004 | ➕ AC-TENANT-003 | ✅ | — |
-| AC-TENANT-003 | ✅（空结果而非全量） | ✅ | ✅ | N/A | ✅（上下文事务内局部生效） | ✅（Strict 模式即 fail-close） | ✅ | — |
-
-## 1. 认证与令牌
+**测试重点**：先验证账号状态、防枚举和一次性挑战，再验证授权码、refresh family、令牌声明、客户端认证与撤销；所有外部协议结果不得由单元测试外推。
 
 ### AC-AUTH-001 密码登录
 
-**Given** 组织允许密码登录，用户存在且未禁用
-**When** 提交正确凭证
-**Then** 创建安全会话，Cookie 具备 HttpOnly、Secure、SameSite；响应不返回密码、Secret 或堆栈。
+**Given** 组织允许所选标识方式登录，用户存在且状态可用。
 
-**验证锚点**：`internal/transport/http/api/v1/auth/cookie_test.go:67::TestDefaultCookieAttrs_SecureFollowsCookieSecure`（HttpOnly 恒开、Secure 跟随开关、SameSite/Path/Domain 断言）；`internal/transport/http/api/v1/auth/cookie_test.go:89::TestSetOpaqueSessionCookie_AttributesPerMode`（写入会话 Cookie 的属性按安全模式断言）；`internal/app/auth/login_test.go:792::TestPasswordLogin_Success`（认证成功创建 active 会话并写入 session 仓储）。
+**When** 提交正确的用户名、邮箱或手机号密码。
+
+**Then** 创建安全会话；Cookie 的 HttpOnly、Secure、SameSite 及路径/域属性按当前安全模式生效，响应不返回密码、Secret 或堆栈。失败、禁用和跨租户路径不得泄露账号存在性，认证事件按注册表审计。
+
+**需求映射**：AUTH-001、AUTH-002、AUTH-003
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-AUTH-002 账号锁定
 
-**Given** 组织策略启用账号锁定（SRS AUTH-071：同一用户 **5 次失败 / 15 分钟窗口**，触发后锁定 **30 分钟**）
-**When** 窗口内第 5 次认证失败
-**Then** 锁定状态持久化并写入审计（actor/原因/IP）；锁定期内再次提交：响应与「凭证错误」形态一致（防枚举），且**先判锁定→不进入密码哈希比对路径**，失败计数在锁定后不再递增；锁定事件与管理/状态面可使用 C.1 `account_locked`（423），登录路径不得以任何错误码/文案/时延差异泄露锁定态与用户存在性；锁定状态以 PostgreSQL `lockout_attempts` 为唯一事实源（跨实例经数据库共享，无 Redis 计数层）；锁定窗口与时长按组织策略可配，反复触发按 30min → 6h → 24h 指数退避。
+**Given** 组织启用账号锁定，锁定状态以共享持久化记录为准。
 
-**验证锚点**：`internal/app/auth/login_failure_hardening_test.go:143::TestPasswordLogin_LockedAndWrongPasswordResponsesMatch`（锁定与凭证错误的 Code/Message/MessageKey/Meta/HTTPStatus 全等，锁定后失败计数不递增，审计 `reason=account_locked`）；`internal/app/auth/login_failure_hardening_test.go:73::TestPasswordLogin_CredentialFailureWritesAudit`（失败审计含 actor/原因/IP/UA）；`internal/app/auth/account_lockout_test.go:255::TestLockout_ConsecutiveFailuresReachThreshold`（失败达到阈值写入 `LockedUntil`）；`internal/domain/lockoutattempts/attempt_test.go::TestAttemptRecordFailureWindowAndBackoff`（观察窗与三级退避、成功后重置）；真实 PostgreSQL 验收锚点 `internal/infra/postgres/lockoutattempts/concurrency_pg_test.go::TestLockoutAttemptsPostgres_ObservationWindowAndBackoff`、`::TestLockoutAttemptsPostgres_ObservationWindowResetsAttempts`（需 `GIAM_TEST_PG_DSN`）；`internal/app/auth/account_lockout_test.go:426::TestLockout_RecordFailureDoesNotIncrementWhenLocked`（锁定后失败计数不递增）。
+**When** 在观察窗内连续失败并达到 AUTH-071 阈值，随后再次提交。
+
+**Then** 达到阈值后持久化锁定并写唯一锁定审计；锁定期先短路且不进入密码哈希，失败计数不递增，登录响应与凭证错误不可区分。反复触发按组织策略和既有退避规则增加锁定时长，成功登录按契约重置。管理/状态面的锁定错误与登录防枚举不得混用；窗口、时长和退避按 AUTH-071 与组织策略验证。
+
+**需求映射**：AUTH-071
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-OAUTH-001 PKCE 授权码
 
-**Given** 客户端 redirect URI 精确匹配（禁通配/正则/子串，[14.6.3](design/protocol/oauth2.md#1463-redirect_uri-精确匹配与不可重定向错误决策表)）
-**When** 使用 Authorization Code + PKCE S256 完成授权
-**Then** code 一次性消费且 TTL 为 **5 分钟**（`authorizationCodeTTL = 5 * time.Minute`，[14.6.4](design/protocol/oauth2.md#1464-授权码参数)），过期判定无宽限窗口；错误 verifier、redirect URI、过期 code 或重复兑换均返回 400 `invalid_grant`（STD C.2 协议码）；**PKCE 对全部客户端强制**（含机密客户端，`applications.pkce_required` 不再是门控）：授权端点缺 `code_challenge` 或方法非 `S256` 即拒绝；**授权码随机熵 ≥128 bit**（实现取 256 bit，`crypto/rand` + base64url，禁止 UUIDv7 形态）；**重复兑换必须撤销该码此前签发的全部访问/刷新令牌**（OAuth 2.1 I-D §4.1.3，[14.6.4](design/protocol/oauth2.md#1464-授权码参数)）；`openid` scope 下令牌响应签发 ID Token。
+**Given** 客户端已注册且 redirect URI 精确匹配，授权请求使用 Authorization Code + PKCE。
 
-**验证锚点**：`internal/app/auth/protocol_conformance_test.go:24::TestNewAuthorizationCodeSecret_Has256BitEntropy`（≥128 bit 熵）、`internal/app/auth/protocol_conformance_test.go:112::TestNewAuthorizationCode_RequiresPKCE`、`internal/app/auth/protocol_conformance_test.go:171::TestValidateAuthorizationCodeExchange_EnforcesPKCE`（PKCE 强制）；`internal/app/auth/token_test.go:29::TestAuthorizationCodeTTL`（`authorizationCodeTTL = 5m`）；`internal/domain/authorizationcodes/code_validate_test.go:64::TestAuthorizationCode_IsUsed` 与 `internal/domain/authorizationcodes/code_test.go:39::TestAuthorizationCode_Expiration`（一次性与过期判定）。
+**When** 完成授权、兑换 code，并重放错误 verifier、过期或已用 code。
+
+**Then** code 一次性消费，TTL 以短期状态/代码契约为准且随机熵至少 128 bit（实现可更高，不得使用 UUIDv7 形态）；PKCE 对全部客户端强制 S256，错误 verifier、过期和重复兑换返回协议 `invalid_grant`。重复兑换撤销该 code 已签发的全部令牌；`openid` 流程签发 ID Token，成功、拒绝和撤销均审计。
+
+**需求映射**：AUTH-017、AUTH-018
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-TOKEN-001 令牌轮换
 
-**Given** refresh token 属于有效 family
-**When** 客户端刷新令牌
-**Then** 旧 token 失效并签发新 token；重用旧 token 时撤销 family 并产生安全审计。
+**Given** refresh token 属于有效 family。
 
-**验证锚点**：`internal/app/tokens/create_token_test.go:368::TestService_RefreshAccessToken_Success`（刷新签发新 access/refresh token）、`internal/app/tokens/create_token_test.go:491::TestService_RefreshAccessToken_RevokedRefreshToken_ReuseDetection`（复用已撤销 refresh token 被拒，进入 family 重用检测路径）。
+**When** 刷新令牌，随后重放旧 token。
+
+**Then** 旧 token 失效并签发新 token；检测到已撤销 token 重用时撤销整个 family、写安全审计并拒绝后续刷新，不得产生并行有效分支。
+
+**需求映射**：AUTH-020、AUTH-030
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-AUTH-003 密码策略
 
-**Given** 组织密码策略要求长度、大小写、数字和特殊字符
-**When** 提交不符合策略的密码
-**Then** 返回字段级校验错误，不保存凭证，不泄露密码内容；策略 `passwordHistoryCount` 运行期归一化为至少 `5` 条，新密码不得与最近 N 条历史密码任一匹配（改密/重置均写入 peppered 历史并按上限裁剪）。仅自助改密复用检查的读阶段在历史读取失败时显式 fail-open——读取置于嵌套事务/SAVEPOINT，错误回滚保存点后跳过复用检查、计入 `password_history_fail_open_total` 并告警，后续写入失败仍回滚；管理员重置、找回重置和显式历史校验入口读取失败均拒绝，显式校验使用事务级租户作用域。历史读取成功后，必须校验全部条目的可判定性；任一条目为空哈希、格式损坏、算法不支持或校验错误时均返回 500 `internal`，前序命中不得掩盖后续损坏，且不产生任何写入/吊销/审计/Outbox/通知副作用；合法 legacy 历史仅接受 64 位十六进制 SHA-256 或 `$argon2id$`；Argon2id 必须在 base64 解码前限制编码总长度、参数段和 salt/key 编码段，参数段须严格匹配规范十进制 `m/t/p` 格式，成本参数与 salt/key 长度必须在安全边界内，禁止对损坏数据执行无界分配或计算。密码最长有效期运行期归一化为 `1–90` 天，达到年龄上限的密码判定过期（`UserCredentials.IsPasswordExpired` 为唯一阈值实现；`PasswordUpdatedAt` 缺失按 fail-closed 判过期），登录响应携带 `passwordExpired` 通知（附 `passwordExpiresAt`），请求期门禁返回 403 `password_expired`（reason `max_age_exceeded`）；强制改密标记优先于 max-age（reason `need_update_password`，403 `password_change_required`）；无本地密码用户（SSO/LDAP）永久豁免年龄门禁。
+**Given** 组织配置密码策略、历史和有效期，覆盖自助、管理员重置及找回入口。
 
-**验证锚点**：`internal/app/auth/password_policy_test.go:120::TestValidatePasswordAgainstPolicy_TooShort`、`internal/app/auth/password_policy_test.go:159::TestValidatePasswordAgainstPolicy_MissingUppercase`、`internal/app/auth/password_policy_test.go:191::TestValidatePasswordAgainstPolicy_ContainsUsername`（分别断言长度不足、缺少大写、包含用户名均被策略拒绝）；`internal/app/auth/password_change_history_test.go:249::TestChangePasswordRejectsPasswordFromHistory`（历史重用拒绝）、`:315::TestPasswordHistoryLookupFailureFailsOpenAndCounts`（读取失败 fail-open 并计数）、`:358::TestChangePasswordHistoryWriteFailureRollsBack`（历史写入与改密同事务回滚）、`internal/app/auth/password_history_test.go::TestPasswordHistoryValidation`（三个显式校验入口对损坏/未知算法历史 fail-close）、`internal/app/auth/password_history_test.go::TestPasswordHistoryLookupFailureFailsClosedForExplicitValidators`（显式入口读取失败拒绝）、`internal/app/auth/password_history_test.go::TestPasswordHistoryMatchBeforeCorruptionFailsClosed`（前序命中不掩盖后续损坏）、`internal/app/auth/password_history_transaction_test.go::TestPasswordHistoryLookupFailureRecoversSavepointBeforeOuterCommit`（历史读取错误恢复保存点后 fail-open）、`internal/infra/postgres/uow/nested_transaction_pg_test.go::TestNestedTransactionQueryFailurePreservesOuterTransaction`（真实 PostgreSQL 保存点恢复）、`internal/platform/passwordhistory/passwordhistory_test.go::TestVerifyRejectsMalformedStoredHash`（损坏格式与非法成本边界）、`internal/platform/passwordhistory/passwordhistory_test.go::TestVerifyBoundsArgon2DecodeAllocation`（超长材料在解码前拒绝且分配有界）、`internal/platform/passwordhistory/passwordhistory_test.go::TestVerifyRejectsMalformedArgon2Params`（参数尾随字符及非规范十进制拒绝）、`internal/app/users/password_validation_test.go::TestCheckPasswordHistoryMatchBeforeCorruptionFailsClosed`（管理员校验全条目可判定性）、`internal/app/users/reset_password_test.go::TestResetUserPassword_UnverifiableHistoryHasNoSideEffects`（管理员重置失败零副作用）、`internal/app/users/reset_password_test.go::TestResetUserPassword_SuccessRevokesCredentialsAndAudits`（重置历史裁剪）；`internal/app/auth/password_state_test.go:11::TestEvaluatePasswordState`（强制标记优先、max-age fail-closed、SSO/LDAP 豁免）。
+**When** 提交弱密码、历史密码、过期或损坏历史，并验证 Argon2id 边界。
+
+**Then** 长度、字符、用户名等策略在保存前拒绝且不泄露密码；历史条数、有效期和强制改密按 AUTH-007/008/069 执行。自助改密读历史失败仅在保存点回滚后按既定 fail-open 计数告警；管理员重置、找回和显式校验失败必须拒绝。历史任一损坏或不可判定时零写入、零吊销、零通知；损坏哈希和超长 Argon2id 材料不得引发无界分配。强制改密优先于密码超龄，SSO/LDAP 无本地密码者豁免。 密码到期前提醒窗口按 AUTH-070 与组织策略验证，提醒不得泄露密码或绕过强制改密。
+
+**需求映射**：AUTH-004、AUTH-005、AUTH-006、AUTH-007、AUTH-008、AUTH-069、AUTH-070
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-AUTH-004 MFA
 
-**Given** 用户已绑定 TOTP 或 WebAuthn（挑战状态机 pending → push_pending → approved/rejected，AUTH-050）
-**When** 提交有效二次认证
-**Then** 创建会话；错误、过期、重复使用的挑战均被拒绝（401 `unauthorized`，C.1）并计入审计；TOTP 时钟漂移容忍 **±90s**（±1 个 30s 步长，[observability](architecture/observability.md)，`totp.ValidateCustom Skew:1` 口径）；同一 challenge 并发提交**恰好一次**成功，其余拒绝。
+**Given** 用户已绑定 TOTP、WebAuthn 或其他已登记 MFA 因素，challenge 处于有效状态。
 
-**验证锚点**：`internal/domain/mfachallenges/challenge_test.go:88::TestChallenge_Expiration`、`internal/domain/mfachallenges/challenge_test.go:75::TestChallenge_FailedAttemptsIncrement`（挑战过期与失败计数）；`internal/app/auth/webauthn_test.go:120::TestWebAuthnAuthenticationFinish_IssuesSessionAndConsumesChallenge`（成功建立会话并一次性消费挑战）、`internal/app/auth/webauthn_test.go:269::TestWebAuthnAuthenticationFinish_RejectsMismatchedChallenge`、`internal/app/auth/webauthn_test.go:402::TestWebAuthnAuthenticationFinish_RejectsChallengeOfAnotherCeremony`（拒绝不匹配与跨 ceremony 挑战）。
+**When** 提交正确、错误、过期、跨 ceremony 或重复使用的二次认证。
+
+**Then** 仅有效挑战创建会话；错误、过期、重用和跨归属挑战拒绝并审计，同一 challenge 并发提交恰好一次成功。TOTP 时钟容忍按当前 MFA 契约，不得通过放宽窗口或重放已用 code 通过。 Push MFA 的 pending/push_pending/approved/rejected 状态、挑战归属、过期和重放按同一状态机校验；管理侧注册缺口另见 OPEN-API-99。
+
+**需求映射**：AUTH-044、AUTH-050、AUTH-049
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-AUTH-005 DPoP 重放（ADR-014）
 
-**Given** DPoP 令牌绑定生效，且已使用过的 DPoP proof `jti` 已入库去重
-**When** 再次提交相同 proof
-**Then** 返回 401 `invalid_dpop_proof`，不创建或刷新令牌；jti 去重状态跨实例共享（存储介质与 TTL 唯一事实源为 `contracts/registries/short-lived-state.yaml` `dpop_jti`：PostgreSQL/MySQL `dpop_replay` 表、TTL 3m、fail_close；渲染矩阵见《data-model》§3.1「短期状态存储矩阵」），**多区域部署时 jti 去重每区域独立**（不跨区域广播，按区域数据面路由天然隔离）；去重存储（`dpop_replay`，PostgreSQL/MySQL）不可用时 DPoP 请求 fail-close（不降级为不校验）。
+**Given** DPoP 绑定生效，proof `jti` 去重状态可用。
 
-**验证锚点**：`internal/app/auth/dpop_conformance_test.go:219::TestDPoP_ReplayedJTIIsRejected`（同一 `jti` 第二次出现被拒）、`internal/app/auth/dpop_conformance_test.go:176::TestDPoP_UnsupportedAlgorithmIsRejectedOnTheProductionPath`（生产路径算法白名单与 `invalid_dpop_proof`）、`internal/app/auth/dpop_conformance_test.go:135::TestDPoP_ProofHTUMustMatchTheRequestURL`、`internal/app/auth/dpop_conformance_test.go:192::TestDPoP_ClockSkewIsSixtySeconds`、`internal/app/auth/dpop_conformance_test.go:236::TestDPoP_NilValidatorFallsBackToTheDefault`。
+**When** 重放相同 proof，或令去重存储不可用。
 
-### AC-TOKEN-012 ID Token claims 与校验基线（[14.9](design/protocol/oauth2.md#149-userinfo-端点)）
+**Then** 返回 `invalid_dpop_proof`，不签发或刷新令牌；去重跨实例共享且 TTL 以 `short-lived-state.yaml` 为准，存储不可用时 fail-close，多区域隔离按区域数据面验证。
 
-**Given** 应用以 `openid` scope 通过 Authorization Code + PKCE 换取令牌，`ISSUER_URL` 已配置为部署的外部可达地址
-**When** 服务端签发 ID Token 并在后续请求中以平台公钥校验 JWT
-**Then** 同时成立以下五条：
+**需求映射**：AUTH-024
 
-1. **issuer 一致**：`id_token.iss` ≡ `logout_token.iss` ≡ discovery 的 `issuer`，三者逐字符相等；任何部署域名下均不得出现常量 `"guliangiam"`。
-2. **auth_time 语义**：`auth_time` 是终端用户实际完成认证（含 MFA）的时刻，**不得**等于发码/签发时刻；会话复用场景（会话建立早于授权请求）必须反映更早的会话时刻。
-3. **scope 裁剪**：`openid` 仅保证 `sub`；`profile`/`email`/`phone` 各自的 claim 仅在对应 scope 授予时出现，且**未授予时省略而非置空**；UserInfo 端点对不含 `openid` 的 access token 返回 403。
-4. **at_hash**：code 流程随行签发 `at_hash = BASE64URL(LEFTMOST_HALF(SHA256(access_token)))`；无随行 access token 时省略。
-5. **验签**：`alg` 显式白名单（`none` 与对称算法在平台禁用表内即拒）；`crit` 非空即拒；`kid` 必填且必须已知，未知 `kid` 一律拒绝而**不回落当前密钥**。
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
-**验证锚点**：`internal/app/auth/oidc_claims_conformance_test.go:60::TestBuildIDToken_UsesTheDeploymentIssuer`（iss 逐字符一致、无常量 `"guliangiam"`）、`internal/app/auth/oidc_claims_conformance_test.go:112::TestBuildIDToken_AuthTimeIsTheAuthenticationMoment`、`internal/app/auth/oidc_claims_conformance_test.go:140::TestBuildIDToken_TrimsClaimsByScope`、`internal/app/auth/oidc_claims_conformance_test.go:226::TestBuildIDToken_SetsAtHash`、`internal/app/auth/oidc_claims_conformance_test.go:334::TestGetUserInfo_RequiresOpenIDScope`（无 `openid` 的 access token 返回 403）。
+### AC-TOKEN-012 ID Token claims 与校验基线（[14.9](../docs/design/protocol/protocols.md#149-userinfo-端点)）
+
+**Given** 应用以 `openid` scope 完成授权码换令牌，部署 issuer 已正确配置。
+
+**When** 校验 ID Token/UserInfo，并检查不同 scope 和签名密钥。
+
+**Then** iss、discovery 与 logout token 的 issuer 一致；auth_time 是真实认证/MFA 或更早会话时刻；profile/email/phone claim 仅在对应 scope 授予时出现，未授予省略；at_hash 按 access token 左半 SHA-256 生成。验签拒绝 `none`、禁用/对称算法、非空 crit、缺失或未知 kid，未知 kid 不得回落当前密钥；无 `openid` 的 UserInfo 返回 403。
+
+**需求映射**：AUTH-017
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-TOKEN-002 Introspection
 
-**Given** access token 已签发或已撤销
-**When** 资源服务器调用 introspection
-**Then** 有效令牌返回 `active=true`，撤销/过期令牌返回 `active=false`，不泄露哈希或内部 ID。
+**Given** access token 分别处于有效、过期、撤销状态。
 
-**验证锚点**：`internal/app/tokens/service_test.go:794::TestService_IntrospectToken_ActiveToken`、`internal/app/tokens/service_test.go:834::TestService_IntrospectToken_ExpiredToken`、`internal/app/tokens/service_test.go:861::TestService_IntrospectToken_RevokedToken`（active、过期、撤销三态与响应字段）。
+**When** 资源服务器调用 introspection。
+
+**Then** 有效令牌返回 `active=true`，过期、撤销或无效令牌返回 `active=false`；响应不泄露令牌哈希、内部 ID 或无关主体资料。缓存缺失或故障不得使已撤销令牌变为有效。
+
+**需求映射**：AUTH-026
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-AUTH-006 锁定计数并发原子性（并发子句补齐）
 
-**Given** 同一账号在 15 分钟窗口内并发提交失败认证请求
-**When** 全部并发请求完成
-**Then** 阈值以下（N<5）的并发失败计数原子递增至 N，不超计/不少计；达到 5 次阈值后失败计数饱和为 5，**恰好触发一次**锁定事件（审计中锁定事件唯一）；锁定后的请求直接命中锁定短路路径（不进入密码哈希比对，AC-AUTH-002 顺序约束），不再增加失败计数。因此 N≥5 时不得把“计数恰好为 N”作为断言，最终计数为 `min(N,5)`。
+**Given** 同一账号在观察窗内并发提交失败认证。
 
-**验证锚点**：`internal/infra/postgres/lockoutattempts/concurrency_pg_test.go:113::TestLockoutAttemptsPostgres_ConcurrentRecordFailureCountsEveryAttempt`（16 并发、阈值高于 N 时 `attempts == N`，无丢失/重复递增；`GIAM_TEST_PG_DSN` 缺失时 SKIP）、`internal/infra/postgres/lockoutattempts/concurrency_pg_test.go:145::TestLockoutAttemptsPostgres_ConcurrentThresholdLocksOnce`（阈值 5 时 16 并发只有一次锁定窗口写入、`attempts` 饱和为 5 且锁定期不递增）、`internal/app/auth/lockout_short_circuit_test.go:21::TestPasswordLogin_LockedAccountSkipsPasswordHashVerification`（锁定后登录在密码哈希解析前短路，审计 `reason=account_locked`）；`internal/app/auth/login_failure_hardening_test.go:143::TestPasswordLogin_LockedAndWrongPasswordResponsesMatch`（锁定/凭证错误响应全等，锁定期失败计数不递增）。
+**When** 达到或未达到锁定阈值的请求全部结束。
 
-### AC-AUTH-007 WebAuthn 注册 ceremony（14 项校验，AUTH-041/043，[webauthn](design/auth/webauthn.md)）
+**Then** 阈值以下失败计数原子递增且不丢失；达到阈值后计数饱和并恰好触发一次锁定事件，锁定后的请求短路且不再计数。最终计数以阈值饱和值为准，不把并发 N 次误断言为 N；审计仅一个锁定事件。
 
-**Given** 已认证会话发起 `registration:begin/finish`（finish 校验会话用户 == user handle，[webauthn](design/auth/webauthn.md)）
-**When** 提交 attestation
-**Then** [webauthn](design/auth/webauthn.md) 的 **14 项注册校验**全部通过方可落库：challenge 一次性（TTL 5min，见 webauthn.md「Challenge 生命周期」）、origin/RP ID 精确匹配、attestation 算法白名单、`credentialId` 全局唯一（跨租户，冲突 409 `credentialExcluded`，见 webauthn.md「Passkey 语义与 Conditional UI」residentKey/discoverable 口径）、signCount 初始值校验、BE/BS 备份标志、AAGUID 登记等；任一校验失败拒绝注册并审计；凭据私钥与 Secret 不落库不落日志（《开发规范》§9.5 日志脱敏清单为唯一事实源：MFA Secret 与恢复码不得写入日志）。
+**需求映射**：AUTH-071
 
-**验证锚点**：`internal/app/users/webauthn_admin_test.go:395::TestBeginAdminWebAuthnRegistration_PersistsOnlyHash`、`:431::TestBeginAdminWebAuthnRegistration_ExcludesUsersActiveCredentials`、`:578::TestFinishAdminWebAuthnRegistration_DuplicateCredentialIsAlreadyExists`；注册 ceremony 的 challenge/origin 校验见 `internal/app/auth/webauthn_registration_hardening_test.go:196::TestWebAuthnRegistrationBeginIncludesOnlyUsersActiveCredentials`；COSE/attestation 解析见 `internal/platform/webauthn/attestation_test.go`。
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
-### AC-AUTH-008 WebAuthn 认证闭环与克隆检测（AUTH-042，[webauthn](design/auth/webauthn.md) / [webauthn](design/auth/webauthn.md)）
+### AC-AUTH-007 WebAuthn 注册 ceremony（14 项校验，AUTH-041/043，[webauthn](../docs/design/auth/authentication.md)）
 
-**Given** 已注册凭据发起 `authentication:begin/finish`
-**When** 提交 assertion
-**Then** challenge 一次性 + origin/RP ID 精确匹配 + signCount 单调递增校验全部通过方可创建会话；signCount 回退/持平（非「双零豁免」与同步式 passkey 例外，见 webauthn.md「凭证状态闭环」与「Passkey 语义与 Conditional UI」）判为克隆风险——**撤销该凭据**并触发 `critical` 安全事件与用户通知；匿名可达场景受同 IP 匿名 challenge 配额 ≤10/h 约束（见 webauthn.md「路由与鉴权矩阵」）。
+**Given** 已认证用户或管理员发起 WebAuthn/Passkey 注册，会话用户与 user handle 一致。
 
-**验证锚点**：`internal/platform/webauthn/verify.go:140`（`ErrSignCountRegression`：signCount 回退/持平返回哨兵错误）、`internal/app/auth/webauthn_authenticate.go:251`（克隆风险判定）、`internal/app/auth/webauthn_reason_test.go:21::TestWebAuthnFailureReason`（`sign_count_regression` 原因映射）；challenge 一次性/状态区分见 `internal/app/auth/webauthn_finish_status_test.go:18::TestWebAuthnRegistrationFinish_ChallengeGoneIsIndistinguishable410`。
+**When** 提交 attestation 和challenge。
 
-### AC-AUTH-009 WebAuthn 凭证删除联动强制下线（[webauthn](design/auth/webauthn.md)）
+**Then** challenge 一次性、TTL、origin/RP ID、算法白名单、credentialId 唯一性、signCount、备份标志和 AAGUID 等注册校验全部通过才落库；冲突返回明确 `credentialExcluded`/`conflict`，任一失败拒绝并审计。私钥、MFA secret、恢复码和原始敏感材料不落日志。 注册与认证 challenge 均一次性消费并按当前协议 TTL 过期，不得接受钱包签名替代 WebAuthn/Passkey ceremony。
 
-**Given** 管理员执行 `DELETE /api/v1/users/{id}/webauthn-credentials/{credentialId}`（`users:write` + Admin）或用户完成密码修改
-**When** 删除/变更成功
-**Then** 撤销该用户**全部**活跃会话与派生 refresh token family，内省缓存即时失效（Cache-Aside，[permissions](design/iam/permissions.md)），审计记录撤销者/原因/来源 IP；强制下线三端点（`GET /users/{id}/sessions`、`DELETE /users/{id}/sessions/{sessionId}`、`DELETE /users/{id}/sessions`）权限点独立，越权返回 403 `forbidden`。
+**需求映射**：AUTH-041、AUTH-043、AUTH-063、AUTH-048、AUTH-101、AUTH-066
 
-**验证锚点**：`internal/app/auth/webauthn_credentials_test.go:69::TestRevokeWebAuthnCredential_RevokesOwnCredential`、`:83::TestRevokeWebAuthnCredential_UnknownCredentialIsNotFound`；会话撤销能力见 `internal/app/sessions/service_test.go:435::TestService_RevokeSession`、`internal/app/sessions/service_cleanup_test.go:382::TestService_DeleteSession_Success`；`DELETE /api/v1/users/{id}/webauthn-credentials/{credentialId}` 的 `users:write` 权限见 `internal/transport/http/api/v1/users/routes.go:277`。
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
-### AC-AUTH-010 会话恢复令牌（remember-me，[webauthn](design/auth/webauthn.md)）
+### AC-AUTH-008 WebAuthn 认证闭环与克隆检测（AUTH-042，[webauthn](../docs/design/auth/authentication.md) / [webauthn](../docs/design/auth/authentication.md)）
 
-**Given** 用户登录时显式勾选「记住设备」并取得恢复令牌（有效期 30d，仅哈希入库）
-**When** 会话过期后携恢复令牌请求恢复
-**Then** 令牌一次性使用并轮换；重用旧令牌撤销该 family 全部令牌并告警（对齐 webauthn.md「记住设备与恢复令牌（remember-me）」轮换语义）；过期/已撤销/跨租户令牌一律按无效拒绝（401）；交换端点本身不建会话，返回轮换结果供后续会话签发。
+**Given** 已注册凭据发起认证 assertion。
 
-**验证锚点**：`internal/app/auth/remember_me_pure_test.go:139::TestExchangeRememberMeRotatesToken`、`:170::TestExchangeRememberMeReuseRevokesFamily`、`:191::TestExchangeRememberMeRejectsExpiredAndRevoked`、`:224::TestExchangeRememberMeRejectsCrossTenantAndUnknown`、`:114::TestRememberMeTTLIsThirtyDays`；仓储清理见 `internal/infra/postgres/rememberme/repository_test.go:39::TestDeleteExpiredDeletesTokensThenFamilies`。
+**When** 提交合法、重放、跨 origin、signCount 回退或同步 Passkey 例外场景。
+
+**Then** challenge、origin/RP ID、签名和单调计数全部通过才建会话；符合既定例外的双零/同步 passkey 不得误判，其他回退或持平按克隆风险撤销凭据、产生 critical 事件并通知。匿名 challenge 配额按当前安全契约执行。 Passkey-first、跨设备/同步凭据及不可用时的受控 MFA/密码回退按组织策略生效，回退不得降低既有静态安全强度。
+
+**需求映射**：AUTH-042、AUTH-064、AUTH-099、AUTH-100、AUTH-102
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
+
+### AC-AUTH-009 WebAuthn 凭证删除联动强制下线（[webauthn](../docs/design/auth/authentication.md)）
+
+**Given** 管理员或本人具备相应权限，目标用户存在活跃会话和派生令牌。
+
+**When** 删除 WebAuthn 凭据、完成密码修改或调用会话撤销端点。
+
+**Then** 撤销该用户全部适用活跃会话及 refresh family，内省/权限缓存按契约失效并记录撤销者、原因和来源 IP。会话列表、单会话删除和全部撤销使用独立权限与对象级授权；跨用户操作不得仅凭前端入口。
+
+**需求映射**：RISK-008、USER-018
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
+
+### AC-AUTH-010 会话恢复令牌（remember-me，[webauthn](../docs/design/auth/authentication.md)）
+
+**Given** 用户显式选择记住设备并取得 remember-me 恢复令牌。
+
+**When** 以恢复令牌换新并再次重放旧令牌，或使用过期、撤销、跨租户令牌。
+
+**Then** 令牌仅哈希入库、一次性使用并轮换；旧令牌重用撤销整个 family 并告警，过期、撤销和跨租户令牌按无效 401 拒绝。交换端点本身不建立会话，TTL 以 `lifecycle.yaml` 为准。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-AUTH-011 TOTP 失步与重同步
 
-**Given** 用户 TOTP 时钟漂移超出校验窗口（前后各 1 个时间步，mfa.md §TOTP 失步与重同步）导致连续校验失败
-**When** challenge 内累计失败达到重同步阈值（3 次，`totpResyncAfterFailures`；challenge 内独立计数，**非** AC-AUTH-002 组织登录锁定的同源计数）
-**Then** 进入受控重同步门控：只接受晚于最后一次失败时间步的码（进入门控写 `mfa.totp.resync_required` 审计），不因连续失败放宽窗口；管理员重绑 TOTP 须重新走注册 ceremony 并写 `mfa.credential.rebound` 审计；该门控与 AC-AUTH-002 锁定策略相互独立、叠加不冲突。
+**Given** TOTP 已因时钟漂移进入连续失败，独立重同步计数达到阈值。
 
-**验证锚点**：`internal/app/auth/login_totp_resync_test.go:37::TestVerifyLoginMfaTOTPAcceptsValidCode`、`:52::TestVerifyLoginMfaTOTPRejectsReplayedCode`、`:67::TestVerifyLoginMfaTOTPControlledResyncRequiresLaterWindow`、`:106::TestVerifyLoginMfaTOTPLocksOutAfterMaxAttemptsAcrossReloads`。
+**When** 提交早于/晚于最后失败时间步的 code，或由管理员重绑。
+
+**Then** 进入受控重同步后只接受晚于最后失败时间步的有效码，不因失败放宽窗口；进入与重绑写审计，管理员重绑重新执行注册 ceremony。该计数与账号锁定独立，不得互相重置或放大。
+
+**需求映射**：AUTH-044
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-AUTH-012 OTP 通道安全（SMS/Email，SEC-012，[functional §9](requirements/functional.md)）
 
-**Given** 用户请求发送短信/邮箱验证码
-**When** 发送与校验
-**Then** 验证码**有效期 10 分钟、失败 3 次即失效该码、一次性使用**（事实源 `internal/app/verifications/send_verify.go`：`verificationCodeTimeout = 10 * time.Minute` 与失败计数口径；需求口径见 [functional §1.2](requirements/functional.md)）；发送侧频率限制（SEC-012，IP 级 **10 次/小时**，同事实源）生效，超限返回 429 `too_many_requests` + `Retry-After`（C.1）；校验成功后旧码立即失效，未校验旧码被新码顶替；错误响应不泄露「号码/邮箱是否存在」。
+**Given** 用户请求短信或邮件验证码，发送侧和校验侧配置生效。
 
-**验证锚点**：`internal/app/verifications/send_verify_test.go:274::TestVerifyCode_DelegatesToProviderVerifier`、`:299::TestVerifyCode_ProviderRejectsCode`、`:322::TestSendVerification_DeliveryFailureStoresNothing`、`:339::TestSendAndVerifyCode_DigestAlgorithms`；IP 配额见 `internal/app/verifications/send_verify_ip_test.go:10::TestConsumeVerificationCodeWithClientIP_RejectsExhaustedIP`。
+**When** 超频发送、输错、重放、以新码顶替旧码，并探测不存在的接收方。
+
+**Then** 验证码 TTL、失败次数和一次性语义按 AUTH-075 与实现契约执行；发送侧手机/邮箱、IP、租户维度按 SEC-012 和 `limits.yaml` 限流，超限返回协议/管理契约的 429 与 Retry-After。成功后旧码失效，错误响应不泄露接收方是否存在；真实投递失败不得存为已发送成功。
+
+**需求映射**：AUTH-010、AUTH-011、AUTH-045、AUTH-046、AUTH-075、SEC-012
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-AUTH-013 Recovery Code（AUTH-047）
 
-**Given** 用户持有恢复码集合（仅哈希存储、明文仅展示一次）
-**When** 使用恢复码完成 MFA 旁路登录
-**Then** 单码一次性消费，重放已用码被拒并触发安全通知；全部恢复码耗尽后强制重新生成流程并审计；恢复码不写入日志（《开发规范》§9.5 日志脱敏清单含 `recoveryCodes`）。
+**Given** 用户持有恢复码集合，数据库仅存哈希且明文仅展示一次。
 
-**验证锚点**：`internal/app/auth/login_pure_test.go:290::TestVerifyRecoveryCode`（单码一次性消费、已用码重放被拒）；`internal/app/auth/login_validation_test.go:144::TestValidateLoginCommand_PasscodeAndRecoveryCodeConflict`。
+**When** 使用恢复码登录并重放，或耗尽全部恢复码。
+
+**Then** 单码一次性消费，重放拒绝并触发安全通知；耗尽后进入强制重新生成流程并审计。恢复码不得写日志、事件载荷或前端持久化明文。
+
+**需求映射**：AUTH-047
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-AUTH-014 MFA 记住设备与撤销（AUTH-051/104）
 
-**Given** 用户勾选记住设备（免验证期租户可配）
-**When** 免验证期内同设备（指纹一致）再次登录
-**Then** 跳过 MFA 且设备信任记录可审计；用户删除或管理员撤销信任设备后**立即**失效（下次登录要求完整 MFA）；设备指纹变化触发重新验证 + 通知（AUTH-104）；信任设备列表在个人中心与管理侧均可查并审计。
+**Given** 用户选择信任设备，租户免 MFA 期与设备指纹策略已配置。
 
-**验证锚点**：`internal/app/auth/trusted_devices_test.go:29::TestTrustedDeviceStatus`、`:72::TestVerifyTrustedDeviceSignatureECDSA`、`:145::TestTrustedDeviceViewNeverExposesKeyMaterial`、`:242::TestTrustedDeviceCredentialDigestAndMask`；域规则见 `internal/domain/trusteddevices/device_test.go:11::TestValidateCredentialInput`。
+**When** 免验证期内同设备登录、撤销设备、改变指纹或超过有效期。
+
+**Then** 有效期内仅指纹匹配的可信设备可跳过 MFA，信任记录可审计；用户删除或管理员撤销后下一次登录立即要求完整 MFA，指纹变化触发再验证和通知。设备列表不暴露私钥或可复用秘密。
+
+**需求映射**：AUTH-051、AUTH-104
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-AUTH-015 step-up 二次验证（AUTH-105）
 
-**Given** 用户已建立低保证级会话，请求敏感操作（改密/换绑/管理员强制下线等）
-**When** 触发 step-up
-**Then** 要求重新认证并升级 `authentication_level` 后方可执行目标操作；step-up 挑战一次性、过期返回 401 `unauthorized`；未完成 step-up 时敏感操作不产生任何副作用，step-up 成功/失败与目标操作均写审计。
+**Given** 会话认证层级不足，敏感操作或风险策略要求 step-up。
 
-**验证锚点**：`internal/app/auth/step_up_test.go:104::TestBeginStepUpRequiresBoundIdentifiers`、`:133::TestBeginStepUpCreatesBoundChallenge`、`:184::TestFinishStepUpRejectsInvalidChallenges`、`:291::TestFinishStepUpElevatesOnlyCurrentSession`；passkey 通道见 `internal/app/auth/step_up_passkey_test.go:99::TestFinishStepUpWithPasskeyElevatesOnlyCurrentSession`。
+**When** 开始并完成/拒绝/重放 step-up，再执行改密、换绑或强制下线等目标操作。
+
+**Then** 挑战绑定用户、会话、操作和有效期，一次性消费；成功仅提升当前会话的 authentication level，失败、过期和未完成均不产生目标副作用。成功/失败及目标操作写审计，令牌 acr/amr/auth_time 按 ADR-027 与 profile 输出。
+
+**需求映射**：AUTH-105
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-AUTH-016 用户自注册与密码重置（AUTH-067/068）
 
-**Given** 组织允许自注册或密码重置，且请求携带有效验证码
-**When** 提交注册命令或密码重置命令
-**Then** 注册：校验组织注册开关、用户名/邮箱/手机号唯一性与密码策略，成功后创建待验证账号并写审计；密码重置：验证码一次性消费（TTL 10 分钟，事实源 `internal/app/verifications/send_verify.go` 的 `verificationCodeTimeout`，与 AC-AUTH-012 同源）、新密码通过策略校验、重置成功后吊销该用户全部既有会话与 refresh token family；重复用户名返回 409 `conflict`。找回提交中，用户不存在、无可用联系方式、验证码失效/重放均返回相同 200 `status=reset`，不产生密码/历史/会话/通知副作用；真实 recipient 的失败预算与 429、IP 限流保持有效，伪主体不读写真实预算。两条路径均不泄露账号是否存在。
+**Given** 组织允许自注册或密码重置，验证码、邀请和注册策略有效。
 
-**验证锚点**：`internal/app/auth/password_reset_signup.go`（`TestResetPasswordUnknownUserAndBadCodeShareGenericResult`、`TestResetPasswordExhaustedVerificationBudgetRemains429`、`TestResetPasswordDoesNotConvertInfrastructureFailureToGenericSuccess`）；`internal/transport/http/api/v1/auth/chi_password_check_test.go::TestPasswordResetRoutesDoNotRevealUserExistence`；设计见 [design/auth/login.md](design/auth/login.md)“找回密码的防枚举响应与时序边界”。
+**When** 提交注册/重置，重放验证码，重复用户名，或对不存在账号和基础设施故障分别重试。
+
+**Then** 注册校验开关、唯一性与密码策略；重置成功吊销全部既有会话和 refresh family。重复标识返回 409 `conflict`；不存在用户、无联系方式和无效/重放验证码的找回响应保持一致且无账号相关副作用，真实主体的限流、预算和基础设施错误不得被伪装成通用成功。
+
+**需求映射**：AUTH-067、AUTH-068
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-TOKEN-005 Refresh Token 并发轮换（并发子句补齐）
 
-**Given** 同一 refresh token 的 K≥2 个并发刷新请求
-**When** 全部请求完成
-**Then** 恰好一个成功签发新 token，且不产生分支 family；其余请求由管理面 `POST /api/v1/tokens/refresh` 按实际契约拒绝——无效/过期/跨租户返回 400 `invalid_argument`，已撤销/重用与并发串行化败者返回 401 `unauthorized`，**本端点不产生 OAuth `invalid_grant`**；若拒绝方在成功方提交前已消费旧 token（竞态窗口），按 family 重用检测撤销整个 family 并审计——以服务端串行化仲裁结果为准，任何时刻至多一个活跃 family。并发败者的整族撤销会连带撤销 winner 新签发 refresh token 的残余风险登记为 `OPEN-API-47`。
+**Given** 同一 refresh token 有至少两个并发刷新请求。
 
-**验证锚点**：`internal/infra/postgres/tokens/concurrency_pg_test.go:130::TestTokenRepositoryPostgres_RevokeRefreshIsSingleWinner`（同一 refresh 行 8 并发条件 UPDATE 恰好 1 个成功、其余 `ErrRefreshAlreadyRevoked`，revision 只 +1）、`internal/app/tokens/refresh_concurrency_pg_test.go:202::TestServiceRefreshAccessTokenPostgres_ConcurrentRotationHasSingleWinner`（8 并发刷新恰好 1 次签发、无分支 family、至多一个活跃 family；串行化败者命中 family 重用检测时整族撤销提交并写 `token.reuse_detected` 审计）、`internal/app/tokens/create_token_test.go:491::TestService_RefreshAccessToken_RevokedRefreshToken_ReuseDetection`（已撤销 refresh 走复用检测拒绝，mock 层）。
+**When** 全部请求完成并检查 token family、审计与后续刷新。
 
-### AC-TOKEN-006 Token Revocation（RFC 7009，AUTH-027，[14.1](design/protocol/oauth2.md#141-rfc-7009-token-revocation)）
+**Then** 服务端串行化仲裁至多一个 winner，不产生分支 family；其余按端点实际协议返回无效/未授权，若竞态被判定为重用则撤销整个 family 并审计。不得把管理刷新端点的错误误写成 OAuth `invalid_grant`；winner 被连带撤销的影响须以当前实现及 OPEN-API-47 的关闭证据复验，不沿用旧风险结论。
 
-**Given** 已签发的 access/refresh token
-**When** 客户端调用撤销端点（discovery 宣告 `{issuer}/oauth2/revoke`）
-**Then** 撤销成功返回 200（RFC 7009：对无效 token 同样返回 200，不泄露有效性）；撤销后 introspection 在缓存失效上界 **30s**（[observability](architecture/observability.md)）内返回 `active=false`，refresh family 联动失效；审计记录撤销者与 client_id；未认证客户端返回 401 `invalid_client`（C.2）。
+**需求映射**：AUTH-020、AUTH-030
 
-**验证锚点**：`internal/app/auth/token_revocation_auth_test.go:16::TestRevokeToken_AcceptsPrivateKeyJWTAssertion`、`:38::TestRevokeToken_RejectsInvalidPrivateKeyJWTAssertion`、`:51::TestRevokeToken_AcceptsMTLSClientCertificate`、`:75::TestRevokeToken_RejectsMTLSWithoutCertificate`（客户端认证失败→401 invalid_client）；撤销端点 `/api/v1/auth/oauth2/revoke`。
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
-### AC-TOKEN-007 Discovery 与 JWKS（OIDC Discovery 1.0 / RFC 8414，[14.14](design/protocol/oauth2.md#1414-密钥版本与轮换) / [observability](architecture/observability.md)）
+### AC-TOKEN-006 Token Revocation（RFC 7009，AUTH-027，[14.1](../docs/design/protocol/protocols.md#141-rfc-7009-token-revocation)）
 
-**Given** RP 请求 `/.well-known/openid-configuration` 与 `jwks_uri`
-**When** 解析文档并拉取 JWKS
-**Then** 14.13 必备字段与实际路由一致；`token_endpoint_auth_methods_supported` 不得包含 `client_secret_jwt`，且 token 运行期不得接受该客户端认证方式；JWKS 多 kid 重叠窗口：旧 key 保留 ≥ **2× max token TTL**（26.5）；`kid` 未知回源一次（14.8 规则），回源失败拒绝验签且不得使用未知 kid。
+**Given** 已签发 access/refresh token 和已认证客户端存在。
 
-**验证锚点**：`internal/app/auth/oidc_discovery.go` 的 `TokenEndpointAuthMethodsSupported` 与 `internal/app/auth/client_auth.go` 的未知/不支持认证方式拒绝分支；`internal/app/auth/oidc_discovery_test.go:16::TestGetOIDCDiscovery`（issuer、authorize/token/jwks 端点与 scopes/grants/claims 列表）；`internal/platform/jwks/remote_unknown_kid_test.go:142::TestUnknownKidTriggersSingleSourceRefreshAndResolvesNewKey`、`internal/platform/jwks/remote_unknown_kid_test.go:172::TestUnknownKidAfterRefreshRejects`、`internal/platform/jwks/remote_unknown_kid_test.go:379::TestRetiredKeyRemovedFromJWKSStillVerifiesFromCache`（未知 `kid` 单次回源、回源失败拒绝、退役 key 仍可验证）；`internal/platform/jwks/keyring_test.go:63::TestParseKeyRingAcceptsMultipleKeys`（多 `kid` 重叠窗口）。
+**When** 调用 RFC 7009 撤销端点，再内省或使用 refresh。
+
+**Then** 有效与无效 token 的成功撤销均按 RFC 返回，不泄露 token 状态；未认证客户端返回 `invalid_client`。撤销后 refresh family 联动失效，内省在注册的缓存/传播上界内为 `active=false`，审计记录撤销者、client 和结果。
+
+**需求映射**：AUTH-027
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
+
+### AC-TOKEN-007 Discovery 与 JWKS（OIDC Discovery 1.0 / RFC 8414，[14.14](../docs/design/protocol/protocols.md#1414-密钥版本与轮换) / [observability](../docs/architecture/observability.md)）
+
+**Given** RP 获取 OIDC/OAuth discovery 和 JWKS。
+
+**When** 解析必备字段、核对实际路由与认证方法，并在轮换期间处理未知 kid。
+
+**Then** discovery 在 issuer、端点、scope、grant 和认证方法上与运行时一致；不得宣告或接受永久非目标 `client_secret_jwt`。JWKS 发布重叠期内公钥，未知 kid 只按契约单次回源，回源失败拒绝验签且不使用未知密钥；私钥材料不公开。
+
+**需求映射**：AUTH-028、AUTH-029、AUTH-074
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
 ### AC-TOKEN-008 Consent 管理（AUTH-031）
 
-**Given** RP 请求超出已授权 scope
-**When** 引导用户进入 Consent 决策
-**Then** 未决策前授权流程终止（OIDC `consent_required` 语义）；grant/deny 均写 `consents` 表与审计（含 client/scope/时间）；revoke 后下次同 scope 须重新 Consent，**且撤销必须连带吊销该用户在该应用的全部 access/refresh 令牌与活跃会话**（否则旧令牌在 TTL 内仍可访问）；已授权 scope 静默通过不重复弹窗。
+**Given** 用户尚未对应用授予所需 scope，或曾撤销 consent。
 
-**验证锚点**：`internal/app/auth/consent.go:119::RevokeConsent`（级联吊销令牌 + 会话，`:205` 日志）、`:235`（会话撤销）；撤销语义测试 `internal/app/auth/service_coverage2_test.go:336::TestRevokeConsent_NoConsent`、`:362::TestRevokeConsent_AlreadyRevoked`；同意生命周期 `internal/app/auth/consent_coverage_test.go:161::TestToConsentDetail_WithRevokedAt`。
+**When** 同意、拒绝、重复授权、撤销后再次访问。
 
-### AC-TOKEN-009 Client Credentials（[14.7](design/protocol/oauth2.md#147-客户端模式与刷新令牌边界)）
+**Then** 未决策或拒绝不得签发超出授权的令牌；grant/deny/revoke 写 consent 与审计。已授权 scope 可静默通过；撤销后重新要求同意，并按 AC 要求吊销该应用相关 access/refresh token 与活跃会话，避免旧令牌在 TTL 内继续访问。
 
-> **行为边界**（principals 模型不在宣告范围）：`client_credentials` 对已认证的机密/服务账号客户端返回 **400 `unsupported_grant_type`**，不签发 token，也不写审计/Outbox（见 [oauth2.md:287](design/protocol/oauth2.md#14132-oidc-能力位宣告) `grant_types_supported` 列表不含 client_credentials，备注"因令牌主体模型暂不宣告"）。以下 Given/When/Then 描述 `client_credentials` 能力宣告纳入范围后的验收标准；既有行为以验证锚点测试清单为准。
+**需求映射**：AUTH-031
 
-**Given** 机密客户端以 `client_credentials` 请求令牌（grant_types 服务端白名单已启用）
-**When** 完成客户端认证（client_secret_basic/post；JWT/mTLS 目标态见 14.25/14.26）
-**Then** 签发**不含 refresh_token 与用户上下文**的 access token；公开客户端或未启用 grant 返回 400 `unsupported_grant_type`、认证失败返回 401 `invalid_client`（C.2）；令牌签发写审计（client 维度，无用户 actor）。
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
-**验证锚点（既有行为，principals 模型不在宣告范围时全部命中）**：`internal/app/auth/wli_auth_test.go:147::TestExchangeClientCredentials_ServiceAccountIsUnsupportedUntilPrincipalsLand`（ServiceAccount 因 principals 模型不在宣告范围返回 `unsupported_grant_type`、无 token/审计/outbox 副作用）、`internal/app/auth/wli_auth_test.go:175::TestExchangeClientCredentials_ServiceAccountAuthenticationFailuresNeverFallBack`（认证失败永不回退到 Application，返回 `invalid_client`）、`internal/app/auth/wli_auth_test.go:258::TestExchangeClientCredentials_ApplicationFallbackAndProtocolErrors`（Application client_credentials 同样返回 `unsupported_grant_type`：已认证、公开客户端、grant 禁用、认证失败四条子路径）。
+### AC-TOKEN-009 Client Credentials（[14.7](../docs/design/protocol/protocols.md#147-客户端模式与刷新令牌边界)）
 
-### AC-TOKEN-010 Device Flow（RFC 8628，[14.23](design/protocol/oauth2.md#1423-device-authorization-grant-补全rfc-8628)）
+**Given** 客户端类型、grant 白名单和主体模型已明确。
 
-**Given** 客户端发起 device authorization 请求
-**When** 用户在第二端输入 user_code 并授权
-**Then** `device_code` TTL **15 分钟**；user_code 保持 8 字符 `XXXX-XXXX` 无混淆字符集，熵由 TTL + 一次性验证 + 输入限速补偿（14.23）；轮询遵守 `interval`，过快返回 400 `slow_down`、等待中返回 400 `authorization_pending`、过期返回 400 `expired_token`（轮询终止）、用户拒绝返回 400 `access_denied`；全部轮询错误码与 14.23 错误表一致；`verification_uri` 为**绝对 URL**（`{issuer}/device`）并可选下发 `verification_uri_complete`；同一 `device_code` 连续 5 次过快轮询即终止授权。
+**When** 调用 client_credentials，覆盖公开客户端、未启用 grant、认证失败和已启用目标态。
 
-**验证锚点**：`internal/app/auth/device_flow_conformance_test.go:147::TestDeviceToken_SlowDownWhenPollingTooFast`、`internal/app/auth/device_flow_conformance_test.go:156::TestDeviceToken_TerminatesAfterRepeatedViolations`、`internal/app/auth/device_flow_conformance_test.go:200::TestDeviceToken_ExpiredCodeIsExpiredTokenAndIsRemoved`、`internal/app/auth/device_flow_conformance_test.go:213::TestDeviceToken_RejectsWrongClient`、`internal/app/auth/device_flow_conformance_test.go:225::TestVerificationURI_IsAbsolute`、`internal/app/auth/device_flow_conformance_test.go:254::TestDeviceErrorCodes_MatchRFC8628`。
+**Then** 当前主体模型未宣告时返回 `unsupported_grant_type`，不签发、不写审计/Outbox；认证失败不得回退到其他客户端主体，返回 `invalid_client`。仅在该 grant 正式纳入后，才签发无 refresh、无用户上下文且 scope/audience 受限的 access token，并记录 client 维度审计。
 
-### AC-TOKEN-011 Token Exchange（RFC 8693，[14.24](design/protocol/oauth2.md#1424-oauth-20-token-exchangerfc-8693)）
+**需求映射**：AUTH-019
 
-**Given** 已认证主体持有效 subject_token 请求换发
-**When** 调用令牌交换端点
-**Then** 换发 token 的 aud/act/scope 不超出 subject_token 授权边界；**subject_token 归属必须等于调用方应用**（否则 403，禁止横向越权）；`actor_token` 提供时必须先行验真且 `actor_token_type` 必填，actor 身份以嵌套 `act` 结构入令牌（深度上限 3）；`issued_token_type` 返回**实际**签发类型而非回显请求值；`resource`/`audience` 越界或两者同时给出返回 400 `invalid_target`；subject_token 重放、过期或签名无效返回 400 `invalid_grant`；跨租户 subject_token 按 404 防枚举口径拒绝（AC-TENANT-002）；换发链路审计记录 subject/actor/目标 client。
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
-**验证锚点**：`internal/app/auth/token_exchange_conformance_test.go:94::TestTokenExchange_RejectsForeignSubjectToken`、`:107::TestTokenExchange_RequiresClientAuthentication`；短期/审计 `internal/app/auth/rfc8693_shortlived_test.go:52::TestTokenExchange_FederatedTrustMustMatchCallerOrganization`；主体解析 `internal/app/auth/rfc8693_federation_test.go:89::TestResolveJWTSubject_FederationFound`。
+### AC-TOKEN-010 Device Flow（RFC 8628，[14.23](../docs/design/protocol/protocols.md#1423-device-authorization-grant-补全rfc-8628)）
 
-### AC-TOKEN-013 DCR 管理凭据与防枚举（RFC 7591 §3.2.1 / RFC 7592，[14.28](design/protocol/oauth2.md#1428-dynamic-client-registration-管理rfc-75917592)）
+**Given** 客户端已发起 device authorization。
 
-**Given** 客户端通过 `POST /oauth2/register` 完成动态注册
-**When** 之后携带 `registration_access_token` 调用 `GET/PUT/DELETE /oauth2/register/{clientID}`
-**Then** 同时成立以下四条：
+**When** 用户授权后按 interval 轮询，并测试 pending、slow_down、expired、denied、错误 client 和连续违规。
 
-1. **一次性下发**：注册响应体含 `registration_access_token`（不透明，`gl_rat_` 前缀）与 `registration_client_uri`，与该 client 绑定；
-2. **只存哈希**：库中保存的是令牌的 SHA-256 哈希（`applications.registration_access_token_hash`），明文不落库、不写日志；
-3. **强制校验**：三个管理操作均校验凭据，凭据缺失/错误返回 401；凭据可从 `Authorization: Bearer` 或请求体 `registration_access_token` 提取；
-4. **防枚举**：凭据缺失/错误/**客户端不存在**/**非 dcr 类别**四种情形的响应体（Code 与 Message）**逐字相同**——不得借状态码或文案区分客户端是否存在；比较使用常量时间算法。
+**Then** device/user code 的 TTL、字符集、absolute verification URI 和轮询错误符合 RFC 8628；`authorization_pending`、`slow_down`、`expired_token`、`access_denied` 不混用。连续过快轮询按契约终止授权，错误 client 不得换取令牌，成功后设备码一次性消费并审计。
 
-**验证锚点**：`internal/app/applications/dcr_auth_test.go:180::TestDCR_RegistrationIssuesRegistrationAccessToken`（一次性下发 `gl_rat_` 与 `registration_client_uri`）、`internal/app/applications/dcr_auth_test.go:61::TestDCR_ManagementRequiresRegistrationAccessToken`（三个管理操作强制校验凭据）、`internal/app/applications/dcr_auth_test.go:135::TestDCR_UnknownClientDoesNotLeakExistence`（凭据错误与客户端不存在响应不可区分）、`internal/app/applications/dcr_auth_test.go:156::TestDCR_ManagementSucceedsWithTheIssuedToken`。
+**需求映射**：AUTH-021
 
-### AC-TOKEN-014 redirect_uri 精确匹配与 loopback 例外（OAuth 2.1 I-D §1.4 / RFC 8252 §7，[14.6.3](design/protocol/oauth2.md#1463-redirect_uri-精确匹配与不可重定向错误决策表)）
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
-**Given** 应用注册了 `redirect_uris` 集合（管理面或 DCR 写入）
-**When** 客户端在授权端点或登录后发码端点提交 `redirectUri`
-**Then** 同时成立以下五条：
+### AC-TOKEN-011 Token Exchange（RFC 8693，[14.24](../docs/design/protocol/protocols.md#1424-oauth-20-token-exchangerfc-8693)）
 
-1. **精确等值**：只有与某个注册值**完整字符串相等**的请求被接受；`/cb` ≠ `/cb/`；注册值不含 query 时请求不得附带额外 query；注册值含 query 时必须全等（含键序）。
-2. **无放宽**：不存在通配（`*.example.com` 的注册值**不放行任何**子域，也不放行裸域）、正则、后缀或子串匹配；注册集合为空或只含空白时**拒绝一切**（此前的 fail-open 是开放重定向）。
-3. **形状校验**：请求必须是绝对 URI、无 fragment、无 userinfo；scheme 必须为 `https`，唯一例外是 loopback（见第 4 条）。
-4. **loopback 例外**：`http` + host ∈ {`127.0.0.1`, `[::1]`}；当注册值**不含端口**时端口可变（RFC 8252 §7 的原生应用场景），`path` 与 `query` 仍须精确相等；两个字面量**不互相认**；`localhost` 与 `*.localhost` 一律拒绝（它们是 DNS 名，不保证留在本机）。
-5. **注册期同龄约束**：写入 `redirect_uris` 的值不得含 `*`、fragment、userinfo，必须 https（loopback 例外同上）；管理面与 DCR 走同一校验函数。
+**Given** 调用方已认证并持有有效 subject/actor token。
 
-**验证锚点**：`internal/domain/applications/redirect_uri_conformance_test.go:31::TestMatchRedirectURI`（精确等值、无通配/正则/子串、query 全等、loopback 端口可变、`localhost` 拒绝）、`internal/domain/applications/redirect_uri_conformance_test.go:111::TestValidateRedirectURI`（注册期形状校验与 422）、`internal/domain/applications/redirect_uri_conformance_test.go:155::TestValidateRedirectURI_AgreesWithTheMatcher`。
+**When** 执行 RFC 8693 交换，测试外部 subject、越界 audience/scope、重放、无效签名和跨租户。
 
-### AC-TOKEN-015 DPoP 证明绑定、算法白名单与重放防护（RFC 9449，[14.27](design/protocol/oauth2.md#1427-dpop-服务端-nonce-与共享重放防护rfc-9449)）
+**Then** subject token 必须归属调用方应用；actor token 先验真且 actor_token_type 必填，`act` 链和深度受控；scope/audience 只能收敛，issued_token_type 返回实际类型。越界 target、无效 grant 和跨租户按协议/防枚举契约拒绝，链路审计 subject、actor、client 和目标。
 
-**Given** 应用配置 `dpop_required = true`，客户端以带 DPoP 证明的请求换取令牌
-**When** 服务端校验证明并签发令牌
-**Then** 同时成立以下六条：
+**需求映射**：AUTH-022、AUTH-093
 
-1. **`htu` 匹配**：证明的 `htu` 必须等于请求的绝对 URL；服务端用于比较的上界由请求派生（或回落为 issuer + `/api/v1/auth/tokens:exchange`，与 discovery `token_endpoint` 同字面量），**不得为空**——空值会让比较恒失败，使 `dpop_required` 应用无法换码。
-2. **算法白名单**：证明的 `alg` 必须属于 `RS256`/`ES256`/`PS256`，且与 JWK 类型一致（RSA 仅 RS256/PS256；EC 仅 ES256 且曲线为 P-256，签名为 64 字节 raw R‖S）；白名单校验在**生产路径**上生效（即包级 `ValidateDPoPProof` 内部）。
-3. **时间窗**：`iat` 落在 ±60s 内（RFC 9449 §11.1）。
-4. **重放防护**：同一 `jti` 第二次出现即拒绝（缓存有容量上限，不得无界增长）。
-5. **绑定落地**：令牌 metadata 写入 `cnf.jkt` = 证明的 JWK 指纹与 `tokenBinding=DPoP`；内省响应对已绑定令牌报 `cnf.jkt` 且 `token_type=DPoP`，未绑定令牌**省略** `cnf`（不得回传 device secret hash 之类无关值）。
-6. **错误码**：证明失败返回 `401 invalid_dpop_proof`（不得压成通用 `unauthorized`）。
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
 
-**验证锚点**：`internal/platform/dpop/dpop_test.go:16::TestValidateDPoPProof_EmptyProof`、`:106::TestValidateDPoPProof_MissingRequiredClaims`、`:133::TestValidateDPoPProof_MethodMismatch`、`:148::TestValidateDPoPProof_UrlMismatch`、`:163::TestValidateDPoPProof_TokenTooOld`、`:178::TestValidateDPoPProof_TokenInFuture`（六条校验）；绑定与错误码 `internal/app/auth/dpop_conformance_test.go`。
+### AC-TOKEN-013 DCR 管理凭据与防枚举（RFC 7591 §3.2.1 / RFC 7592，[14.28](../docs/design/protocol/protocols.md#1428-dynamic-client-registration-管理rfc-75917592)）
 
-### AC-TOKEN-016 会话 sid 与双令牌一致（OIDC Back-Channel Logout 1.0 §2.4，[14.12.3](design/protocol/oauth2.md#14123-sessionssid-列与双令牌一致)）
+**Given** 客户端已通过 DCR 注册并取得 registration_access_token。
 
-**Given** 一次成功登录建立了会话
-**When** 该会话产生 ID Token（授权码流程），之后该会话被登出并触发后通道投递
-**Then** 同时成立以下五条：
+**When** 使用缺失、错误、有效凭据及不存在/非 DCR client 调用 GET/PUT/DELETE 管理端点。
 
-1. **同值**：`id_token.sid` 与 `logout_token.sid` **逐字符相等**。
-2. **独立标识**：`sid` ≠ `sessions.id`。它是 `gl_sid_` + `crypto/rand` 32 字节（≥128 bit，base64url 无填充）；内部主键是会话 Cookie 的值与 CAS 票据的组成部分，不得作为 `sid` 下发给依附方。
-3. **会话为界**：带 `sid` 的登出事件只清理该会话；扇出时为**每个应用**取该用户在该应用下的会话 sid，不得用一个共享值通知所有 RP。
-4. **不泄露**：`sid` 不出现在重定向 URL、日志或 API 响应中（仅入令牌）。
-5. **可缺省**：会话 sid 缺失（列为 NULL 的存量行或解析不到）时**省略** `sid` 声明，不得下发内部 id 或占位值；`backchannel_logout_session_supported` 为 `true`。
+**Then** 注册响应一次性返回与 client 绑定的管理令牌和 URI，库中仅存哈希，明文不入日志。三个管理操作均强制校验；缺失/错误凭据、client 不存在和非 DCR 类别使用一致的 401 响应并采用常量时间比较，防止枚举。
 
-**验证锚点**：`internal/app/auth/session_sid_conformance_test.go:27::TestSessionSid_IsNotTheInternalSessionID`、`internal/app/auth/session_sid_conformance_test.go:94::TestSessionSid_IsTheSameValueInBothTokens`、`internal/app/auth/session_sid_conformance_test.go:147::TestSessionSidFor_ResolvesAndOmits`、`internal/app/auth/session_sid_conformance_test.go:203::TestAuthorizationRedirect_DoesNotLeakTheSid`。
+**需求映射**：AUTH-025
 
-### AC-PROTO-007 协议面错误的状态分类与挑战头（RFC 6749 §5.2 / RFC 6750 §3 / RFC 9110 §11.6.1，[14.16](design/protocol/oauth2.md#1416-协议错误体)）
+**验证锚点**：`go test ./internal/app/applications ./internal/domain/applications -count=1`；HTTP 契约执行 `go test ./internal/transport/http/api/v1/applications -count=1`。
 
-**Given** 协议面端点（`/oauth2/*`、`/.well-known/*`、`/api/v1/saml/*`、协议面 `/api/v1/auth/*`）收到非法请求或令牌
-**When** 服务端返回错误
-**Then** 同时成立以下五条：
+### AC-TOKEN-014 redirect_uri 精确匹配与 loopback 例外（OAuth 2.1 I-D §1.4 / RFC 8252 §7，[14.6.3](../docs/design/protocol/protocols.md#1463-redirect_uri-精确匹配与不可重定向错误决策表)）
 
-1. **状态正确**：客户端的输入错误返回 **4xx**，不得因错误对象未携带状态码而被兜底成 500。任何协议面 handler 包**不得**声明「有 `Error() string` 但既无 `HTTPStatus() int` 也无 `ProtocolCode() string`」的类型。
-2. **形态正确**：错误体为 `{"error","error_description"}`（受保护资源与令牌端点一致），`error` 取自错误码注册表 §2 的协议码集合。
-3. **挑战头**：401 附 `WWW-Authenticate`，值按 RFC 9110 §5.6.4 作 quoted-string 转义，空参数**省略**；受保护资源固定 RFC 6750 §3.1 的 `invalid_token`（不因服务层抛 forbidden 而变成 `insufficient_scope`）；挑战头必须在写体**之前**设置。
-4. **不泄露内部消息**：5xx 的 `error_description` 为通用句；4xx 可保留应用消息以便调试，但不得回显堆栈/SQL/内部路径。
-5. **429 附 `Retry-After`**。
+**Given** 应用通过管理面或 DCR 维护 redirect_uris。
 
-**验证锚点**：`internal/transport/http/route/oauth_error_test.go:23::TestWriteOAuthError_Envelope`、`:54::TestWriteProtocolError_MapsApplicationCodes`、`:95::TestWriteProtocolError_DoesNotLeakInternalMessage`、`:110::TestWriteProtocolError_TooManyRequestsSetsRetryAfter`、`:120::TestWriteError_DispatchesBySurface`。
+**When** 在授权、发码和注册阶段提交等值、额外 query、通配、fragment、userinfo、http loopback 和 localhost 等值。
 
-### AC-JWKS-001 签名密钥持久化与多 kid 重叠窗口（ADR-015，[observability](architecture/observability.md)）
+**Then** 仅完整字符串精确匹配；无通配、正则、后缀、子串或空集合放行。请求必须为绝对 URI 且无 fragment/userinfo，默认 HTTPS；仅 `127.0.0.1`/`[::1]` 按 RFC 8252 允许 HTTP 与可变端口，path/query 仍精确，localhost 不享受例外。注册期与运行期使用同一校验。
 
-**Given** 签名密钥由部署期 env/文件密钥库承载（`internal/platform/jwks/manager.go`），`encryption_keys` 为密钥主权目标态（BYOK/HYOK 的缺口与出口条件见 `OPEN-API-39`），系统持有多个 `kid`
-**When** 轮换签名密钥
-**Then** 新旧密钥重叠窗口 ≥ **2× max token TTL**；重叠期内旧 `kid` 签发的令牌仍可验证，新签发令牌一律使用新 `kid`；私钥材料不落库不落日志。
+**需求映射**：APP-005
 
-**验证锚点**：`internal/platform/jwks/keyring.go::LoadKeyRing`、`ParseKeyRing`、`NewManagerWithKeyRing`（`DefaultRetirementOverlap=60d`，`lifecycle.yaml` `rotation_overlap_days: 60`、kid 唯一/前缀/算法闭集/时间序/PEM 解析 fail-close）；`internal/platform/jwks/manager.go::GetKeyPair`、`GetGMKeyPair`、`GetKeyPairByID`、`GetGMKeyPairByID`、`GetJWKS`、`validWithinRetirementWindow`；`internal/platform/crypto/sm2_pem.go::ParseSM2PrivateKeyPEM`；`internal/bootstrap/wire_jwks_keys.go::newJWKSManager`（`JWT_SIGNING_KEYS_FILE` 接线与 ephemeral 告警）；测试 `internal/platform/jwks/keyring_test.go::TestParseKeyRingAcceptsMultipleKeys`、`TestParseKeyRingSelectsNewestActiveKey`、`TestParseKeyRingRejectsInvalidDocuments`、`internal/platform/jwks/manager_keyring_test.go::TestManagerKeyRingRetiredKeyVerifiesUntilOverlapCloses`、`TestManagerKeyRingJWKSPublishesAllWindowKidsWithoutPrivateMaterial`、`TestManagerKeyRingNeverGeneratesMissingFamily`、`TestManagerKeyRingConcurrentReads`、`internal/bootstrap/wire_jwks_keys_test.go::TestNewJWKSManagerWithoutKeyRingWarnsEphemeral`、`TestNewJWKSManagerLoadsKeyRingFile`。
+**验证锚点**：`go test ./internal/app/applications ./internal/domain/applications -count=1`；HTTP 契约执行 `go test ./internal/transport/http/api/v1/applications -count=1`。
+
+### AC-TOKEN-015 DPoP 证明绑定、算法白名单与重放防护（RFC 9449，[14.27](../docs/design/protocol/protocols.md#1427-dpop-服务端-nonce-与共享重放防护rfc-9449)）
+
+**Given** 应用要求 DPoP，客户端提交 proof。
+
+**When** 验证 htu、alg/JWK、iat、jti、绑定和错误响应。
+
+**Then** htu 与实际绝对 URL 一致且比较基址不得为空；生产路径只接受登记的非对称算法、曲线和签名格式，iat 时间窗按 RFC 9449/当前契约；jti 重放拒绝且缓存有界。令牌写入 `cnf.jkt`/tokenBinding，内省按 profile 返回；失败为 401 `invalid_dpop_proof`，不得降级 Bearer。
+
+**需求映射**：AUTH-024
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
+
+### AC-TOKEN-016 会话 sid 与双令牌一致（OIDC Back-Channel Logout 1.0 §2.4，[14.12.3](../docs/design/protocol/protocols.md#14123-sessionssid-列与双令牌一致)）
+
+**Given** 一次登录建立会话并产生 ID Token，随后触发 back-channel logout。
+
+**When** 比较两个令牌的 sid，检查会话隔离、缺失 sid 和 URL/日志泄露。
+
+**Then** ID Token 与 logout token 的 sid 逐字符相同且不等于内部 session ID；sid 随机熵至少 128 bit，仅在令牌中出现。登出按单个会话和应用 fan-out，不使用共享值通知所有 RP；存量缺失 sid 时省略声明，不下发内部 ID 或占位值。
+
+**需求映射**：AUTH-033
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
+
+### AC-PROTO-007 协议面错误的状态分类与挑战头（RFC 6749 §5.2 / RFC 6750 §3 / RFC 9110 §11.6.1，[14.16](../docs/design/protocol/protocols.md#1416-协议错误体)）
+
+**Given** OAuth、OIDC、SAML、SCIM 或其他协议端点收到非法请求、无效令牌或被限流。
+
+**When** 触发 4xx、401、429 和内部 5xx，比较状态、媒体类型、错误体与响应头。
+
+**Then** 客户端错误不得落成 500；OAuth 使用 `error`/`error_description`，SCIM 使用 SCIM Error，错误码均来自协议事实源。401 在写体前设置符合 RFC 的 WWW-Authenticate，429 带 Retry-After；5xx 使用通用描述，不泄露堆栈、SQL 或内部路径。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens ./internal/transport/http/api/v1/auth -count=1`；协议一致性按对应包执行，外部 IdP/协议套件另做联调。
+
+### AC-JWKS-001 签名密钥持久化与多 kid 重叠窗口（ADR-015，[observability](../docs/architecture/observability.md)）
+
+**Given** 签名密钥由批准的密钥库承载并存在多个 kid。
+
+**When** 轮换密钥并检查新旧签名、JWKS、私钥材料和状态迁移。
+
+**Then** 重叠窗口以 `lifecycle.yaml` 和 max token TTL 共同核定，期间旧 kid 可验、新签发只用当前 kid；私钥不落库、日志或公开 JWKS。kid 唯一、算法族和时间序校验失败时 fail-close，密钥状态迁移满足 ADR-015。
+
+**需求映射**：AUTH-029、SEC-008
+
+**验证锚点**：`go test ./internal/platform/jwks ./internal/bootstrap -run "KeyRing|JWKS|NewJWKS" -count=1`；轮换窗口另需部署演练。
 
 ### AC-JWKS-002 轮换期间 JWKS 发布与令牌验证
 
-**Given** 签名密钥轮换处于重叠窗口
-**When** RP 拉取 JWKS 并验证令牌
-**Then** JWKS 同时发布重叠期内全部 `kid`；已退役（`retired`/`revoked`）密钥从 JWKS 移除后，其在重叠窗口内签发且未过期的令牌仍可经本地缓存或回源验证；未知 `kid` 回源一次，回源失败拒绝验签（AC-TOKEN-007 同口径）。
+**Given** 签名密钥处于轮换重叠期，部分旧 kid 已从 JWKS 移除。
 
-**验证锚点**：`internal/platform/jwks/remote.go::GetPublicKey`（未知 `kid` 单次回源、冷却防抖、按 issuer 限流与 single-flight）；`internal/platform/jwks/remote_unknown_kid_test.go::TestUnknownKidTriggersSingleSourceRefreshAndResolvesNewKey`、`TestUnknownKidAfterRefreshRejects`、`TestUnknownKidCooldownSuppressesRepeatedRefresh`、`TestUnknownKidFloodIsThrottledPerIssuer`、`TestConcurrentUnknownKidLookupsShareOneRefresh`、`TestUnknownKidRefreshFailureRejectsAndDoesNotCacheSuccess`、`TestRetiredKeyRemovedFromJWKSStillVerifiesFromCache`；指标 `guliangiam_jwks_refresh_total`、`guliangiam_jwks_unknown_kid_total`（`internal/platform/jwks/metrics.go`）。
+**When** RP 拉取 JWKS、验证新旧令牌并请求未知 kid。
+
+**Then** JWKS 发布重叠期内全部公钥；移除后的已退役 key 仅在允许验证窗口和未过期令牌范围内经缓存/回源验证。未知 kid 单次回源，失败拒绝，不回落当前密钥；并发回源与按 issuer 限流不得造成密钥混淆或验证绕过。
+
+**需求映射**：AUTH-029、SEC-008
+
+**验证锚点**：`go test ./internal/platform/jwks -count=1`；外部 RP 互操作另做联调。
+
+### AC-COV-001 密码泄露检查
+
+**Given** 组织启用 HIBP k-匿名密码泄露检查，查询与失败策略已配置。
+
+**When** 设置或重置密码时触发命中、未命中、超时、限流和响应异常。
+
+**Then** 已泄露密码在保存前拒绝且不回显密码或完整哈希；k-匿名请求不得发送完整密码/哈希。依赖故障按组织登记的失败策略处理并审计、告警，不得把查询失败记为检查通过；重复提交不产生额外写入或通知。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：AUTH-009
+
+**验证锚点**：`go test ./internal/app/auth -run "Breach|Password" -count=1`；HIBP 外部联调记录 API 版本、网络、限流和命中样本。
+
+### AC-COV-002 验证码多 Provider 与失败边界
+
+**Given** 内置图形验证码及 reCAPTCHA、hCaptcha、Turnstile、GeeTest 已按 kind 配置，用途明确。
+
+**When** 提交有效、过期、重放、低分、伪造 token、厂商超时和跨用途挑战。
+
+**Then** 仅当前用途、会话/挑战且未消费的验证可通过，成功后立即失效；失败不建立会话、不发码或执行业务写入。secret 不明文回显，厂商错误不泄露秘密，重复/超频按 SEC-012 与 limits 契约处理；依赖不可用 fail-close 并审计。真实厂商端到端差距关联 OPEN-API-75。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：AUTH-012、AUTH-013、AUTH-014、AUTH-015、AUTH-016
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/captchaproviders -run "Captcha" -count=1`；逐厂商沙箱浏览器 E2E，OPEN-API-75。
+
+### AC-COV-003 JWT Bearer Grant 与客户端断言边界
+
+**Given** 调用方持有登记的 issuer、subject、audience、JWKS 和有效期策略。
+
+**When** 提交合法 JWT Bearer grant、错误 aud/iss/exp、重放 jti，以及 private_key_jwt/mTLS 客户端认证和 client_secret_jwt。
+
+**Then** 验签、时效、audience、主体和 jti 防重放通过后才按授权 grant 换发受限令牌；客户端断言不替代授权 grant。重放、无效签名和越权 scope 返回 OAuth 错误并审计；`client_secret_jwt`（HS256）永久非目标，不得注册、发现、宣告或接受。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：AUTH-023
+
+**验证锚点**：`go test ./internal/app/auth -run "JWT|ClientAssertion|ClientAuth" -count=1`；token 端点 HTTP 矩阵与外部 IdP 断言联调。
+
+### AC-COV-004 Native SSO 设备与会话交换
+
+**Given** 两个原生应用属于同一信任域，用户已取得 Native SSO 设备/会话材料。
+
+**When** 执行授权、token 交换、重复/过期/跨客户端/跨租户重放及用户撤销后的交换。
+
+**Then** 仅登记客户端、匹配设备绑定和有效用户可完成 SSO；令牌不超出原 scope/audience，设备证明一次性消费，重放与跨租户拒绝且不建立异常会话。用户、会话或客户端撤销后 fail-close，成功和拒绝审计。真实协议与特殊入口证据见 OPEN-API-102。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：AUTH-032
+
+**验证锚点**：`go test ./internal/app/auth -run "NativeSSO|Native" -count=1`；双客户端/设备 E2E，OPEN-API-102。
+
+### AC-COV-005 QR 扫码登录状态机与有效期
+
+**Given** 匿名登录页创建二维码，扫码者已有可信会话或符合匿名自动注册条件。
+
+**When** 创建、扫描、确认、轮询、交换，覆盖跳步、回退、重复确认、过期、跨组织和并发交换。
+
+**Then** 状态只能 pending→scanned→confirmed→exchanged，二维码在 AUTH-057 的 5 分钟后失效。扫码身份只取可信会话或受控匿名注册，不能由请求体绑定既有用户；confirm 校验同一主体，exchange 一次性消费。轮询错误符合等待/过期/拒绝语义，并发交换至多一个成功并审计。完整浏览器证据见 OPEN-API-102。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：AUTH-052、AUTH-053、AUTH-054、AUTH-055、AUTH-056、AUTH-057、AUTH-058
+
+**验证锚点**：`go test ./internal/app/auth -run "QRCode|Qr" -count=1`；双端浏览器与并发交换 E2E，OPEN-API-102。
+
+### AC-COV-006 Face ID 挑战、活体与登录闭环
+
+**Given** Face ID Provider 已配置，用户已登记认证方式，挑战含已声明的活体动作。
+
+**When** 发起、响应、重试、过期、重放和跨用户提交，并注入 Provider 不可用。
+
+**Then** 挑战在 AUTH-062 的 2 分钟内有效且最多 3 次尝试；超限、过期、重放拒绝。活体结果、用户绑定和动作序列通过后才登录，不接受客户端自报 verified；Provider 超时、5xx 或结果未知不得降级成功，人脸原图不进入普通日志/审计。真机联调未执行，特殊入口证据见 OPEN-API-102。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：AUTH-059、AUTH-060、AUTH-061、AUTH-062
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/faceidproviders -run "FaceID|Face" -count=1`；真机/Provider 沙箱联调，OPEN-API-102。
+
+### AC-COV-007 Passkey 公钥派生 EVM 身份映射
+
+**Given** Passkey 注册成功，公钥与用户、租户绑定，Web3 映射策略已启用。
+
+**When** 首次注册、重复注册、相同公钥并发映射及跨租户尝试。
+
+**Then** 由同一公钥按确定性规则派生 EVM 地址并写入 `web3_identity_mappings`；重复事件收敛到唯一映射，不产生冲突地址。该映射不替代 WebAuthn 验签，也不接受钱包签名登录；跨租户或公钥归属冲突拒绝并审计，唯一约束和事务回滚可核验。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：AUTH-065
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/users -run "Web3|Passkey|WebAuthn" -count=1`；隔离 PG 唯一约束与并发映射测试。
+
+## 2. NCI 规划态验收边界
+
+**测试重点**：以下编号保留 AUTH-077～080 的原 P0 安全语义，但不表示允许当前实施或外部网关已准入；规划、目标表和未来测试必须同批批准。
 
 ### AC-NCIDAS-001 网关不可达 fail-close
 
-**需求锚点**：`AUTH-077`
+**Given** NCI 登录或实名核验已发起，网关不可达、超时或返回 5xx。
 
-**Given** NCI 网关不可达、连接超时或返回 5xx
-**When** 发起登录或实名核验
-**Then** 返回 503 `unavailable`（结构化错误体），不建立会话、不签发令牌、不写实名标记；不自动回退密码登录、不复用上一次成功结果；审计记录 `gateway_code`。
+**When** 继续请求并检查会话、令牌、实名标记、密码回退和审计。
 
-**验证锚点**：NCI 规划态；设计条款 `docs/design/auth/network-identity.md` §3/§5.3；错误码 `unavailable`（`contracts/registries/errors.yaml`）；同批交付测试（当前不存在）：`internal/infra/identity/ncidas/*_test.go`（失败注入）。
+**Then** 返回协议/管理面规定的 503 `unavailable`，不建会话、不发令牌、不写实名标记；不得自动回退密码登录或复用上次成功结果，审计记录允许的 gateway_code。
+
+**需求映射**：AUTH-077
+
+**验证锚点**：OPEN：NCI 属规划态，适配器、目标表和同批测试当前不存在；仅在获得显式实施批准后执行未来 `internal/app/networkidentity/`、`internal/infra/identity/ncidas/` 测试与外部网关联调。
 
 ### AC-NCIDAS-002 无明文个人数据
 
-**需求锚点**：`AUTH-078`
+**Given** NCI 认证或实名核验成功并写入身份与审计事实。
 
-**Given** 认证或实名核验成功
-**When** 写入 `records` 与 `network_identity_sessions`
-**Then** 两张事实源中不存在明文姓名、证件号、人脸图像或原始报文；身份材料仅为去标识化 `subject_ref`；列清单与审计字段断言覆盖该约束。
+**When** 扫描目标表、日志、事件和导出载荷。
 
-**验证锚点**：NCI 规划态；`contracts/schema/20_identity.yaml`、`contracts/schema/60_audit.yaml`（现有声明不含 `network_identity_sessions`，目标表随适配器同批引入）；同批交付测试（当前不存在）：`internal/infra/identity/ncidas/*_test.go`（载荷断言）。
+**Then** 不得出现明文姓名、证件号、人脸图像或原始报文；身份材料仅保存批准的去标识化 subject_ref，列清单和审计字段均须断言。
+
+**需求映射**：AUTH-078
+
+**验证锚点**：OPEN：NCI 属规划态，适配器、目标表和同批测试当前不存在；仅在获得显式实施批准后执行未来 `internal/app/networkidentity/`、`internal/infra/identity/ncidas/` 测试与外部网关联调。
 
 ### AC-NCIDAS-003 时钟偏移自检拒绝启用
 
-**需求锚点**：`AUTH-077`
+**Given** NCI 适配器启用及每次认证前执行网关时钟自检。
 
-**Given** 适配器启用前执行网关与本地时钟自检，并在每次发起认证前复核
-**When** 时钟偏移绝对值 > **3 秒**
-**Then** 适配器拒绝启用或返回 `unavailable`，不发起任何认证请求；偏移 ≤3 秒时方可启用；拒绝启用写入审计。
+**When** 注入超过批准阈值的时钟偏移、时钟源不可用和边界内偏移。
 
-**验证锚点**：NCI 规划态；`contracts/registries/crypto.yaml` 的 `gm_tls`（通用国密 TLS 材料自检见 `internal/platform/crypto/gm_tls_test.go`，仅证明通用能力，不能证明 NCI 已实现）；≤/>3 秒时钟自检随适配器同批交付（当前不存在），落地测试路径 `internal/infra/identity/ncidas`（时钟自检）。
+**Then** 超过网关契约允许的偏移（旧 AC 口径为绝对值 3 秒，实施前须与外部契约核对）时拒绝启用或返回 unavailable，不发起认证；时钟源不可用同样 fail-close，拒绝事件审计。
+
+**需求映射**：AUTH-077
+
+**验证锚点**：OPEN：NCI 属规划态，适配器、目标表和同批测试当前不存在；仅在获得显式实施批准后执行未来 `internal/app/networkidentity/`、`internal/infra/identity/ncidas/` 测试与外部网关联调。
 
 ### AC-NCIDAS-004 重复核验幂等收敛
 
-**需求锚点**：`AUTH-079`
+**Given** 同一 `biz_seq` 或 subject_ref 的登录/实名核验重复或并发到达。
 
-**Given** 同一网络身份应用标识（`subject_ref`）的核验请求重复或并发到达（≥2 个请求）
-**When** 登录模式或实名模式处理回调
-**Then** 幂等收敛为一条身份记录，不创建重复身份记录；登录模式恰好建立一个会话，实名模式不重复写实名标记；已消费 `biz_seq` 的重放返回 409 `conflict`。
+**When** 并发重放回调并统计身份记录、会话和实名标记。
 
-**验证锚点**：NCI 规划态；`uq_identity_provider_subject`（`contracts/schema/20_identity.yaml`）仅覆盖 `user_identities` 身份绑定唯一性，不证明 `biz_seq` 重放/并发幂等；错误码 `conflict`（`contracts/registries/errors.yaml`）；同批交付测试（当前不存在）：`internal/app/networkidentity/*_test.go`（并发重放）。
+**Then** 按 biz_seq 一次性消费并幂等收敛为单条身份记录；登录模式至多一个会话，实名模式不重复写标记。已消费 biz_seq 的重放返回 409 `conflict`，不得产生重复外部副作用。
+
+**需求映射**：AUTH-079
+
+**验证锚点**：OPEN：NCI 属规划态，适配器、目标表和同批测试当前不存在；仅在获得显式实施批准后执行未来 `internal/app/networkidentity/`、`internal/infra/identity/ncidas/` 测试与外部网关联调。
 
 ### AC-NCIDAS-005 实名不创建登录会话且状态隔离
 
-**需求锚点**：`AUTH-080`
+**Given** 同一适配器分别处理 `mode=real_name` 与 `mode=login`，网关返回 verified。
 
-**Given** `mode=real_name` 或 `mode=login` 的核验请求
-**When** 网关返回 `Verified=true`
-**Then** 实名模式只写实名标记，**不建立会话、不下发 Cookie 或令牌**；登录模式建立会话；登录与实名共用同一网关适配器，但会话状态、`biz_seq` 绑定与写入目标互不污染。
+**When** 检查 Cookie、令牌、会话、biz_seq 绑定和写入目标。
 
-**验证锚点**：NCI 规划态；`docs/design/auth/network-identity.md` §5 流程隔离表；同批交付测试（当前不存在）：`internal/app/networkidentity/*_test.go`（登录/实名分离）；失败路径复用 AC-NCIDAS-001。
+**Then** 实名模式只写实名结果，不建立会话、不下发 Cookie/令牌；登录模式才建会话。两种模式的状态、绑定和存储不得互相污染。
+
+**需求映射**：AUTH-080
+
+**验证锚点**：OPEN：NCI 属规划态，适配器、目标表和同批测试当前不存在；仅在获得显式实施批准后执行未来 `internal/app/networkidentity/`、`internal/infra/identity/ncidas/` 测试与外部网关联调。
 
 ### AC-NCIDAS-006 登录成功与会话建立
 
-**需求锚点**：`AUTH-080`
+**Given** 组织和应用已启用 NCI，服务端生成的 biz_seq 绑定组织、应用、模式且未过期。
 
-**Given** 组织与应用已启用 `network_identity`，服务端生成的 `biz_seq`（32 位十六进制）未过期且绑定 `org_id`/`app_id`/`mode=login`
-**When** 网关回调核验返回 `Verified=true`
-**Then** 消费 `biz_seq` 并建立安全会话，会话 `acr=ncidas`、`amr=network_identity`；身份绑定仅写去标识化 `subject_ref`，不写姓名、证件号或人脸；同一 `biz_seq` 不产生第二个会话。
+**When** 网关回调 verified=true，并重放同一 biz_seq。
 
-**验证锚点**：NCI 规划态；设计条款 `docs/design/auth/network-identity.md` §5.1（登录流程第 4–6 步）与 §10.1 的 AC-NCIDAS-006~008 映射；目标表 `network_identity_sessions` 当前未在声明层定义，随适配器同批引入 `contracts/schema/20_identity.yaml`（列清单以声明为准）；断言：`Verified=true` 后 `biz_seq` 一次性消费、会话 `acr=ncidas`/`amr=network_identity`、同一 `biz_seq` 并发或重放只产生 1 个会话；同批交付测试（当前不存在）：`internal/app/networkidentity/*_test.go`（会话建立与单会话计数）。
+**Then** 消费 biz_seq 后建立安全会话，acr/amr 按目标设计记录，身份绑定仅含去标识化 subject_ref；同一 biz_seq 不得产生第二个会话，审计不增加明文个人数据。
+
+**需求映射**：AUTH-080
+
+**验证锚点**：OPEN：NCI 属规划态，适配器、目标表和同批测试当前不存在；仅在获得显式实施批准后执行未来 `internal/app/networkidentity/`、`internal/infra/identity/ncidas/` 测试与外部网关联调。
 
 ### AC-NCIDAS-007 租户与应用绑定及越权拒绝
 
-**需求锚点**：`AUTH-080`
+**Given** biz_seq 属于组织 A、应用 A、登录模式。
 
-**Given** `biz_seq` 属于组织 A、应用 A、`mode=login`
-**When** 在组织 B、应用 B 或不同 `mode` 下重放回调
-**Then** 返回 404 `not_found`，与资源不存在的响应状态、错误体形态与时延不可区分；响应不泄露组织 A/应用 A 的信息；拒绝写入审计。
+**When** 在组织 B、应用 B 或不同模式下重放，并与随机不存在值比较。
 
-**验证锚点**：NCI 规划态；设计条款 `docs/design/auth/network-identity.md` §5.3（`biz_seq` 不存在/跨组织/跨应用 → 404 `not_found`）与 §10.1 的 AC-NCIDAS-006~008 映射；错误码 `not_found`（`contracts/registries/errors.yaml`）；断言：组织 B、应用 B 或不同 `mode` 重放与「资源不存在」在状态码、错误体形态与响应时延上不可区分，响应不回显组织 A/应用 A 信息且不建立会话；同批交付测试（当前不存在）：`internal/app/networkidentity/*_test.go`（跨租户重放与响应形态对比，审计留痕见 AC-NCIDAS-008）。
+**Then** 统一返回 404 `not_found`，状态、错误体和响应时延与资源不存在不可区分，不回显原组织/应用，不建会话；拒绝按最小字段审计。
+
+**需求映射**：AUTH-080
+
+**验证锚点**：OPEN：NCI 属规划态，适配器、目标表和同批测试当前不存在；仅在获得显式实施批准后执行未来 `internal/app/networkidentity/`、`internal/infra/identity/ncidas/` 测试与外部网关联调。
 
 ### AC-NCIDAS-008 审计字段最小化
 
-**需求锚点**：`AUTH-078`
+**Given** 发生 NCI 登录、实名、拒绝、越权或重放。
 
-**Given** 登录、实名、拒绝或重放请求
-**When** 写入 `records`
-**Then** 仅记录 `biz_seq`、`subject_ref`、`verify_result`、`gateway_code`；不记录姓名、证件号、人脸、证书、会话密钥、密文或原始报文；成功、拒绝、越权与重放均留痕。
+**When** 检查 records、日志、事件和导出。
 
-**验证锚点**：NCI 规划态；设计条款 `docs/design/auth/network-identity.md` §6（审计口径）与 §10.1 的 AC-NCIDAS-006~008 映射；`contracts/schema/60_audit.yaml`（`records` 行结构）；断言：审计载荷仅 `biz_seq`、`subject_ref`、`verify_result`、`gateway_code` 四项，成功、拒绝、越权与重放四类事件均留痕，且不含姓名、证件号、人脸、证书、会话密钥、密文或原始报文；同批交付测试（当前不存在）：`internal/app/networkidentity/*_test.go`（审计字段最小化断言）。
+**Then** 审计仅包含批准的 biz_seq、subject_ref、verify_result、gateway_code 等最小字段；成功、拒绝、越权和重放均留痕，但不得记录姓名、证件、人脸、证书、会话密钥、密文或原始报文。
 
-> **规划态备注**：`AC-NCIDAS-001` ~ `AC-NCIDAS-008` 的「NCI 规划态」表示运行期启用依赖外部 NCI 网关准入与同批交付（适配器、`network_identity_sessions` 声明、provider kind 条目与验收测试）；指向 `contracts/schema/**`、`contracts/registries/**`、`internal/platform/crypto/gm_tls_test.go` 与设计条款的锚点只能证明通用能力（结构声明、错误码登记、国密 TLS 材料自检），不能证明 NCI 已实现；同批交付测试路径当前不存在。
+**需求映射**：AUTH-078
 
-### NCIDAS 七子句覆盖矩阵
+**验证锚点**：OPEN：NCI 属规划态，适配器、目标表和同批测试当前不存在；仅在获得显式实施批准后执行未来 `internal/app/networkidentity/`、`internal/infra/identity/ncidas/` 测试与外部网关联调。
 
-| AC 编号 | 成功 | 拒绝 | 越权 | 重复 | 并发 | 依赖不可用 | 审计 |
-|---|---|---|---|---|---|---|---|
-| AC-NCIDAS-001 | N/A（fail-close 无成功路径） | ✅（503 `unavailable`） | ➕ AC-NCIDAS-007 | N/A（失败路径无幂等副作用） | N/A（失败路径不写状态） | ✅（本条即依赖不可用子句） | ✅ |
-| AC-NCIDAS-002 | ✅（成功数据无明文个人数据） | ➕ AC-NCIDAS-001 | ➕ AC-NCIDAS-007 | ➕ AC-NCIDAS-004 | ➕ AC-NCIDAS-004 | ➕ AC-NCIDAS-001 | ✅ |
-| AC-NCIDAS-003 | ✅（偏移 ≤3 秒可启用） | ✅（>3 秒拒绝启用） | N/A（启动自检无租户上下文） | N/A（自检无重复副作用） | N/A（启动期单次判定） | ✅（时钟源不可用即拒绝启用） | ✅ |
-| AC-NCIDAS-004 | ✅（幂等收敛） | ➕ AC-NCIDAS-001 | ➕ AC-NCIDAS-007 | ✅（本条即重复子句） | ✅（本条即并发子句） | ➕ AC-NCIDAS-001 | ✅ |
-| AC-NCIDAS-005 | ✅（实名标记不建会话） | ➕ AC-NCIDAS-001 | ➕ AC-NCIDAS-007 | ➕ AC-NCIDAS-004 | ➕ AC-NCIDAS-004 | ➕ AC-NCIDAS-001 | ✅ |
-| AC-NCIDAS-006 | ✅ | ➕ AC-NCIDAS-001 | ➕ AC-NCIDAS-007 | ➕ AC-NCIDAS-004 | ➕ AC-NCIDAS-004 | ➕ AC-NCIDAS-001 | ✅ |
-| AC-NCIDAS-007 | N/A（绑定校验无成功路径） | ✅（404 `not_found` 防枚举） | ✅（本条即越权子句） | ➕ AC-NCIDAS-004 | ➕ AC-NCIDAS-004 | ➕ AC-NCIDAS-001 | ✅ |
-| AC-NCIDAS-008 | ✅（字段齐备） | ➕ AC-NCIDAS-001 | ➕ AC-NCIDAS-007 | ➕ AC-NCIDAS-004 | ➕ AC-NCIDAS-004 | ➕ AC-NCIDAS-001 | ✅ |
+## 3. 租户、授权与安全中间件
 
-## 2. 租户、授权与安全
+**测试重点**：所有 by-ID、批量、子资源、缓存和导出都要验证可信租户；授权引擎不确定时拒绝。PG RLS 与 MySQL 显式谓词分别取证，拒绝审计不得反转为放行条件。
 
 ### AC-TENANT-001 租户隔离
 
-**Given** 用户只属于组织 A
-**When** 请求组织 B 的资源或伪造组织参数
-**Then** 返回 404 `not_found`（C.1），与「资源不存在」的响应状态码、错误体形态与时延不可区分（**404 防枚举**）；响应体不回显组织 B 侧任何信息；拒绝审计按 [security-model §2.8.1](architecture/security-model.md) 降级例外口径尽力而为（L1 仅对观察到伪造/异租户 target 打点，L2 只对 403 补记、404 不兜底；详见 AC-AUDIT-DENIAL-001），普通 by-ID 404 不单独落明细不构成不合规。
+**Given** 用户仅属于组织 A，资源属于组织 B，或请求携带伪造 organizationId。
 
-**验证锚点**：`internal/transport/http/api/v1/users/tenant_byid_test.go:266::TestUserByID_ForeignTenantRejected`（伪造 query `organizationId` 被忽略，跨租户 by-ID 全为 404 且不回显、不写；该用例断言拒绝路径不写审计，与 §2.8.1 降级例外口径一致——普通 404 本就不兜底）。
+**When** 读取组织 B 的资源、伪造租户参数并重放。
+
+**Then** 组织 ID 只由可信会话/令牌与 scope 裁决；跨租户详情按 404 `not_found` 防枚举，响应状态、体和时延与不存在资源不可区分，不回显 B 侧数据。普通 404 与显式跨租户拒绝的审计降级按 AC-AUDIT-DENIAL-001，不得虚构每条 404 都有审计。
+
+**需求映射**：ORG-004
+
+**验证锚点**：`go test ./internal/transport/http/api/v1/users ./internal/transport/http/middleware ./internal/platform/scopeauthorizer -count=1`；PG 隔离库执行 `go test -p=1 ./internal/infra/postgres/uow -count=1` 与 `bash scripts/check-rls.sh`。
 
 ### AC-TENANT-002 跨租户资源
 
-**Given** 用户属于组织 A，资源属于组织 B
-**When** 用户请求资源详情或修改资源
-**Then** 跨租户请求一律 **404 `not_found`**（防枚举——与同租户内不存在的资源不可区分，消除「统一 403/404」二义）；仅当同租户内身份已认证且策略明确判定「资源存在但无权」时才返回 403 `forbidden`（403/503 判定规则见七子句节）；拒绝审计按 §2.8.1 降级例外口径执行（403 补记 + L1 打点，不含敏感目标信息；详见 AC-AUDIT-DENIAL-001），404 无明细不判不合规。
+**Given** 调用者属于 A，目标资源属于 B，或同租户内已认证但对象级无权。
 
-**验证锚点**：`internal/transport/http/api/v1/users/tenant_byid_test.go:266::TestUserByID_ForeignTenantRejected`、`internal/transport/http/api/v1/users/tenant_delete_get_test.go:248::TestUserReadByID_ForeignTenantRejected`（跨租户详情/子资源 404、无子查询、无写；同一用例断言拒绝路径不写审计，与 §2.8.1 降级例外口径一致）。
+**When** 请求详情、修改、删除及子资源。
+
+**Then** 跨租户资源统一 404；仅同租户身份已确认且策略明确“存在但无权”时返回 403 `forbidden`。不得通过批量 IN、关联 ID、缓存键或错误差异绕过对象归属；拒绝审计按降级规则执行。
+
+**需求映射**：DATA-RD-001、ORG-004
+
+**验证锚点**：`go test ./internal/transport/http/api/v1/users ./internal/transport/http/middleware ./internal/platform/scopeauthorizer -count=1`；PG 隔离库执行 `go test -p=1 ./internal/infra/postgres/uow -count=1` 与 `bash scripts/check-rls.sh`。
 
 ### AC-AUDIT-DENIAL-001 拒绝审计的降级与去重
 
-**Given** 跨租户/权限拒绝事件产生
-**When** 审计写入受限流或存储故障
-**Then** 响应状态不受影响；同一 `(actor, target, resourceType, reason)` 60s 内只落一条明细，重复次数计入计数；超限明细丢弃并告警，损失计入 `guliangiam_audit_denial_dropped_total`；L1 业务层显式判定跨租户，L2 中间件仅兜底 403，404 不由中间件冒充。
+**Given** 跨租户或权限拒绝事件达到审计链路，审计写入受限流或存储故障。
 
-**验证锚点**：`internal/platform/auditdenial/middleware.go`（`AuthorizationDenialMiddleware` 仅对 403 兜底）；`internal/platform/auditdenial/middleware_test.go:16::TestAuthorizationDenialMiddlewareRecordsOnly403`；`internal/app/auditdenial/recorder.go`（60s 去重 + 独立令牌桶 + 丢弃计数 `guliangiam_audit_denial_dropped_total`），`internal/app/auditdenial/recorder_test.go:20::TestRecorderDeduplicatesWithinWindow`、`:47::TestRecorderIgnoresMissingTenant`。
+**When** 重复产生同类拒绝并检查响应、计数、指标和日志。
+
+**Then** 审计降级不改变原拒绝状态；同一 actor/target/resourceType/reason 的明细在注册窗口内去重并累计次数，超限丢弃、告警且 dropped 指标可计。L1 负责显式跨租户判定，L2 仅按登记范围兜底 403，不得把普通 404 冒充为已完整审计。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/platform/auditdenial ./internal/app/auditdenial -count=1`；故障注入验证限流和存储不可用。
 
 ### AC-TENANT-003 RLS 隔离（ADR-016）
 
-**Given** 租户表启用 Row-Level Security，且请求已建立租户上下文
-**When** 未设置租户上下文就查询租户表
-**Then** 返回空结果而非全量数据；管理员放行走独立策略，且上下文在事务内局部生效。
+**Given** 租户表启用 RLS，事务已建立或刻意缺失租户 GUC。
 
-**验证锚点**：`internal/platform/db/rls.go`（`SetRLSContext` 以 `set_config(..., true)` 在事务内注入 `app.current_role` / `app.current_organization_id`）；`internal/infra/postgres/uow/rls_integration_test.go:17::TestSetTenantContextFailsClosedAndResetsPooledConnection`；应用层严格模式谓词 `internal/infra/postgres/tenant_filter_test.go:81::TestTenantWhereClause_StrictModeEmptyOrg_Panics`；结构门禁 `scripts/check-rls.sh`。
+**When** 在有/无租户上下文、事务提交和连接归还后查询。
+
+**Then** 无租户上下文按策略返回空或错误而非全量；租户 GUC 仅事务内局部生效，超级管理员/system 走独立受控路径。应用显式谓词与 RLS 双防线均须验证。
+
+**需求映射**：ORG-004
+
+**验证锚点**：`go test ./internal/transport/http/api/v1/users ./internal/transport/http/middleware ./internal/platform/scopeauthorizer -count=1`；PG 隔离库执行 `go test -p=1 ./internal/infra/postgres/uow -count=1` 与 `bash scripts/check-rls.sh`。
 
 ### AC-RLS-001 租户表 RLS 全量强制（ADR-016）
 
-**Given** 所有租户域数据表
-**When** 检查 DDL 与数据库策略
-**Then** 每张租户表均 `ENABLE ROW LEVEL SECURITY` 且 `FORCE ROW LEVEL SECURITY`（表 owner 同样受策略约束）；策略谓词强制 `organization_id` 与会话租户上下文匹配；管理员放行走独立受控策略；RLS 隔离回归测试纳入 CI。
+**Given** 全部租户域数据表及数据库角色已按声明部署。
 
-**验证锚点**：结构门禁 `scripts/check-rls.sh`（生成 SQL 必须 `ENABLE`+`FORCE ROW LEVEL SECURITY`，应用角色不得是 owner）、`scripts/check-rls-policy-content.py`（策略谓词内容）；运行期回归 `internal/infra/postgres/uow/rls_integration_test.go:17::TestSetTenantContextFailsClosedAndResetsPooledConnection`、`internal/infra/postgres/uow/rls_cross_integration_test.go:34::TestTenantFilterCrossScopesToSingleTenant`。
+**When** 检查 DDL、数据库目录、策略谓词、owner/角色并执行双租户回归。
+
+**Then** 租户表按 Schema 与 RLS 契约 ENABLE/FORCE RLS，策略强制 organization_id 与可信上下文匹配；应用角色不得为 owner 或具备绕过能力，管理放行有独立策略。MySQL 不以本项替代显式 organization_id 验收。
+
+**需求映射**：DATA-RD-001、ORG-004
+
+**验证锚点**：`bash scripts/check-rls.sh && python3 scripts/check-rls-policy-content.py`；真实 PG 执行 RLS 集成与双租户测试。
 
 ### AC-RLS-002 连接租户上下文生命周期（ADR-016）
 
-**Given** 连接池中的连接归还
-**When** 执行 `RESET ALL` 清理会话状态
-**Then** 租户上下文不跨请求残留；未设置租户上下文的查询命中 RLS 策略被**拒绝**（空结果/报错），绝不返回跨租户数据（与应用层谓词构成双防线，AC-TENANT-003 同源）。
+**Given** 连接池存在已执行过租户事务的连接。
 
-**验证锚点**：`internal/infra/postgres/uow/rls_integration_test.go:17::TestSetTenantContextFailsClosedAndResetsPooledConnection`（`RESET ALL` 后上下文不残留、无租户上下文的查询被 RLS 拒绝）；`internal/platform/db/rls.go`（连接池生命周期与 GUC 陷阱注释）；`internal/infra/postgres/tenant_filter_test.go:10::TestWithTenantScope`。
+**When** 归还连接、执行 RESET ALL，再以缺失或另一租户上下文复用。
+
+**Then** 前一租户 GUC 不跨请求残留；无上下文查询被 RLS 拒绝，切换上下文后只能见目标租户。覆盖事务出错、回滚和连接销毁，不得因池复用产生跨租户数据。
+
+**需求映射**：DATA-RD-001、ORG-004
+
+**验证锚点**：`go test ./internal/transport/http/api/v1/users ./internal/transport/http/middleware ./internal/platform/scopeauthorizer -count=1`；PG 隔离库执行 `go test -p=1 ./internal/infra/postgres/uow -count=1` 与 `bash scripts/check-rls.sh`。
 
 ### AC-PERM-001 fail-close
 
-**Given** 授权引擎不可用或策略不确定
-**When** 请求受保护资源
-**Then** 不得放行；按 **403/503 判定规则**二选一：策略明确 deny → 403 `forbidden`；授权引擎/依赖不可用或策略不确定 → **503 `unavailable`**（C.1，消除「503/拒绝错误」二义）；同时触发告警并写审计，禁止 fail-open 或以 200 空数据替代。
+**Given** Casbin/ReBAC、enforcer、主体或 namespace 不可用，策略不确定或明确 deny。
 
-**验证锚点**：`internal/transport/http/api/v1/auth/authorization_test.go:369::TestAPIAuthorizationMiddleware_PrivilegedSessionFailsClosedWithoutCapability`（授权能力缺失返回 503 且不进入 handler）、`internal/transport/http/api/v1/auth/authorization_test.go:326::TestAPIAuthorizationMiddleware_OrdinarySessionCannotUseJIT`（策略拒绝返回 403 且不进入 handler）。
+**When** 访问受保护路由且不进入 handler。
+
+**Then** 明确策略 deny 返回 403 `forbidden`；引擎/依赖不可用、主体不明或解析失败返回注册的 503 `unavailable` 并告警审计；不得 fail-open、以 200 空列表替代或跳过对象级检查。 授权顺序固定为 Casbin 先行、ReBAC 叠加，ReBAC deny 覆盖 allow；引擎、namespace 或模型解析失败均 fail-close。
+
+**需求映射**：PERM-001、PERM-003、PERM-007、PERM-010、PERM-011、REBAC-008
+
+**验证锚点**：`go test ./internal/transport/http/api/v1/auth ./internal/platform/scopeauthorizer ./internal/infra/casbin ./internal/bootstrap -run "Authorization|RouteContract|Scope|Enforce|Public" -count=1`。
 
 ### AC-PERM-002 权限变更
 
-**Given** 角色权限被修改
-**When** 用户立即访问受保护资源
-**Then** 策略缓存由 `user.updated`/`org.updated` 类领域事件驱动主动失效，且 TTL 上界 **30s** 内自然过期兜底（[observability](architecture/observability.md) 失效联动：事件丢失/延迟时以 30s 上界为准），旧权限生效时间不得超过 30s + 单次请求处理时长；并发读写观察到的权限要么为旧值要么为新值，不出现混合态。
+**Given** 角色、权限或组织策略发生变更，缓存中仍有旧决策。
 
-**验证锚点**：`internal/infra/casbin/cache.go:41`（enforce 决策缓存 TTL = 5s，≤30s 上界）、`internal/infra/casbin/cache_test.go:54::TestEnforceCache_ExpiredEntriesEvicted`、`:107::TestEnforceCache_Invalidate`；策略变更后的主动失效见 `internal/infra/casbin/manager.go:428`（写策略后 `Invalidate`/`InvalidateOrg` + 决策缓存清空）。注：`internal/app/auth/permissions_query.go:202` 的 5 分钟缓存只服务于控制台菜单可见性（非安全判定），不改变后端 enforce 结果。
+**When** 变更后立即及在缓存 TTL 上界前后并发访问。
+
+**Then** 主动失效与 TTL 兜底共同保证旧权限不超过生命周期/observability 登记上界；并发读写只观察完整旧值或新值，不出现混合策略。菜单可见性缓存不得被当作后端授权依据。 objects/actions/roles 查询及 policies、update-policy、refresh-engines 管理操作同样执行可信租户、权限和资源归属校验；非法策略或跨租户 model/enforcer 不得写入，刷新失败返回明确错误并审计。
+
+**需求映射**：PERM-002、PERM-004、PERM-005、PERM-006、PERM-008、PERM-009
+
+**验证锚点**：`go test ./internal/transport/http/api/v1/auth ./internal/platform/scopeauthorizer ./internal/infra/casbin ./internal/bootstrap -run "Authorization|RouteContract|Scope|Enforce|Public" -count=1`。
 
 ### AC-PERM-003 受保护路由必须声明权限（缺失即拒绝启动）
 
-**Given** 受保护路由集合
-**When** 进程启动并完成路由注册
-**Then** 遍历全部受保护 `route.Definition`，逐条断言 `Permission` 非空；任一为空则**记录违例并拒绝启动**（fail-close），不得以「无权限声明则放行」处理。
+**Given** 进程完成全部受保护路由注册。
 
-**验证锚点**：`internal/bootstrap/route_contract.go:26`（非公开路由 Permission 为空即拒启动）、`internal/bootstrap/route_contract_test.go:199::TestRouteContractMatchesRuntimeRouter`（声明集合 ⇔ 运行期路由集合）。
+**When** 启动时检查 route.Definition 的 Permission、Surface 与运行期路由集合。
+
+**Then** 任一受保护路由缺少权限声明、声明与运行期不一致或存在未统一的放行分支时拒绝启动；不得把“未声明”解释为允许。
+
+**需求映射**：PERM-010
+
+**验证锚点**：`go test ./internal/bootstrap -run "RouteContract|Surface" -count=1 && bash scripts/check-openapi-contract.sh`。
 
 ### AC-PERM-004 公开白名单精确到「方法 + 路径模板」
 
-**Given** 默认拒绝策略与 PERM-012 的精确白名单（方法 + 路径模板）
-**When** 对全量路由执行豁免判定
-**Then** 全部断言成立方可判通过：
+**Given** 默认拒绝策略和公开白名单已加载。
 
-| # | 断言 |
-|---|------|
-| 1 | 白名单为**单一声明**（同一常量集合），不存在并行的前缀式白名单实现 |
-| 2 | 白名单条目全部为「方法 + 路径模板」，不存在整前缀豁免 |
-| 3 | 管理面条目（含 `GET /api/v1/auth/account`、`GET /api/v1/auth/permissions`、`POST /api/v1/auth/exit-impersonate`、`/api/v1/auth/login-challenges/*`、`/api/v1/auth/consents:*`、`/api/v1/auth/client:authenticate`、`/api/v1/auth/dpop:validate`）**不命中**任何豁免项 |
-| 4 | 豁免判定路径唯一，不存在未被统一判定的放行分支 |
-| 5 | 启动自检断言「管理面路径不得命中任何豁免项」，违例时**拒绝启动**（与 AC-PERM-003 同一机制） |
+**When** 枚举全量路由，测试方法+路径模板、相似路径、管理自助端点和启动自检。
 
-**验证锚点**：`internal/transport/http/api/v1/auth/auth_paths.go`（单一声明的方法+路径精确白名单，`IsPublicRequest` 为唯一判定入口）、`internal/bootstrap/route_contract.go:26`（启动期逐条校验豁免判定）；精确到段的回归：`internal/transport/http/api/v1/auth/login_challenge_paths_test.go:16::TestIsTrulyPublicRequest_LoginChallengeReadMatchesRealSegment`、`internal/transport/http/api/v1/auth/mfa_push_paths_test.go:19::TestPushMfaPathsAreSessionRequired`。
+**Then** 白名单只有单一声明和统一判定入口，逐项精确到方法与路径模板，不存在整前缀或并行豁免；账户、权限、退出模拟、登录挑战、consent、客户端认证和 DPoP 校验等管理/自助路径不得误命中。违例拒绝启动。
 
-### AC-PERM-005 平台管理员 scope 有效性判定公式（[security-model](architecture/security-model.md)，ADR-036）
+**需求映射**：AUTH-074、PERM-012
 
-**Given** 平台管理员持有 `platform_admin_scopes` 记录（引导哨兵 `is_bootstrap` 与常规审批两类来源）
-**When** 任何管理面或跨租户操作消费平台管理员 scope
-**Then** 有效性判定必须且只能复用同一权威式 `expires_at > now() AND (is_bootstrap OR approved_by IS NOT NULL)`；全部读查询经同一谓词片段（无并行的第二判定实现）；已过期或未经批准的 scope 一律无效，拒绝按 403 `forbidden` 语义处理且不与枚举探测可区分；冒充铸发路径在执行授权前对该口径 fail-close（授权错误保留原始分类，不得吞没为允许）。
+**验证锚点**：`go test ./internal/transport/http/api/v1/auth ./internal/platform/scopeauthorizer ./internal/infra/casbin ./internal/bootstrap -run "Authorization|RouteContract|Scope|Enforce|Public" -count=1`。
 
-**验证锚点**：`internal/infra/postgres/platform_admins/sql.go::scopeValidity`（唯一权威式）、`internal/infra/postgres/platform_admins/sql_test.go::TestScopeQueriesShareSingleValidityPredicate`（全部查询复用同一谓词的结构性断言）；`internal/app/users/impersonate_user.go::ImpersonateUser`（铸发前置校验，closeout 提交 `2b221be` 语义）；登记面 `contracts/registries/lifecycle.yaml`（`platform_admin_scopes`）。
+### AC-PERM-005 平台管理员 scope 有效性判定公式（[security-model](../docs/architecture/security-architecture.md)，ADR-036）
+
+**Given** 平台管理员 scope 来自引导或审批，存在过期、未批准、伪造或跨租户使用场景。
+
+**When** 执行管理面、跨租户或 impersonation 授权。
+
+**Then** 所有查询和铸发路径复用同一有效 scope 谓词：未过期且具备引导或批准来源；过期、未批准和其他租户 scope 无效，按防枚举/403 契约拒绝并审计。不得在某一查询另写宽松条件或吞没授权错误。
+
+**需求映射**：ORG-004、PERM-010
+
+**验证锚点**：`go test ./internal/infra/postgres/platform_admins ./internal/app/users -run "Scope|Impersonate" -count=1`；PG 谓词行为另做隔离库验证。
 
 ### AC-SEC-001 速率限制
 
-**Given** 登录端速率限制为 10 req/min
-**When** 同一来源在窗口内超过限制
-**Then** 返回 429、`Retry-After` 和限额头；高风险接口不得因 Redis/缓存故障而无限放行；协议面限流按 `oauth2/token`、`oauth2/introspect`、`oauth2/revoke` 三个端点族独立配置（唯一口径见 `contracts/registries/limits.yaml`）。
+**Given** 登录及高风险协议端点配置了登记的限流组。
 
-**验证锚点**：`internal/platform/middleware/ratelimit_test.go:113::TestRateLimit_DeniedWritesUnifiedErrorBody`、`:138::TestRateLimit_EmitsIETFHeaders`（IETF 限额头）；Redis 耗尽/故障路径 `internal/platform/middleware/ratelimit_redis_test.go:25::TestRateLimit_Redis_ExhaustBurst`、`:59::TestRateLimit_Redis_DeniedWritesUnifiedErrorBody`；限流口径 `contracts/registries/limits.yaml`。
+**When** 同一来源跨窗口超过配额，并注入 Redis 故障。
+
+**Then** 返回 429、Retry-After 和登记的 RateLimit 头；认证、token、introspect、revoke 等限流组独立生效，计数与阈值以 `limits.yaml` 为准。共享存储故障不得导致无限放行，协议错误体仍按协议输出。
+
+**需求映射**：SEC-003
+
+**验证锚点**：`go test ./internal/platform/middleware -run "RateLimit" -count=1`；多实例 Redis 用真实共享存储复验。
 
 ### AC-SEC-002 CSRF
 
-**Given** 用户拥有会话 Cookie
-**When** 修改请求缺少或伪造 CSRF Token
-**Then** 返回 403 `forbidden`（策略/伪造类拒绝，按七子句节 403/503 判定规则），不执行写入，并计入审计。
+**Given** 用户持有会话 Cookie，写请求需要 CSRF 双提交校验。
 
-**验证锚点**：`internal/platform/middleware/csrf_test.go:102::TestCSRFTokenMiddleware_MutatingMethod_InvalidToken`、`internal/platform/middleware/csrf_test.go:124::TestCSRFTokenMiddleware_InvalidTokenCanonicalEnvelope`（403 `forbidden` + 统一错误体）、`internal/platform/middleware/csrf_test.go:139::TestCSRFTokenMiddleware_MutatingMethod_MissingHeader`、`internal/platform/middleware/csrf_test.go:160::TestCSRFTokenMiddleware_MutatingMethod_MissingCookie`（缺 token/cookie 均拒绝且不进入 handler）。
+**When** 缺失、伪造、跨域或不匹配 token/cookie，并检查 handler 是否执行。
+
+**Then** 校验失败返回 403 `forbidden` 和统一管理错误体，不执行业务写入；安全拒绝按审计契约留痕。公开、协议或明确豁免端点必须有独立登记，不得全站关闭 CSRF。
+
+**需求映射**：SEC-004
+
+**验证锚点**：`go test ./internal/platform/middleware -run CSRF -count=1`。
 
 ### AC-SEC-003 SSRF 与上传
 
-**Given** Webhook 指向云元数据地址或上传超过配置大小
-**When** 触发投递或上传
-**Then** 请求被拒绝（400 `invalid_argument`）并记录安全事件；出站 SSRF 按 [outbox](design/infrastructure/outbox.md) 四规则管控：禁 RFC 1918 全段/`127.0.0.0/8`/`::1`/链路本地 `169.254.0.0/16`；默认禁重定向（豁免限 1 跳且对目标重新全量校验）；DNS 解析结果**固定 IP 连接**（防 rebinding）；URL scheme 白名单 `https`（开发环境放宽 `http` 并启动日志标注）。不写入文件系统边界外路径。
+**Given** Webhook/LDAP 等出站目标或文件上传由用户影响。
 
-**验证锚点**：`internal/infra/webhook/http_sender_test.go:92::TestHTTPDeliverySender_Send_InvalidURL`、`internal/infra/webhook/http_sender_test.go:99::TestHTTPDeliverySender_Send_LoopbackBlocked`、`internal/infra/webhook/http_sender_test.go:107::TestHTTPDeliverySender_Send_MetadataBlocked`（非法 URL、loopback、云元数据地址均被 SSRF 拦截）。
+**When** 请求 loopback、RFC1918、链路本地、云元数据、重定向/DNS rebinding，并上传超限或危险内容。
+
+**Then** 按当前出站策略拒绝非法 scheme、私网/本机/元数据和未批准重定向；DNS 解析后固定连接 IP，防止 rebinding。上传在服务端校验大小、类型、路径和可执行/脚本内容，不写越界路径；拒绝记录安全事件，外部错误不得记为成功。
+
+**需求映射**：FE-011、INFRA-001
+
+**验证锚点**：`go test ./internal/infra/webhook ./internal/transport/http/api/v1/users -run "SSRF|URL|Upload|Invalid|Loopback|Metadata" -count=1`；代理/DNS 与真实上传边界另做安全测试。
 
 ### AC-TENANT-004 跨租户写并发隔离（并发/重复子句补齐）
 
-**Given** 两个组织并发创建各自组织内相同的业务唯一键（如同名 username/slug）
-**When** 并发提交
-**Then** 各组织内各自创建成功（部分唯一索引按组织隔离，AC-DATA-005 同源），互不冲突；全局唯一键（如 WebAuthn `credentialId`）并发插入恰好一个成功、其余 409 `conflict`；任何一方在各自事务边界内读取不到对方数据（应用层谓词 + RLS 双防线，AC-TENANT-003）。
+**Given** 组织 A/B 并发创建相同业务唯一键，或全局唯一资源被并发插入。
 
-**验证锚点**：`internal/app/users/crud_test.go:923::TestCreateUser_DuplicateUsername`（同组织重复唯一冲突）；全局唯一键 `internal/app/users/webauthn_admin_test.go:578::TestFinishAdminWebAuthnRegistration_DuplicateCredentialIsAlreadyExists`；部分唯一索引声明 `contracts/schema/20_identity.yaml`（`uq_users_org_username_active`）与 `credential_id` 唯一约束；`[证据不足：当前 L4，两组织并发创建与跨租户读写并发需 L6 夹具]`。
+**When** 同时提交并读取双方结果。
+
+**Then** 组织内唯一键按 organization_id 隔离，两组织可各自成功；全局唯一键由数据库约束仲裁，恰好一个成功，其余 409 `conflict`。任一方事务内不得读到对方未提交或已提交的越权数据，跨租户写仍为 404。
+
+**需求映射**：DATA-RD-001、ORG-004
+
+**验证锚点**：真实 PG/MySQL 双租户并发夹具；静态核对 `contracts/schema/` 唯一索引与 `scripts/check-tenant-isolation.py`，未执行并发前保持待验证。
 
 ### AC-SEC-004 IP 黑白名单（SEC-001/002）
 
-**Given** 组织配置 IP 名单（Allow 与 Block 并存）
-**When** 请求命中名单
-**Then** **Allow 优先于 Block**（SEC-001）；匹配支持 CIDR/精确/范围三种方式（SEC-002）；名单外默认放行或默认拒绝的取向必须在配置中**显式声明**，不允许隐式行为；命中拒绝返回 403 `forbidden` 并审计命中规则 ID；名单变更经缓存失效后 ≤30s 生效（[observability](architecture/observability.md)）。
+**Given** 组织配置 IP Allow/Block，支持精确、CIDR 和范围匹配及默认策略。
 
-**验证锚点**：`internal/transport/http/middleware/ip_rules_pure_test.go:11::TestMatchRuleConditions_IP_EQ`、`internal/transport/http/middleware/ip_rules_pure_test.go:27::TestMatchRuleConditions_IP_CIDR`、`internal/transport/http/middleware/ip_rules_pure_test.go:51::TestMatchRuleConditions_IP_Range`（精确/CIDR/范围三种匹配）、`internal/transport/http/middleware/ip_rules_pure_test.go:165::TestIPRulesMiddleware_isIPBlocked_WhitelistPrecedence`（Allow 优先于 Block）。
+**When** 请求命中重叠规则，变更名单并跨缓存实例重放。
+
+**Then** Allow 优先于 Block；三种匹配与显式默认策略一致，命中拒绝返回 403 `forbidden` 并记录规则 ID。变更经主动失效/TTL 后生效，旧规则不得长期残留；代理来源 IP 的信任链必须按部署配置核实。
+
+**需求映射**：SEC-001、SEC-002
+
+**验证锚点**：`go test ./internal/transport/http/middleware -run "IPRules|MatchRule" -count=1`；多副本失效另做部署测试。
 
 ### AC-SEC-005 审计查询与证据导出
 
-**Given** 管理员或审计员（IGA-007 只读视角）查询审计
-**When** 按 actor/目标/时间段/组织过滤并导出
-**Then** 查询为只读，越权访问返回 403 `forbidden`；分页遵循统一列表封装（AC-API-002）；按 `request_id` 检索走 `records.request_id` 列直查（`records.request_id` 列直查，配部分索引）；导出含清单与校验和，导出操作本身写审计。
+**Given** 管理员、审计员或经授权只读角色查询审计并导出。
 
-**验证锚点**：`internal/transport/http/api/v1/records/handler.go:112`（`ExportManifest` 含清单/计数/SHA-256）、`:133`（导出落 `records.exported` 审计）；`internal/infra/postgres/records/chain_sql.go:61`（含 `request_id` 的批查列）；租户审计回归 `internal/transport/http/api/v1/records/tenant_audit_regression_test.go:133::TestCreateRecord_ActorIPUserAgentDerivedFromRequest`。
+**When** 按 actor、目标、时间、租户、request_id 过滤、分页和导出，同时尝试越权。
+
+**Then** 查询强制租户、权限和稳定分页，只读角色不能修改链；越权按 403/404 契约拒绝。导出包含清单、计数和 SHA-256 校验和，敏感字段脱敏，导出本身写审计；request_id 可检索。
+
+**需求映射**：IGA-007、INFRA-019
+
+**验证锚点**：`go test ./internal/transport/http/api/v1/records ./internal/app/risk -count=1`；真实大数据量导出另测。
 
 ### AC-AUDITCHAIN-001 审计哈希链防篡改（RISK-013，ADR-031）
 
-**Given** `records` 审计记录按链式哈希写入（每条记录含前条哈希）
-**When** 单点篡改任一记录后运行链完整性校验工具
-**Then** 校验工具发现篡改并**定位断链位置**（断点及其后续记录全部报验失败）；链构建不阻塞审计写入；链构建状态机为 `pending → chained → anchored`（异常分支 `broken`），链构建/锚定失败只重试并告警、不阻塞业务；校验工具只读、越权调用 403 `forbidden`；初始化/轮转流程可重放。
+**Given** records 按 chain_seq、prev_hash、entry_hash 追加写入，链构建/锚定任务运行。
 
-**验证锚点**：`records.chain_status` 写入即 `chained`（`internal/infra/postgres/records/sql.go::queryCreateRecord`）；锚点写入后按锚点覆盖范围推进为 `anchored`（`internal/infra/postgres/records/chain_sql.go` + `internal/platform/outbox/providers/audit/chain.go::Anchor`，锚点与状态推进同一语句）；`ChainWorker` 经 `recover.SafeGo` 启动（`internal/platform/outbox/providers/audit/chain_worker.go`）；只读校验按 `chain_seq` 定位首个断点（`internal/app/risk/service.go::VerifyAuditIntegrity`）：`internal/platform/outbox/providers/audit/chain_verify_test.go:64::TestVerifyChainRecords_DetectsTamperedEntry`、`internal/platform/outbox/providers/audit/chain_verify_test.go:75::TestVerifyChainRecords_SM3TamperLocatesSeq`、`internal/platform/outbox/providers/audit/chain_verify_test.go:86::TestVerifyChainRecords_DetectsBrokenPrevHash`、`internal/platform/outbox/providers/audit/chain_verify_test.go:96::TestVerifyChainRecords_RejectsMixedAlgorithms`。
+**When** 篡改单条 payload/hash、删除或断链后执行只读校验，并注入链任务失败。
+
+**Then** 校验定位首个断点及受影响后续序号，拒绝混合算法；链构建失败只重试告警，不阻塞业务审计写入。状态沿 pending/chained/anchored 与异常 broken 的注册状态机迁移，初始化和轮转可重放；越权校验 403。
+
+**需求映射**：DATA-AU-001、DATA-WR-001、RISK-013
+
+**验证锚点**：`go test ./internal/platform/outbox/providers/audit ./internal/app/risk ./cmd/audit-verify -count=1`；真实 PG 用隔离库执行链集成。
 
 ### AC-AUDITCHAIN-002 链锚定与 WORM 归档独立验证（RISK-013/014，ADR-031）
 
-**Given** 链头/链尾定期快照锚定于 `audit_chain_anchors`（含外部时间戳或异地存储）
-**When** 执行 WORM 归档导出
-**Then** 导出包含清单与校验和，可由**独立第三方工具**基于锚点快照离线验证（不依赖平台在线服务）；锚点与归档操作全部审计；保留期内 WORM 目标不可改写/删除。
+**Given** 链头/链尾已有锚点，WORM 或等同不可变归档环境已配置。
 
-**验证锚点**：`internal/platform/outbox/providers/audit/chain_anchor_test.go:33::TestComputeAnchorProof_DeterministicRecipe`、`:164::TestAnchor_NewTailInsertsAnchorAndAdvancesStatus`、`:181::TestAnchor_TailAlreadyAnchoredBackfillsWithoutInsert`、`:196::TestAnchor_ExternalProofIsStoredVerbatim`（锚点快照/外部证明/状态推进）；导出清单与校验和 `internal/transport/http/api/v1/records/handler.go:112`（`ExportManifest` + SHA-256）；`[证据不足：当前 L4，独立第三方离线验证工具与 WORM 保留期不可改写未发现，需确认]` → DEF-29。
+**When** 导出审计段、离线验证清单/签名/锚点，并尝试超期改写或删除。
+
+**Then** 导出包含数据、清单、校验和及必要锚点，可由独立工具离线验证，不依赖在线服务；锚定与归档操作审计。保留期内 WORM 目标不可改写/删除，未闭环链段不得因清理断链；尚无真实 WORM/第三方工具时该外部证据保持 OPEN。
+
+**需求映射**：DATA-AU-001、RISK-013
+
+**验证锚点**：`go test ./internal/platform/outbox/providers/audit -run Anchor -count=1 && go run ./cmd/audit-verify --help`；离线恢复与 WORM 需外部环境证据。
 
 ### AC-SEC-006 SBOM 与供应链门禁（STD 9.9）
 
-**Given** release 流水线
-**When** 构建制品
-**Then** 生成 SPDX JSON 格式 SBOM（Syft 固定版本，STD 9.9）并随 release 归档，依赖锁版本；SBOM 产物缺失或损坏时 release job 断言失败（扫描非阻断，但**产物完整性必须断言**）；CI 作业断言失败即阻塞合并。
+**Given** release 流水线构建发布制品。
 
-**验证锚点**：`scripts/release/generate_sbom.sh`（`SYFT_VERSION` 固定、`spdx-json` 输出、`check_sbom.py` 校验、`sha256` 归档）、`scripts/release/check_sbom.py`（缺失/损坏即非零退出）；流水线接线 `.github/workflows/release.yml`。
+**When** 生成、校验并归档 SBOM，模拟 SBOM 缺失、损坏或依赖未锁定。
 
-## 3. 协议与集成
+**Then** 按当前 release 固定工具和格式生成 SPDX JSON SBOM 与校验值，产物缺失/损坏时 release 校验失败；依赖锁定，扫描任务结果单独记录，不能把“有扫描 job”当作无漏洞证明。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：检查并执行 `scripts/release/generate_sbom.sh`、`python3 scripts/release/check_sbom.py`（按脚本参数）；真实流水线证据对应提交与制品。
+
+### AC-COV-018 WAF 与 Rule Engine 处置
+
+**Given** 已登记 IP、UA、Rate、WAF 规则及默认动作，版本和优先级明确。
+
+**When** 命中允许/阻断/限流/观察规则，测试冲突规则、伪造 UA/IP、规则更新和引擎故障。
+
+**Then** 按登记优先级执行，阻断返回对应 403/429 或协议错误且不进入 handler；规则变更校验语法、资源和租户归属，非法规则不得发布。引擎不可用按安全策略 fail-close 或受控降级并告警，不得静默关闭防护；命中、放行和规则版本审计，日志不记录敏感载荷。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：SEC-005
+
+**验证锚点**：`go test ./internal/app/rules ./internal/platform/middleware -run "WAF|Rule" -count=1`；真实 HTTP 命中、热更新与故障注入。
+
+### AC-COV-019 RADIUS 服务与计费配置
+
+**Given** RADIUS 可选功能、共享 secret、UDP 端口和认证回调已明确配置，测试用户与计费数据就绪。
+
+**When** 启动服务、执行 Access-Request/Accounting-Request、错误 secret、重放、超时和重复计费包。
+
+**Then** 仅完整接入的认证回调可接受既定身份，无本地口令或不支持用户 fail-close；计费配置、会话/记账记录与租户绑定正确，重复 Accounting 包不产生重复计费。secret 不明文回显，跨租户用户名解析使用可信组织域，认证与计费事件审计。当前主进程自启动认证边界须先核实，不得仅凭端口监听宣称完整认证可用；本次未检索到可可靠关联的专用 OPEN 编号，需在 RTM/开放项处置中核定并登记。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：SEC-006、SEC-007
+
+**验证锚点**：`go test ./internal/app/radius ./internal/app/radiusconfigs ./internal/app/radiusaccountings ./internal/infra/radius -count=1`；真实 UDP 客户端与主进程启动联调。
+
+## 4. API 列表、契约与前端治理
+
+**测试重点**：分页、排序、枚举和路由错配必须在进入业务前明确失败；前端控件必须真实驱动服务端查询。静态门禁证明调用关系，浏览器测试证明可操作与错误反馈。
 
 ### AC-API-006 分页边界与 422（4.7.1）
 
-**Given** 客户端请求任一列表端点
-**When** 携带 `page` 与/或 `pageSize`
-**Then** 同时成立以下五条：
+**Given** 客户端请求列表端点，省略或提交 page/pageSize。
 
-1. **缺省放行**：未携带这两个参数不是错误，服务端按默认值处理（`page=1`、`pageSize=20`）。
-2. **存在即必须可用**：`page`/`pageSize` 非整数、`page < 1`、`pageSize < 1`、`pageSize > 100` 一律返回 **422**，`details` 含 `{field, value, max}`——不得静默回退默认值（调用方会一直在第 1 页而不知为何）。
-3. **上界统一为 100**：OpenAPI 的 `PageSize.maximum`、规范 4.7.1 与服务端强制值三者一致，且**不得静默截断**。
-4. **LIMIT 与 OFFSET 同源**：同一页的 LIMIT 与 OFFSET 由**同一个**钳制后的页大小导出，`pageSize ∈ [1,19]` 时相邻页不得重叠。
-5. **小页如实返回**：请求 5 条不得返回 20 条（`max(pageSize, N)` 是地板不是天花板）。
+**When** 使用非整数、0、负数、超上限、小页和相邻页参数。
 
-**验证锚点**：`internal/transport/http/middleware/pagination_test.go`（页大小上限/回落/非法 422）；门禁 `python3 scripts/check-api-params.py`。
+**Then** 省略时使用服务端默认值；存在但非法或 pageSize 超过注册表/OpenAPI 上限时返回 422 与 field/value/max 等详情，不静默截断。LIMIT/OFFSET 同源且稳定排序，请求小页不得被放大，total 与过滤条件一致。
+
+**需求映射**：DATA-RD-001
+
+**验证锚点**：`go test ./internal/transport/http/middleware -run "Pagination|Page" -count=1 && python3 scripts/check-api-params.py`；逐端点契约由 OpenAPI/真实请求复核。
 
 ### AC-API-007 排序白名单、tiebreaker 与 422（4.8.1）
 
-**Given** 列表端点接收 `sortField` + `sortOrder`
-**When** 客户端请求排序
-**Then** 同时成立以下五条：
+**Given** 列表声明 sortField/sortOrder，仓储使用服务端白名单。
 
-1. **camelCase 白名单**：白名单键是 API 字段名（如 `createdAt`），映射到物理列（`created_at`）；数据库列名不得出现在 API 参数中。
-2. **非法即 422**：白名单外字段（含 snake_case 写法、敏感列、注入尝试）与 `sortOrder ∉ {asc, desc}` 一律返回 422，`details` 列出允许集合——不得回退为默认排序。
-3. **稳定排序**：任何 `ORDER BY` 末尾强制追加唯一键 tiebreaker（`ORDER BY <col> <dir>, id ASC`）。
-4. **参数真正生效**：所有**声明**了排序参数的端点其值必须进入 SQL；不得出现「handler 读取、仓储丢弃、语句硬编码」的断链。
-5. **注入免疫**：进入语句文本的只有白名单列名与 `ASC`/`DESC` 两个字面量，请求值从不进入；`sortField=username; DROP TABLE …` 之类一律被拒。
+**When** 提交合法字段、snake_case、敏感列、注入串、非法方向和重复翻页。
 
-**验证锚点**：`internal/platform/sorting/sorting_test.go:63::TestSpec_RejectsFieldsOutsideTheWhitelist`、`:42::TestSpec_AlwaysAppendsTheTiebreaker`、`:186::TestSpec_CustomTiebreaker`；SQL 列名门禁 `python3 scripts/check-sql-columns.py`。
+**Then** 仅 API camelCase 白名单映射物理列，非法字段/方向返回 422 和 allowed 集合；ORDER BY 追加唯一 id tiebreaker，声明的排序值必须进入 SQL，请求文本不能成为 SQL 片段。
+
+**需求映射**：DATA-RD-001
+
+**验证锚点**：`go test ./internal/platform/sorting -count=1 && python3 scripts/check-sql-columns.py`。
 
 ### AC-FEGOV-007 控制台发出的排序与分页取值必须在服务端值域内
 
-**Given** 控制台任一列表页向管理面发出 `sortField` / `pageSize`
-**When** 该列表页加载或用户点击表头排序、切换每页条数
-**Then** 同时成立以下四条：
+**Given** 控制台列表配置排序、分页和行选择。
 
-1. **排序值域**：发出的 `sortField` 值必须是**某个后端排序白名单**的键（后端全部排序白名单键的并集）。发 `created_at` 这类 snake_case 不是「被忽略」而是 **422**，会让**整个列表请求失败**。
-2. **可排序列受白名单约束**：列上启用 `sorter` 即意味着该列会被发往服务端；因此**只有白名单内的列**允许有 `sorter`。跨表列（如 `users` 页面的 `displayName`/`email`，实际位于 `user_profiles`）不得有 `sorter`。
-3. **分页上限**：发出的 `pageSize` 必须 ≤ `MaxPageSize`（100）。超限返回 422，不静默截断。
-4. **交互不得静默消失**：列表组件在任意行数下都必须保留其配置声明过的分页、勾选与排序能力；不得因跨越某个阈值而改渲染无法承载这些交互的替代实现且无任何提示。
+**When** 切换表头、pageSize、页数及不同数据量。
 
-**验证锚点**：`internal/platform/sorting/sorting_test.go`（白名单/tiebreaker）、`internal/transport/http/middleware/pagination_test.go`（分页边界）；门禁 `scripts/check-api-params.py`。
+**Then** 发出的 sortField 属于后端白名单，跨表/不支持列不得启用 sorter；pageSize 不超过服务端上限。任何行数下已声明的分页、勾选和排序能力不得以无提示的替代渲染消失。
+
+**需求映射**：FE-001
+
+**验证锚点**：`python3 scripts/check-ui-wiring.py && python3 scripts/check-api-params.py`；关键列表执行浏览器 E2E。
 
 ### AC-FEGOV-008 控制台调用的端点必须真实存在，422 必须可操作
 
-**Given** 控制台任一页面/页签发起请求
-**When** 请求到达管理面
-**Then** 同时成立以下三条：
+**Given** 页面或页签调用真实管理端点，服务端可能返回字段级 422。
 
-1. **无幻影端点**：控制台每个 `fetch` 路径都对应一个已注册路由；不得存在「前端调用、后端全仓无此路由」的死调用（此类缺陷表现为页面永久为空或操作恒 404，且不报错到任何门禁）。
-2. **端点语义一致**：即使路径存在，也必须与后端**语义**一致——不得把「替换全部」的语义打到「重命名单条」的端点上（这类错配返回 200 却什么也没做，比 404 更难发现）。
-3. **422 可定位**：管理面的 422 带有 `error.details`（`{field, value, max|allowed}`）时，控制台必须把它呈现为「字段 + 非法值 + 期望」的可操作提示，而不是丢弃 `details` 只显示一句散文。兼容窗口内 deprecated `error.meta` 与 `details` 同值，控制台统一经 `getErrorDetails` 读取。
+**When** 核对路由语义并提交非法值。
 
-**验证锚点**：统一错误体 `internal/transport/http/route/http_test.go`；页面请求↔路由↔字段绑定门禁 `scripts/check-ui-wiring.py`。
+**Then** 不得调用不存在的端点，也不得把整体替换、单条重命名或其他语义错配到看似成功的路由；422 details 经统一错误助手呈现字段、非法值和期望，不能只显示散文。
+
+**需求映射**：FE-001
+
+**验证锚点**：`python3 scripts/check-ui-wiring.py`；`go test ./internal/transport/http/route -count=1`；页面错误反馈用组件/E2E 测试。
 
 ### AC-API-008 枚举入参闭集与跨端取值一致（4.14.3）
 
-**Given** 任一枚举字段作为入参被提交，或作为出参被消费
-**When** 写入方向提交了一个取值，或读取方向收到一个未知取值
-**Then** 同时成立以下五条：
+**Given** 枚举作为入参或出参，运行时能力注册表可解析。
 
-1. **入参闭集**：枚举字段只接受服务端登记值集内的取值；未知值返回 **422** 且 `details` 含 `{field, value, allowed, set}`。不得静默落库、不得悄悄归一化为默认值。
-2. **空值与未知值可区分**：缺字段是 400 `invalid_argument`（调用方漏了），未知取值是 422 `unprocessable_entity`（调用方说了个不存在的东西）。两者合并会让客户端重试一个不改就不可能成功的请求。
-3. **出参开放**：服务端新增枚举值属向后兼容变更；客户端必须对未知值容错（走原始值兜底展示，不得白屏/崩溃/空单元格）。
-4. **取值集事实源是运行时注册表**：闭集的成员是**运行时可解析**的类型。静态可支持但因为密钥未配置而暂未注册的类型应当接受（「先建记录、后配密钥」是合法工作流）；**任何代码路径都不注册**的类型必须拒绝——纳入等于承诺服务端做不到的能力。
-5. **跨语言逐值一致**：控制台清单与服务端集合**双向相等**，且由阻塞门禁校验。前端多值 → 表单提交必被 422；服务端多值 → 有后端能力却没有 UI。
+**When** 提交未知值、缺字段、未注册 provider 类型，并让客户端收到新增枚举。
 
-**范围边界**：`users.status`/`userType`、`applications.status`、`organizations.status` 等业务枚举同样纳入闭集校验；通用 `providers` 表的 `(category, providerType)` 为**复合**值域（providerType 按 category 取值），按 `map[category]Set` 组织；端点/凭据来自 provider 记录的连接器类型，由工厂支持按记录构造后纳入闭集。
+**Then** 缺字段与未知值分别按 invalid_argument/422 契约区分；未知入参不得落库或静默归一化，details 含 allowed/set。运行时已注册但暂未配置密钥的合法类型应允许先建记录；前端与后端值域经门禁双向一致，客户端对未知出参容错。
 
-**验证锚点**：门禁 `python3 scripts/check-enums.py`（枚举闭集/跨端一致）；枚举命名口径 `contracts/registries/naming.yaml`（`aigateway_enums` 等）。
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`python3 scripts/check-enums.py`；相关 provider/业务枚举包单元测试。
 
 ### AC-API-009 控制台请求的方法与路径必须命中一条已声明路由
 
-**Given** 控制台任一页面发起请求
-**When** 请求到达服务端
-**Then** 同时成立以下三条：
+**Given** 控制台声明请求方法、路径形态和响应字段。
 
-1. **动词必须匹配**：请求使用的 HTTP 方法必须是该路径**已声明**的方法。方法不匹配时路由没有对应处理器，请求得不到响应——这是**硬失败**而非软失败，页面会永久空白。
-2. **路径形态一致**：`({id}/:action)` 形式的端点，id 在**路径**还是在**请求体**以服务端声明为准。例如 `orders:place` 接收的是 `CreateOrderRequest` 请求体（新建订单），不存在 `orders/{id}:place`。
-3. **响应字段真实存在**：控制台声明的字段必须来自服务端 DTO。绑定服务端从不发送的字段，会渲染为空白或**回退成看似真实的假值**。
+**When** 逐页面枚举调用并与 routes.go、DTO 对比。
 
-**验证锚点**：门禁 `scripts/check-ui-wiring.py`（页面请求↔路由声明↔字段绑定）、`scripts/check-http-methods.py`（方法与路径族）；前端路由审计 `web/src/app/router/router.tsx`。
+**Then** HTTP 方法、`:action` 位于路径或请求体的形态、路径参数和响应字段均与声明一致；不得调用未注册路由或绑定 DTO 从不发送的字段。
+
+**需求映射**：FE-001
+
+**验证锚点**：`python3 scripts/check-ui-wiring.py && python3 scripts/check-http-methods.py`。
 
 ### AC-FEGOV-010 列表页交互控件必须可达服务端
 
-**Given** 列表页渲染筛选下拉或列排序
-**When** 用户选择筛选值或点击表头
-**Then** 同时成立以下四条：
+**Given** 列表页渲染筛选、排序或服务端数据控件。
 
-1. **筛选值必须进入请求**：持有 `filterValues` 的页面必须把它交给请求（约定 `filters: filterValues`）。仅把值传给列表组件的 prop 是**不完整**的——组件只负责渲染与回传，不代为请求。
-2. **排序回调必须有可排序列**：传 `onSortChange` 的页面必须存在 `sorter:` 列。该回调只在 antd `Table.onChange` 中触发，仅对可排序列触发；无 `sorter` 时回调永不运行。
-3. **筛选键必须是后端读取的参数名**：`key` 取值须为 handler 实际读取的名称，且后端存在对应列/参数。无支撑的筛选项应移除，不得保留为「看着能用、实际无效」的控件。
-4. **不得补一个无效的控件**：后端尚未登记 `sorting.Spec` 白名单时，**不得**加 `sorter: true`——服务端不解析 `sortField` 时点击表头只会造出新的静默无效。
-5. **服务端排序**：列表排序一律由服务端完成（模块登记 `sorting.Spec` 白名单 + SQL `{ORDER_BY}` 槽位）；仅对当前页生效的客户端排序不满足本条。
+**When** 选择筛选值、点击排序并检查请求和结果。
 
-**验证锚点**：门禁 `scripts/check-ui-wiring.py`（客户端过滤白名单 `CLIENT_SIDE_FILTER`）与 `scripts/check-http-methods.py`（方法/路径族）。
+**Then** 筛选值实际进入请求，key 为 handler 读取且后端支持的参数；onSortChange 只用于真实可排序列，无 sorting.Spec 不得假启用。排序由服务端完成，不能只对当前页排序；无效控件应移除。
+
+**需求映射**：FE-001
+
+**验证锚点**：`python3 scripts/check-ui-wiring.py && python3 scripts/check-http-methods.py`；浏览器验证请求参数与刷新结果。
 
 ### AC-API-010 控制台请求的助手族必须与路径族匹配
 
-**Given** 控制台任一层（`shared/api/iam/*` 或 `shared/lib/*`）发起请求
-**When** 请求的响应被解析
-**Then** 同时成立以下三条：
+**Given** 控制台使用 request/requestEnvelope/requestJson 或文档面 helper。
 
-1. **响应形态必须与 helper 匹配**：`request`/`requestEnvelope`/`requestJson` 只解析 casdoor 的 `{status, msg, data, data2}` 信封，**不得**指向 `v1` 文档面——v1 返回裸文档，`responseEnvelopeSchema` 要求 `status: z.string()`，解析在拿到路由之前就必然抛错。反向地，`requestDocumentJson` 只解析裸文档，不得指向遗留 `/api/*` 信封面。
-2. **句柄不得绕过门禁**：新增请求所使用的 helper 必须已被 `check-http-methods.py` 的助手族覆盖（名字含动词或选项含动词），否则该请求不受任何方法与路径检查。
-3. **不得指向未注册路由**：路径必须命中 `routes.go` 已声明的 `(Method, Pattern)`。
+**When** 解析成功/错误响应并扫描新增请求封装。
 
-**验证锚点**：门禁 `python3 scripts/check-http-methods.py`（`PATH_WRAPPERS` 含 `withOrganization`/`withQuery`/`withOrgQuery`）；前端请求封装 `web/src/shared/api/http.ts`。
+**Then** 遗留信封面与裸文档面 helper 不得混用；新增 helper 必须纳入方法/路径门禁，所有路径命中已声明路由。响应 schema 不匹配必须显式失败，不得把解析异常伪装成空数据。
+
+**需求映射**：FE-001
+
+**验证锚点**：`python3 scripts/check-http-methods.py`；`pnpm --dir web test --run` 中 HTTP client 用例。
 
 ### AC-API-011 数据访问调用的参数个数必须等于语句绑定
 
-**Given** 仓储执行一条 SQL
-**When** 语句被绑定参数
-**Then** 同时成立以下三条：
+**Given** 仓储 SQL 含位置参数，列表同时查询行和 COUNT。
 
-1. **个数必须相等**：调用点传的参数个数必须等于语句绑定的最大 `$N`。不足时 pgx 在运行期拒绝（`wrong number of parameters`），**并且 `PREPARE` 不会失败**——`PREPARE` 看不到调用点，故这一缺陷在语句级门禁下完全隐形。
-2. **无绑定即不传参**：语句不含 `$N` 时必须不传任何参数（pgx 同样拒绝多余参数）。
-3. **增删谓词必须同步调用点**：给语句增加 `$N` 时，list 与 COUNT **两条**语句及**两个**调用点必须同批更新——COUNT 在行扫描后无条件执行，漏改即整个列表接口失败。
-4. **分页边界只能有一个入口**：page size 的上限/回落属于 `shared.ClampPageSize`，偏移属于 `shared.PageOffset`；**包内不得再定义接收 page size 的函数**。
+**When** 静态扫描并在真实重建 schema 上 PREPARE，覆盖无参数、增删占位符和分页。
 
-**验证锚点**：门禁 `python3 scripts/check-sql-args.py`（SQL 占位符↔参数个数）、`python3 scripts/check-sql-runtime.py`（真实库 PREPARE 全量回放）；分页入口 `internal/transport/http/middleware/pagination.go`。
+**Then** 调用参数数量与绑定完全一致，无占位符不得传参；修改筛选占位符时列表与 COUNT 同步。page size 上限和 offset 只由共享入口计算，真实库 PREPARE 能发现类型、歧义和缺列。
+
+**需求映射**：DB-REQ-005
+
+**验证锚点**：`python3 scripts/check-sql-args.py`；隔离 scratch 库执行 `SQL_CHECK_DSN=<新建隔离库> REQUIRE_SQL_RUNTIME_CHECK=1 python3 scripts/check-sql-runtime.py`，禁止指向开发库。
 
 ### AC-FEGOV-011 筛选下拉的键必须是后端读取的参数
 
-**Given** 列表页渲染筛选下拉
-**When** 用户选择筛选值并发出请求
-**Then** 同时成立以下三条：
+**Given** 列表筛选下拉使用 filters 条目。
 
-1. **键名必须是后端参数名**：`filters` 条目的 `key` 是**查询参数名**，必须被某个 handler 读取。键名错（如五张表都无 `status` 列却发 `status=enabled`）时下拉渲染、转发、无效。
-2. **值必须符合参数类型**：布尔参数的取值是 `"true"`/`"false"`，不是 `"enabled"`/`"disabled"`。
-3. **控件必须有后端支撑**：键对应的列不存在且后端无该参数时**移除控件**，不得保留为「看着能用、实际无效」。
+**When** 选择值并检查 query key、值类型和后端行为。
 
-**验证锚点**：门禁 `scripts/check-ui-wiring.py`（允许的客户端过滤白名单之外的键必须由服务端读取）与 `scripts/check-api-params.py`。
+**Then** key 必须是后端实际读取的查询参数，布尔等类型使用服务端接受的表示；不存在列或无 handler 支撑的控件不得保留为无效装饰。
+
+**需求映射**：FE-001
+
+**验证锚点**：`python3 scripts/check-ui-wiring.py && python3 scripts/check-api-params.py`；浏览器逐项选择并核对请求与结果。
+
+## 5. 外部协议与目录集成
+
+**测试重点**：签名、issuer/audience、时效、重放、state 和租户映射必须同时校验；真实 IdP、KDC、LDAP、SCIM 对端与官方协议套件单独取证，不能由 mock 成功替代。
 
 ### AC-PROTO-001 SAML
 
-**Given** SAML 请求签名、Issuer、Audience 和时间窗口有效
-**When** 处理 ACS/SLO
-**Then** 完成会话联动和审计；签名错误、重放和过期请求被拒绝：AuthnRequest ID 与 Assertion ID 入**共享重放缓存**（Redis，TTL = NotOnOrAfter 窗口 + 5min，[saml](design/auth/saml.md)），时间窗口容忍 ±60s（15.3.6），重复 ID 拒绝并审计。
+**Given** SAML IdP/SP 的签名、Issuer、Audience、时间窗和 RelayState 配置有效。
 
-**验证锚点**：`internal/infra/idp/saml_sp_security_test.go:204::TestSAMLProvider_AcceptsValidResponse`、`internal/infra/idp/saml_sp_security_test.go:283::TestSAMLProvider_RejectsReplayedResponse`（重放拒绝）、`internal/infra/idp/saml_sp_security_test.go:261::TestSAMLProvider_RejectsExpiredAssertion`、`internal/infra/idp/saml_sp_security_test.go:234::TestSAMLProvider_RejectsWrongAudience`、`internal/infra/idp/saml_sp_security_test.go:225::TestSAMLProvider_RejectsUnsignedResponse`。
+**When** 处理 ACS/SLO，并重放 AuthnRequest/Assertion ID、篡改签名或使用过期断言。
+
+**Then** 合法请求完成会话联动、注销和审计；无效签名、错误 audience/issuer、过期及重放被拒绝。请求与断言 ID 的共享重放缓存 TTL 和时钟容忍按当前 SAML 契约，重复 ID 不建立会话并写安全审计。 IdP/SP metadata 的实体 ID、证书、ACS/SLO 绑定与实际配置一致，签名证书轮换按 metadata 契约验证。
+
+**需求映射**：AUTH-034、AUTH-036、AUTH-038、AUTH-076、AUTH-037
+
+**验证锚点**：`go test ./internal/infra/saml ./internal/infra/idp ./internal/app/auth -run "SAML|Saml" -count=1`；真实 IdP 互操作另测。
 
 ### AC-PROTO-002 SCIM
 
-**Given** SCIM 客户端已认证且字段通过白名单
-**When** 创建或更新 User
-**Then** 返回 SCIM 标准资源；重复请求幂等或返回 409 + `scimType=uniqueness`（RFC 7644 §3.7.3，[scim](design/protocol/scim.md)），不产生重复用户。
+**Given** SCIM 客户端已通过 Bearer 认证，User 字段和过滤器经白名单。
 
-**验证锚点**：`internal/app/scim/service_uow_extra_test.go:18::TestService_CreateUser_Success`、`:41::TestService_CreateUser_Duplicate`；SCIM 状态码映射 `internal/transport/http/api/v1/scim/chi_test.go:74::TestScimStatusCodeFromError`；`[证据不足：当前 L4，响应体 `scimType` 仅在结构体声明未见赋值，重复请求的 `scimType=uniqueness` 需补实现 → DEF-30]`。
+**When** 创建/更新 User，重复相同请求或制造唯一冲突。
+
+**Then** 成功返回 SCIM 标准资源；重复请求按幂等语义返回既有结果或 409 `uniqueness`，不得产生重复用户。全族端点不得匿名暴露，错误体、media type 和 scimType 按 RFC 7644 与 AC-PROTO-006。
+
+**需求映射**：AUTH-072
+
+**验证锚点**：`go test ./internal/app/scim ./internal/transport/http/api/v1/scim -count=1`；真实 IdP 供给另联调。
 
 ### AC-PROTO-003 LDAP/Kerberos
 
-**Given** 外部目录不可达、超时或字段映射异常
-**When** 执行认证/同步
-**Then** 认证失败返回 401 `unauthorized`、目录不可达/超时返回 503 `unavailable`（C.1，依赖类），附同步报告；不绕过本地权限，不写入未验证字段。
+**Given** LDAP/Kerberos 外部目录或 KDC 已配置，可能不可达、超时或返回异常映射。
 
-**验证锚点**：LDAP 登录/会话撤销 `internal/app/auth/session_rotation_revoke_test.go:199::TestLoginWithLDAP_RevokePreviousSessionFails_RollsBackRotation`；LDAP 客户端 `internal/infra/ldap/client_test.go:7::TestLDAPURL`；Kerberos `internal/infra/kerberos/authenticator_test.go:7::TestParseAuthorizationHeader`、`:44::TestNewAuthenticator`；`[证据不足：目录不可达→503 与同步报告需 L6 夹具]`。
+**When** 执行登录、目录同步和故障注入。
 
-### AC-PROTO-004 CAS 代理票据（[saml](design/auth/saml.md)）
+**Then** 凭据无效返回 401；目录不可达/超时按依赖错误返回 503 `unavailable` 并保留同步失败报告，不绕过本地授权、不写入未验证属性。Kerberos 未完成密码学验证时不得把字符串解析当作认证成功；真实 KDC/LDAP 互操作是独立前置证据。 LDAP 用户预览必须区分远端存在、本地存在和映射冲突，且不落未验证属性或明文 bind secret。
 
-**Given** SP 携 `pgtUrl` 调用 serviceValidate
-**When** ST 验证通过
-**Then** 响应 `<cas:proxyGrantingTicket>` 元素返回 **PGTIOU**（非 PGT 本体），随后 IdP 向 `pgtUrl` 回调投递 `pgtId=PGT-xxx&pgtIou=PGTIOU-xxx`（HTTPS，SSRF 出口管控适用 AC-SEC-003），SP 以 PGTIOU 建立 PGT 映射；回调失败返回 `INVALID_PROXY_CALLBACK`（15.4.5）；票据 TTL 与一次性：ST/PT **5 分钟**、PGT 30 分钟、全部一次性消费；TGT/TGC/PGTIOU 落库（`cas_tickets`）。
+**需求映射**：AUTH-073、INFRA-012、INFRA-014、INFRA-013
 
-**验证锚点**：`internal/app/auth/cas_test.go:386::TestCASServiceValidate_MissingTicket`、`:426::TestCASServiceValidate_InvalidTicket`、`:456::TestCAS_GenerateTicketID`；pgtUrl 出站 SSRF 管控沿用 AC-SEC-003 锚点（webhook sender loopback/metadata 拦截）；`[证据不足：PGTIOU 回调/PT/PGT TTL/落库需 L6]`。
+**验证锚点**：`go test ./internal/infra/ldap ./internal/infra/kerberos ./internal/app/auth -run "LDAP|Kerberos|Session" -count=1`；网络故障与真实 KDC/LDAP 需联调环境。
 
-### AC-PROTO-005 SAML SP 侧断言校验细化（[saml](design/auth/saml.md)）
+### AC-PROTO-004 CAS 代理票据（[saml](../docs/design/auth/authentication.md)）
 
-**Given** SP 收到 SAML Response 并处理 ACS
-**When** 执行断言校验
-**Then** 断言签名（证书链/算法白名单）验证通过；`(issuer, assertionID)` 入共享重放缓存（Redis，TTL = NotOnOrAfter 窗口 + 5min），重复断言拒绝并审计；NotBefore/NotOnOrAfter 容忍 ±60s（15.3.6）；XML Signature Wrapping（XSW）典型攻击用例全部被拒（15.3.5）。
+**Given** SP 携带已登记的 pgtUrl，ST 验证通过。
 
-**验证锚点**：`internal/infra/saml/response_test.go:207::TestValidateSAMLResponse_RejectsTamperedAssertion`、`:227::TestValidateSAMLResponse_RejectsReplay`、`:284::TestValidateSAMLResponse_RejectsExpiredAssertion`、`:313::TestMemoryReplayStore_Reserve`；ACS 侧 `internal/app/auth/saml_sp_acs_test.go:191::TestCompleteSAMLSocialLogin_RejectsReplayedState`、`:239::TestCompleteSAMLSocialLogin_RejectsInvalidSignature`。
+**When** 执行 serviceValidate、PGT 回调、重放 ST/PT/PGT 和回调失败。
 
-### AC-PROTO-006 SCIM 入站同步与 scimType 错误体（[scim](design/protocol/scim.md)）
+**Then** 验证响应只向 SP 返回 PGTIOU 而非 PGT 本体；IdP 通过受 SSRF 管控的 HTTPS 回调投递 pgtId/pgtIou，SP 据此建立映射。回调失败返回 `INVALID_PROXY_CALLBACK`；ST/PT/PGT/PGTIOU 的 TTL、一次性消费和持久化按 CAS 契约，重放不得再次出票。
 
-**Given** SCIM 客户端执行入站同步（30.4 作业）
-**When** 创建/更新/删除资源或执行 filter 查询
-**Then** filter 语法错误返回 400 `scimType=invalidFilter`（非法字符不得静默跳过，30.3.1）；count 超上限返回 400 `scimType=tooMany`（不得静默 clamp）；唯一冲突返回 409 `scimType=uniqueness`；错误体 `schemas=["urn:ietf:params:scim:api:messages:2.0:Error"]`/`detail`/`status` 与 `scimType` 七码符合 30.3.7；入站作业幂等（重复同步不产生重复用户），下游 409 记死信并映射冲突原因、不自动改写（30.5 冲突解决）。
+**需求映射**：AUTH-039、AUTH-040
 
-**验证锚点**：`internal/app/scim/service_uow_extra_test.go:41::TestService_CreateUser_Duplicate`（重复创建冲突）、`:18::TestService_CreateUser_Success`；错误体 `internal/transport/http/route/oauth_error_test.go:157::TestWriteSCIMError_EnvelopeAndMediaType`；`[证据不足：当前 L4，invalidFilter/tooMany/七码 scimType 未见赋值 → DEF-30]`。
+**验证锚点**：`go test ./internal/app/auth -run CAS -count=1`；真实 CAS 客户端、PGT 回调和 TTL/并发需端到端夹具。
 
-## 4. 数据、异步和运维
+### AC-PROTO-005 SAML SP 侧断言校验细化（[saml](../docs/design/auth/authentication.md)）
+
+**Given** SP 收到 SAML Response，证书链、算法、issuer/audience 和元数据已配置。
+
+**When** 执行 ACS，提交篡改断言、重放、过期、错误 audience 和 XSW 变体。
+
+**Then** 断言签名与证书/算法白名单通过，时间窗按当前契约；`(issuer, assertionID)` 重放记录共享且重复拒绝。典型 XML Signature Wrapping 全部失败，拒绝写审计，不建立会话。
+
+**需求映射**：AUTH-035、AUTH-038、AUTH-095
+
+**验证锚点**：`go test ./internal/infra/saml ./internal/app/auth -run "ValidateSAML|SAML" -count=1`；官方套件/真实 IdP 另行验证。
+
+### AC-PROTO-006 SCIM 入站同步与 scimType 错误体（[scim](../docs/design/protocol/protocols.md)）
+
+**Given** SCIM 入站同步执行 filter、分页、创建、更新和删除。
+
+**When** 提交非法 filter、超上限 count、唯一冲突、重复同步和下游 409。
+
+**Then** invalidFilter、tooMany、uniqueness 等分别返回对应 400/409 和登记的 scimType，不得静默忽略非法字符或 clamp 超限 count；Error schema/detail/status 完整。重复同步不产生重复主体，下游冲突进入死信/原因映射且不得自动改写外部数据。
+
+**需求映射**：AUTH-072
+
+**验证锚点**：`go test ./internal/app/scim ./internal/transport/http/api/v1/scim ./internal/transport/http/route -run "SCIM|Scim" -count=1`；filter/错误码覆盖须按 RFC 用例逐项核对。
+
+### AC-COV-012 多后端存储 Provider 与秘密边界
+
+**Given** 存储 Provider 类型、桶/端点、凭据和租户前缀已按适配器注册。
+
+**When** 测试连接、上传/下载/删除对象，注入超时、鉴权失败、路径穿越和重复对象键。
+
+**Then** 仅已登记适配器和校验后的对象键可用，读写限制在租户前缀/授权桶，禁止 `../` 逃逸、未授权公开 URL 和任意本地路径。重复上传按内容哈希/版本策略幂等，删除失败不报告成功；超时和外部 5xx 受控返回，secret 加密、脱敏且不入日志，配置、轮换和删除审计。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：PROV-005
+
+**验证锚点**：`go test ./internal/app/providers ./internal/infra/storage -count=1`；每个实际支持的后端使用隔离桶联调。
+
+### AC-COV-013 SCIM 出站连接器与定期调和
+
+**Given** 下游 SCIM 连接器、凭证、事件订阅、字段映射和同步范围已配置。
+
+**When** 创建/更新/删除下游用户组，重复投递、局部失败、分页漂移、远端冲突，并执行 dry-run/一键修复。
+
+**Then** 变更经 Outbox/Worker 统一投递并按连接器、外部 ID 幂等；超时、429、5xx 按注册退避重试，未知结果经查询/调和确认，不盲目重复创建。定期 diff 区分缺失、多余、漂移和冲突，报告逐对象结果；修复需授权、审计且可重复执行，下游 409 不自动改写本地权威数据。真实厂商分页/删除语义逐端验证。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：PROV-010、PROV-011
+
+**验证锚点**：`go test ./internal/app/scim ./cmd/scim-reconcile -count=1`；合成 SCIM 下游或厂商沙箱验证、调和与重复执行。
+
+### AC-COV-015 数据库同步器与 LDAP 预览
+
+**Given** 数据库/LDAP 同步器配置、只读账号、字段映射和租户归属已建立。
+
+**When** 创建、修改、删除、测试连接、运行同步、预览远端用户，并注入分页中断、重复外部 ID 和目录不可用。
+
+**Then** 配置与连接测试需要管理权限且 secret 脱敏；预览区分远端存在、本地存在、映射冲突和将执行动作，不直接写入未确认字段。同步以稳定外部 ID/游标和锁保证可续跑，重复运行不重复建号或扩权，失败可重试并报告错误。跨租户配置/预览 404，目录不可用按依赖错误处理并审计；MySQL 不支持的调度能力须明确 503/跳过而非 panic。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：INFRA-011、INFRA-013
+
+**验证锚点**：`go test ./internal/app/syncers ./internal/app/ldapsync ./internal/app/ldaps -count=1`；真实测试数据库/OpenLDAP 同步与故障恢复。
+
+### AC-COV-017 验证记录查询与敏感信息保护
+
+**Given** 存在登录、绑定、找回和 MFA 等验证记录，调用者具备查询权限。
+
+**When** 按时间、接收方、用途、结果和 request ID 过滤、分页、导出，并尝试跨租户查询。
+
+**Then** 只返回授权租户和用途范围的记录，分页稳定且过滤进入 SQL；验证码、哈希、密钥和原始报文不得回显，联系方式脱敏。越权返回 403/404，导出含清单/校验和并审计；存储故障不返回伪造空页，重复查询无副作用。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：INFRA-020
+
+**验证锚点**：`go test ./internal/app/verifications -count=1`；隔离库租户、脱敏、导出和 HTTP 权限测试。
+
+## 6. 数据一致性、迁移与异步投递
+
+**测试重点**：先在隔离库证明迁移、约束、RLS 和 SQL 可执行，再证明业务/审计/Outbox 原子性及 worker 崩溃恢复；生成文件零差异不等于真实数据库通过。
 
 ### AC-DATA-001 乐观锁
 
-**Given** 同一资源 revision 为 1
-**When** 两个并发更新同时提交
-**Then** 一个更新成功，另一个返回 412 `precondition_failed` 并在 `error.meta.revision` 携带当前 `revision`，不得静默覆盖；写入前已按租户读取到对象的版本预检与 CAS 零行后的同事务探测均适用。行消失或跨租户仍为 404；同一 UPDATE 还包含状态、额度、过期、单次消费等业务谓词时，零行按业务冲突返回 409 或既有明确业务码，不得伪装成纯版本冲突；唯一约束等非版本冲突仍为 409。
+**Given** 资源声明 revision，调用方取得版本并可能同时改变业务状态。
 
-**验证锚点**：`internal/app/subscriptions/service_test.go::TestPatchSubscription_RevisionMismatch`、`internal/app/coupons/service_test.go::TestService_PatchCoupon_RevisionMismatch`、`internal/app/orders/service_test.go::TestService_PatchOrder_RevisionMismatch`（revision 冲突→412 且 Meta.revision 为当前版本）；双方言零行分类 helper `internal/infra/postgres/shared/optimistic_lock.go`、`internal/infra/mysql/shared/optimistic_lock.go`；错误码契约 `contracts/registries/errors.yaml` 与 `internal/platform/errors/errors.go`。
+**When** 两个请求基于同一 revision 并发更新，或使用过期 If-Match。
+
+**Then** 恰好一个成功，其余 412 `precondition_failed` 且 details/meta 带当前 revision；行消失或跨租户仍 404。零行若由状态、额度、过期或单次消费谓词导致，则映射为 409 或既有明确业务码；唯一冲突仍为 409，不得统一伪装为版本冲突。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/app/orders ./internal/app/subscriptions ./internal/app/coupons -run Revision -count=1`；真实双方言并发需隔离库。
 
 ### AC-DATA-002 迁移
 
-**Given** 生产 `AUTO_MIGRATE=false`
-**When** 发布包含数据库变更的新版本
-**Then** 迁移独立执行、先备份、可观测、可前滚，失败时不破坏旧版本读取。
+**Given** 生产显式关闭自动迁移，新版本含数据库变更。
 
-**验证锚点**：`docs/operations/deployment.md`（迁移 Job/备份/观察窗口/回滚）；门禁 `bash scripts/check-migrations.sh`（迁移链完整性/幂等）。
+**When** 备份后独立执行迁移 Job，观察、前滚并验证旧版本读取。
+
+**Then** 迁移按批准顺序执行且可观测，失败不破坏旧版本兼容和备份恢复；服务默认不自动迁移/播种。迁移时长、锁和失败恢复须在隔离演练记录，不能仅以脚本退出 0 宣称生产安全。
+
+**需求映射**：DB-REQ-005
+
+**验证锚点**：`bash scripts/check-migrations.sh`；`go run ./cmd/migrate status`（目标隔离库）及部署/回滚演练。
 
 ### AC-DATA-003 数据库设计规范门禁
 
-**Given** 以声明式 Schema 为唯一结构源（ADR-022，收敛条件见其出口条件），且 `internal/bootstrap/schema_sql/` 下为 DDL 的嵌入副本
-**When** 提交包含 DDL 变更的改动并执行 `bash scripts/check-db-conventions.sh`
-**Then** 全部 9 项检查通过：(1) 无 `DROP SCHEMA/TABLE/INDEX` 与 `TRUNCATE`；(2) 无 `uk_`/`gateway_*`/`iam` 等遗留命名；(3) 所有 `CREATE` 带 `IF NOT EXISTS`；(4) 所有含 `updated_at` 的表定义 `revision BIGINT NOT NULL DEFAULT 1`；(5) 唯一约束/索引使用 `uq_`、普通索引用 `idx_`、检查约束用 `ck_`，表级 `UNIQUE` 已显式命名；(6) 无重复索引名；(7) `db/postgresql/` 与 `internal/bootstrap/schema_sql/` SHA-256 逐字节一致；(8) 无 FK 前向引用（内联 `REFERENCES` 的被引用表不得晚于引用点创建）；(9) 定点数列均为 `DECIMAL(19,4)`、币种列均为 `VARCHAR(3)`；任一失败则门禁返回非零。
+**Given** 声明式 Schema 为唯一结构源，嵌入 DDL 是其生成副本。
 
-**验证锚点**：`bash scripts/check-db-conventions.sh`（9 项规范化检查，含命名/IF NOT EXISTS/revision/定点数/币种）；生成物与镜像一致性由 `${(8)}` 项内建 SHA-256 比对覆盖。
+**When** 提交 DDL 变更并执行数据库约定检查。
+
+**Then** 命名、禁止危险 SQL、IF NOT EXISTS、revision、索引/约束前缀、重复索引、FK 顺序、金额/币种类型及嵌入镜像一致性等当前检查全部通过；任一违规非零退出。具体检查项以脚本现行版本为准，不为迎合旧九项叙述绕过新增门禁。
+
+**需求映射**：DB-REQ-005
+
+**验证锚点**：`bash scripts/check-db-conventions.sh`。
 
 ### AC-DATA-004 幂等重放
 
-**Given** 一个空的 `guliangiam` schema（通过 `scripts/dev/reset_schema.sql` 创建）
-**When** 执行 `ALLOW_SCHEMA_RESET=1 DATABASE_URL=... bash scripts/dev/validate_schema_replay.sh`（squash 后内部按序执行 `reset_schema`、`V1-pass1`、`V1-pass2`、`Seed-V1-pass1`、`Seed-V1-pass2`，均带 `-v ON_ERROR_STOP=1`）
-**Then** 五次执行均退出 0，且脚本内置的 8 项断言全部通过：7 项结构断言（无非 `DECIMAL(19,4)` 定点数列、无非 `VARCHAR(3)` 币种列、无非 `TIMESTAMPTZ` 时间列、无缺主键表、主键无数据库函数默认值（UUIDv7 由应用层生成）、三个软删除部分唯一索引齐备、两个前向引用 FK 已补全）+ 1 项 UPSERT 仲裁目标可解析性断言（扫描全部 Go 仓储与 V2 种子中的 `ON CONFLICT`，逐个校验库内存在列集合一致的唯一约束/索引，且谓词有无一致）。
+**Given** 使用新建隔离 schema 和具备重置权限的维护 DSN。
 
-**验证锚点**：`bash scripts/dev/validate_schema_replay.sh`（reset + 两次 V1 + 种子重放 + 8 项断言）；`scripts/dev/reset_schema.sql`。
+**When** 按验证脚本重放 reset、V1 两遍及种子两遍并执行结构/UPSERT 断言。
+
+**Then** 各阶段幂等退出 0，主键无数据库 UUID 默认、金额/时间/币种类型、软删除部分唯一索引、FK 与全部 ON CONFLICT 仲裁目标等断言通过。不得对开发库或共享库执行重置。
+
+**需求映射**：DB-REQ-005
+
+**验证锚点**：`ALLOW_SCHEMA_RESET=1 DATABASE_URL=<新建隔离维护 DSN> bash scripts/dev/validate_schema_replay.sh`；完整输出和数据库标识入测试报告。
 
 ### AC-DATA-005 软删除下的业务唯一性
 
-**Given** 组织 `A` 下已存在用户 `alice` 并被软删除（`deleted_at IS NOT NULL`）
-**When** 在同一组织再次创建用户名 `alice`
-**Then** 创建成功；而组织 `A` 下存在未删除的 `alice` 时重复创建返回唯一冲突（由 `uq_users_org_username_active` 部分唯一索引保证）。`organizations.slug` 与 `sites.host` 同规则。
+**Given** 组织内同名资源存在未删除或已软删除记录。
 
-**验证锚点**：声明源 `contracts/schema/20_identity.yaml`（`uq_users_org_username_active` 等部分唯一索引）；`bash scripts/check-db-conventions.sh` 对部分唯一索引齐备性的断言。
+**When** 创建同名 username、organization slug 或 site host。
+
+**Then** 活动记录冲突由部分唯一索引拒绝；软删除后允许按当前业务规则重建，不发生意外复活或全局误伤。跨组织同名互不影响，唯一条件与 deleted_at 语义一致。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：核对 `contracts/schema/` 对应部分唯一索引；`bash scripts/check-db-conventions.sh`，并在隔离 PG/MySQL 执行活动/删除/重建用例。
 
 ### AC-WEBHOOK-001 投递
 
-**Given** Webhook 目标不可达
-**When** 触发事件
-**Then** 使用幂等键和指数退避重试：退避 `2^n 秒、上限 300s、±20% 抖动`（[outbox](design/infrastructure/outbox.md)）；最大尝试次数 **见 `generated/outbox-registry.md`，值为 12**（Outbox Worker 唯一权威口径，DDL 默认、Worker 配置、AC 均以此为准）；超过上限进入死信（`dead` 行数 >0 即告警）；4xx（除 408/429）不重试、410 直接 `dead`（25.6 状态码分类）；人工重放按 `event_id` 去重（作用域 `(aggregate_type, aggregate_id, event_type)`，去重记录 TTL 7d），不会重复产生不可逆副作用。
+**Given** Webhook 订阅已配置，目标出现 5xx、408/429、其他 4xx、410 或超时。
 
-**验证锚点**：退避与上限 `internal/platform/outbox/outbox_test.go:118::TestBackoffDuration`；状态码分类（DEF-28）`internal/app/webhooks/delivery_outbox_test.go:168::TestDeliveryOutbox_NonRetryableStatus_FinalizesFailed`、`:184::TestDeliveryOutbox_RetryableStatus_RecordsAttempt`；重放幂等 `internal/app/webhooks/domain_outbox_test.go:105::TestDomainEventOutboxHandler_ReplayIsIdempotent`、`internal/app/webhooks/service_test.go:541::TestService_ReplayWebhookEvent`、`internal/app/webhooks/delivery_outbox_test.go:85::TestDeliveryOutbox_ReplayHeadersEventID_MapsToLedger`。
+**When** 触发事件并观察重试、死信、告警和人工重放。
 
-### AC-WEBHOOK-002 签名头与防重放（[outbox](design/infrastructure/outbox.md)）
+**Then** 按 `outbox.yaml` 的退避、抖动、最大次数和状态分类处理；不可重试 4xx/410 不做无意义重试，超限 dead 并告警。人工重放按事件/聚合去重，不产生重复不可逆副作用。 每个 event 的待投递、重试、dead、成功和重放历史可追踪；自定义 ContentType/body 仅接受登记字段和安全模板，签名针对实际发送字节，重放仍按 event_id 去重。
 
-**Given** 订阅方收到 Webhook 投递
-**When** 校验签名头
-**Then** 签名头为 `GuliangIAM-Signature: t=<unix_sec>,v1=<hex_hmac_sha256(t + '.' + body)>`（密钥为解密后的 `webhooks.secret`，INFRA-003）；接收侧校验 `|now - t| ≤ 300s`（**±5min 防重放窗**）且 `(t, v1)` 首次出现，窗外或重复 `(t,v1)` 一律拒绝。
+**需求映射**：INFRA-001、INFRA-004、INFRA-005、INFRA-006、INFRA-021
 
-**验证锚点**：签名头契约 `internal/infra/webhook/http_sender_test.go:118::TestHTTPDeliverySender_SignatureContract`；头构造 `internal/app/webhooks/delivery_outbox_test.go:66::TestDeliveryOutbox_Success_MarksLedgerDelivered`、`:269::TestDeliveryOutbox_CustomBodyAndHeaders`；`[证据不足：接收侧 ±300s 窗口与 (t,v1) 首次出现校验在订阅方，平台侧仅生成签名，需对端夹具确认]`。
+**验证锚点**：`go test ./internal/platform/outbox ./internal/app/webhooks -count=1`；真实接收端验证状态码、超时与重放。
 
-### AC-OUTBOX-001 事务性 Outbox 与 Worker 可靠投递（ADR-008，[outbox](design/infrastructure/outbox.md)）
+### AC-WEBHOOK-002 签名头与防重放（[outbox](../docs/design/infrastructure/platform.md)）
 
-**Given** 任一需要异步外发的业务写操作（Webhook/邮件/短信/SCIM 出站/计量等）
-**When** 业务事务提交
-**Then** 事件与业务事实在**同一事务**写入 `outbox`；Worker 以至少一次语义投递，失败按指数退避重试（`2^n 秒、上限 300s、±20% 抖动`），超过 `max_attempts`（默认 12）进入死信并告警；状态迁移与租约回收语义符合 AC-EVENT-001 状态表。
+**Given** 订阅方取得 webhook secret 并收到带时间戳的签名头。
 
-**验证锚点**：`internal/platform/outbox/outbox_test.go:46::TestTryTransition_Legal`、`:81::TestTryTransition_Illegal`（状态机合法/非法迁移）、`:118::TestBackoffDuration`（指数退避上限）；`internal/platform/outbox/worker_test.go:140::TestWorker_Success`、`:212::TestWorker_MaxRetries_GoDead`（超过 max_attempts 死信）；配置口径 `contracts/registries/outbox.yaml`。
+**When** 篡改 body/t、重放 `(t,v1)`、使用窗外时间和错误密钥。
+
+**Then** 平台按登记的 `GuliangIAM-Signature` 契约生成 HMAC；接收侧应校验时间窗和 `(t,v1)` 首次出现，拒绝篡改、过期和重放。平台只负责生成时，接收端验证须由订阅方夹具或联调提供，不能声称平台已替第三方完成。
+
+**需求映射**：INFRA-001、INFRA-003
+
+**验证锚点**：`go test ./internal/infra/webhook ./internal/app/webhooks -run Signature -count=1`；接收侧窗口/重放需外部对端证据。
+
+### AC-OUTBOX-001 事务性 Outbox 与 Worker 可靠投递（ADR-008，[outbox](../docs/design/infrastructure/platform.md)）
+
+**Given** 业务写操作已明确接入 Outbox，需要异步外发。
+
+**When** 提交业务事务并在 worker 成功、失败、重试、超限和租约回收场景检查。
+
+**Then** 业务事实与 outbox 在同一事务写入；至少一次投递下按注册退避和 max_attempts 重试，超限 dead、告警并可人工处置。未接入路径不得由本 AC 推定全覆盖，须按域列清单。
+
+**需求映射**：DATA-AS-001、DATA-WR-001、INFRA-002
+
+**验证锚点**：`go test ./internal/platform/outbox ./internal/platform/auditoutbox -count=1`；真实 PG 验证 SKIP LOCKED、租约和事务回滚。
 
 ### AC-OUTBOX-002 请求路径无同步外部调用（ADR-008）
 
-**Given** 任一 API 请求处理路径（认证/管理/协议面）
-**When** 请求触发邮件、短信、Webhook、SCIM 出站等外部投递
-**Then** 投递一律经 Outbox/Worker 异步执行，请求路径内**无同步外部调用**；外部依赖故障不阻塞请求响应（计量类旁路降级同口径，METER-001）。
+**Given** API 请求触发邮件、短信、Webhook、SCIM 或其他外部投递。
 
-**验证锚点**：设计 `docs/design/infrastructure/outbox.md`（请求路径仅写 outbox，投递异步）；`internal/platform/outbox/worker_test.go:140::TestWorker_Success`（投递由 Worker 执行、失败不回灌请求）；`[证据不足：当前 L4，请求路径无同步外部调用需静态扫描/L6 证据]`。
+**When** 在请求路径注入外部依赖延迟/故障并扫描同步调用。
+
+**Then** 已纳入 Outbox 的投递由 worker 异步执行，外部慢或不可用不阻塞原请求、不把未投递记为已送达；确需同步协议调用的端点必须在设计中明确豁免，不得借本条掩盖。
+
+**需求映射**：METER-001
+
+**验证锚点**：静态调用链核查 `internal/app/` 与 `internal/transport/`；故障注入 API 测试和 `cmd/outbox-worker` 投递证据。
 
 ### AC-OUTBOX-003 消费方幂等（ADR-008）
 
-**Given** 同一事件被重复投递（Worker 重试/人工重放/崩溃回收）
-**When** 消费方处理
-**Then** 以 `event_id` 与 `(aggregate_type, aggregate_id, event_type)` 去重作用域保证重复投递**不产生重复副作用**（不重复发送、不重复入账）；去重记录 TTL 7d（AC-EVENT-002 同源）。
+**Given** 同一事件因重试、崩溃回收或人工重放重复到达。
 
-**验证锚点**：`internal/platform/outbox/worker_test.go:177::TestWorker_NoHandler_MarkDead`、`:250::TestWorker_PermanentFailure_MarkDeadImmediately`、`:288::TestWorker_MultipleWorkers_NoDuplicatePickup`（多 Worker 不重复领取=消费幂等前提）；去重/TTL 口径 `contracts/registries/outbox.yaml` + `contracts/schema/00_platform.yaml`。
+**When** 消费者多次处理相同 event_id/业务幂等键并检查外部副作用。
+
+**Then** 按 event_id、聚合作用域或自然唯一约束去重，不重复通知、入账或改变终态；去重 TTL 与消费完成记录符合 outbox 契约。外部响应未知时仍需查询/对账，不能宣称至少一次投递等于外部恰好一次。
+
+**需求映射**：DATA-AS-001
+
+**验证锚点**：`go test ./internal/platform/outbox ./internal/app/webhooks -count=1`；各消费者补充重复/乱序集成测试。
 
 ### AC-DATA-006 平台内核表齐备
 
-**Given** 全新建设的数据库（不依赖任何历史数据）
-**When** 在空库上重放 `db/postgresql/V1__guliangiam_schema_init.sql`
-**Then** `guliangiam` schema 中存在三张平台内核表且约束齐备：`outbox`（含 `ck_outbox_status`、`ck_outbox_attempts` 与 `idx_outbox_pending_available_at` 部分索引）、`idempotency_keys`（含 `uq_idempotency_keys_scope_key`、`ck_idempotency_keys_status`）、`encryption_keys`（含 `uq_encryption_keys_key_id_version`、`ck_encryption_keys_algorithm`、`ck_encryption_keys_status`、`ck_encryption_keys_key_version`）；且 `encryption_keys` 中不存在任何密钥材料列。
+**Given** 全新空库按当前 V1/基线建表。
 
-**验证锚点**：DDL 生成物 `db/postgresql/V1__guliangiam_schema_init.sql`（三张内核表约束齐备）；`bash scripts/check-target-schema.sh`。
+**When** 检查 outbox、idempotency_keys、encryption_keys 的列、约束、索引和密钥材料边界。
+
+**Then** 三张平台内核表及状态/尝试次数/scope 唯一等约束与 Schema 一致；待执行索引存在，encryption_keys 不含明文私钥或密钥材料列。表清单以当前声明为准，不沿用旧数量叙述。
+
+**需求映射**：DATA-AS-001
+
+**验证锚点**：`bash scripts/check-target-schema.sh`；隔离库查询 pg_catalog/information_schema 与实际约束。
 
 ### AC-DATA-007 版本化迁移通道（ADR-022）
 
-**Given** 声明式 Schema 为唯一结构源（ADR-022）
-**When** 数据库结构变更提交并由生成器处理
-**Then** 生成器从声明式 Schema 产出版本化迁移与对应回滚脚本；迁移按版本号顺序执行且幂等可重放；回滚脚本可将库回退至上一版本；生产环境禁用自动迁移（`AUTO_MIGRATE=false`），迁移独立执行、先备份、可观测；任何代码路径不创建/读取手写迁移账本表；文档中不出现「双写」「回填」「expand → migrate → contract」等迁移中间态表述。
+**Given** 结构变更只修改 `contracts/schema/*.yaml`。
 
-**验证锚点**：`scripts/gen_schema.py --check`（声明→生成零差异）、`scripts/check-migrations.sh`、`scripts/check-schema-evolution-audit.py`。
+**When** 运行生成器、检查版本化迁移/回滚和账本，并在隔离库升级。
+
+**Then** 生成器产出迁移、回滚、快照及方言投影，版本顺序、checksum 和账本连续；禁止手改已应用迁移或自建并行账本。生产迁移独立执行、先备份、可观测，服务启动默认不重放。
+
+**需求映射**：DB-REQ-005
+
+**验证锚点**：`python3 scripts/gen_schema.py --check && bash scripts/check-migrations.sh && python3 scripts/check-schema-parity.py`；真实升级另测。
 
 ### AC-DATA-008 变更可收敛性
 
-**Given** 需要修改已存在的表结构
-**When** 变更类型为「新增列 / 新增表 / 新增索引 / 放宽约束」
-**Then** 改写声明式 Schema 并由生成器产出前向迁移，重放两次即可收敛（第二次退出 0）；
-**When** 变更类型为「删除列 / 改类型 / 重命名 / 收紧约束」
-**Then** 必须先重放两次 `V1` 的**旧版本**并备份，再按开发规范手册第 19.4 节的显式上线流程执行，禁止直接改写后原地重放。
+**Given** 对既有表执行兼容扩展或破坏性变更。
 
-**验证锚点**：`python3 scripts/check-schema-parity.py`（声明/迁移/DDL 一致）、`python3 scripts/gen_schema.py --check`；流程见 `docs/GuliangIAM-开发规范.md` 第 19.4 节。
+**When** 新增列/表/索引、放宽约束，或删除/改类型/重命名/收紧约束。
+
+**Then** 兼容变更由声明生成前向迁移并在目标基线重复验证收敛；破坏性变更按显式评审、旧版本备份、兼容窗口和回滚流程执行，禁止原地改写已应用迁移。具体扩展/收缩步骤以当前开发规范和 ADR 为准。
+
+**需求映射**：DB-REQ-005
+
+**验证锚点**：`python3 scripts/check-schema-parity.py && python3 scripts/gen_schema.py --check`；破坏性变更须隔离库旧→新→旧→新演练。
 
 ### AC-MIGRATE-001 迁移全链路 CI 验证（ADR-022）
 
-**Given** CI 流水线与声明式 Schema 唯一源
-**When** 提交包含 Schema 变更的改动
-**Then** CI 自动验证「空库全量建表 → 按版本顺序升级 → 回滚至上版本 → 再升级」全通过，且终态与声明式 Schema 一致；生成器产出的 DDL、版本化迁移、回滚、OpenAPI 与文档表格同工作区文件零差异；PostgreSQL 18 能力探测通过（RLS、部分唯一索引、`SKIP LOCKED`、JSON、数组能力缺失时拒绝启动，禁止静默降级安全能力）；任一步失败则门禁返回非零。
+**Given** CI 和隔离数据库具备完整迁移链。
 
-**验证锚点**：`scripts/check-migrations.sh`（空库建表/升级/回滚/再升级 + 生成物零差异）、`scripts/dev/validate_schema_replay.sh`（五次重放 + 8 项断言）、`scripts/check-schema-parity.py`、`scripts/gen_schema.py --check`；PostgreSQL 版本前置 `scripts/prod-init-db.sh:113`（`server_version_num`）；`[证据不足：当前 L4，「RLS/部分唯一索引/SKIP LOCKED/JSON/数组能力缺失时拒绝启动」未发现 Go 侧启动探测，需确认]` → LEFT-R24-01。
+**When** 执行空库建表、顺序升级、回滚至上版本、再升级和生成物零差异检查。
+
+**Then** 终态与声明 Schema 一致，回滚/再升级通过；DDL、迁移、快照、前端类型及其他生成物零差异。数据库必须满足当前版本与安全能力前置，能力缺失按契约拒绝或受控不可用，不得静默降级 RLS/锁/JSON 等关键语义。
+
+**需求映射**：DB-REQ-005
+
+**验证锚点**：`bash scripts/check-migrations.sh && bash scripts/check-generated-zero-diff.sh`；真实 PostgreSQL 版本与能力探测另记录。
 
 ### AC-MIGRATE-002 迁移后约束强制（ADR-022）
 
-**Given** 版本化迁移在目标库执行完成
-**When** 校验库内约束
-**Then** 所有 `ON CONFLICT` UPSERT 的仲裁目标在库内存在列集合一致的唯一约束/索引；软删除下的业务唯一性由**数据库**强制（部分唯一索引），不依赖应用层检查；非法状态值写入被 CHECK 约束拒绝。
+**Given** 迁移已在目标库完成。
 
-**验证锚点**：`scripts/dev/validate_schema_replay.sh`（UPSERT 仲裁目标可解析断言 + 部分唯一索引断言）、`scripts/check-db-conventions.sh`（`ck_`/部分唯一索引/命名规范）、`scripts/check-enums.py`（状态闭集与 CHECK 一致）。
+**When** 扫描 ON CONFLICT 仲裁、部分唯一索引、状态 CHECK、FK ON DELETE 和冗余索引。
+
+**Then** 所有 UPSERT 均有列集合及谓词匹配的唯一仲裁目标；软删除业务唯一性由数据库部分唯一索引保证，非法状态由 CHECK/枚举拒绝，FK 删除行为显式。不得只靠应用预检。
+
+**需求映射**：DB-REQ-005
+
+**验证锚点**：`bash scripts/dev/validate_schema_replay.sh`（隔离库）、`bash scripts/check-db-conventions.sh`、`python3 scripts/check-enums.py`、`python3 scripts/check-fk-coverage.py`。
 
 ### AC-RELEASE-001 回滚
 
-**Given** 发布后出现 P0 错误率或登录故障
-**When** 执行预案回滚
-**Then** 应用恢复健康，错误率回落，迁移兼容性和审计记录可验证；回滚属应用层故障，RTO/RPO 按三档口径的 **L1 档：RTO < 1 分钟、RPO = 0**（数值唯一源 `contracts/registries/dr.yaml`，冲突以注册表为准；三档全口径见 AC-DR-001 与 [non-functional §6.2](requirements/non-functional.md)）。
+**Given** 发布后出现批准口径中的严重错误或登录故障。
 
-**验证锚点**：`docs/operations/runbook.md`（回滚预案与操作步骤）、`scripts/release/check_release_readiness.py`（发布前检查）、`scripts/dev/check-rollback-independence.sh`（回滚独立性）；`[证据不足：当前 L4，RTO/RPO 实测需 L6 演练]`。
+**When** 执行应用/配置回滚并观察错误率、健康、迁移兼容和审计。
 
-### AC-RELEASE-002 优雅停机（[runbook.md §1](operations/runbook.md#1-三探针分离与优雅停机)）
+**Then** 按 runbook 恢复服务并验证关键登录/管理旅程；数据库兼容、审计链和迁移账本可核验。RTO/RPO 只按 `dr.yaml` 对应档位与实测报告判定，旧 L1 数值不得在没有演练时宣称达成。
 
-**Given** 实例收到 SIGTERM（滚动更新/缩容）
-**When** 执行停机流程
-**Then** 先摘流（readiness 探针检查依赖健康，失败即摘流不重启）后排空在途请求，超时上限后强制退出；停机窗口内新请求不被接受为 5xx；Outbox/Webhook Worker 将未完成批次释放回 `pending`（重置 `locked_by`/`locked_at`，[outbox](design/infrastructure/outbox.md) Outbox Worker 条款），租约回收 ≤60s 兜底，不丢事件。
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
 
-**验证锚点**：`internal/bootstrap/run.go:312`（SIGINT/SIGTERM 信号处理与有序停机）、`internal/platform/workpool/pool_test.go`（在途任务排空）；Worker 释放批次/租约兜底见 outbox 设计 `docs/design/infrastructure/outbox.md`；`[证据不足：当前 L4，摘流/排空超时/Worker 释放需 L6 SIGTERM 夹具]`。
+**验证锚点**：`python3 scripts/release/check_release_readiness.py`（按参数）、`bash scripts/dev/check-rollback-independence.sh`；真实回滚演练记录。
+
+### AC-RELEASE-002 优雅停机（[runbook.md §1](../docs/operations/runbook.md#1-三探针分离与优雅停机)）
+
+**Given** 实例收到 SIGINT/SIGTERM，滚动更新或缩容开始。
+
+**When** 观察摘流、新请求、在途请求超时、worker 批次释放和连接关闭。
+
+**Then** 停止接收新请求后在批准超时内排空，超时强制退出且可恢复；未完成 worker 批次释放或经租约回收，不永久卡死、不重复产生失控副作用。当前静态证据未确认显式 HTTP Shutdown，须先核实实现，再以真实 SIGTERM 测试关闭该缺口。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：真实进程/容器 SIGTERM 测试与 `go test ./internal/platform/workpool ./internal/bootstrap -count=1`；滚动发布观察。
 
 ### AC-DATA-015 仓储 SQL 与 DDL 一致
 
-**Given** 以声明式 Schema 为唯一结构源（ADR-022），列解析以当前 DDL 产物 `db/postgresql/V1__guliangiam_schema_init.sql` 为输入，且仓储把 SQL 写在 Go 字符串字面量里
-**When** 执行 `python3 scripts/check-sql-columns.py` 与 `SQL_CHECK_DSN=… REQUIRE_SQL_RUNTIME_CHECK=1 python3 scripts/check-sql-runtime.py`
-**Then** 下列四条全部成立：
+**Given** 仓储 SQL 位于允许边界，输入为按当前 Schema 重建的隔离库。
 
-| # | 断言 | 验证方式 |
-|---|---|---|
-| 1 | 每条 SQL 字面量引用的表与列都存在于 DDL（含 INSERT 列、UPDATE SET 目标、`alias.column`、占位符 cast 与目标列类型） | `check-sql-columns.py` 解析 DDL 后逐条解析字面量 |
-| 2 | 每条完整语句都能在**按 DDL 重建**的 schema 上解析（能发现类型不匹配、参数缺口、多表同名列歧义、指向不存在的表） | `check-sql-runtime.py`：`DROP SCHEMA` → 重放 V1 → `PREPARE` 全部语句 |
-| 3 | 列表端点的「取哪些行」与「共多少行」过滤器一致，`page.total` 与页内容不矛盾 | `check-sql-columns.py` 的 list/COUNT 一致性检查 |
-| 4 | 破坏性重置不会误伤非 scratch 数据库 | DSN 取自 `SQL_CHECK_DSN` 时自动重置；取自 `POSTGRES_DSN`/`DATABASE_URL` 时必须 `ALLOW_SCHEMA_RESET=1`，否则拒绝执行 |
-| 5 | 声明式 Schema 强制数据库约束完整性：租户表 `organization_id NOT NULL` + FK + RLS FORCE；`status` 列有 CHECK 且取值 ⊆ `contracts/registries/state-machines.yaml`；所有 FK 显式声明 `ON DELETE` 策略；无被唯一约束前缀覆盖的冗余索引 | `bash scripts/check-db-conventions.sh` |
+**When** 执行静态表/列检查、SQL 参数检查、list/COUNT 一致性检查和全量 PREPARE。
 
-**判定规则**：四条同时成立方可通过。第 2 条的必要性在于它是**唯一**能发现上述四类缺陷的手段——静态列检查看不到类型与参数序号问题，而集成测试带 `//go:build integration` 标签、CI 默认不执行。
+**Then** SQL 引用表、列、类型和参数均可解析，列表与 COUNT 过滤一致；重置只作用于明确 scratch/隔离 DSN，使用其他高优先级 DSN 时必须显式允许重置，防止误删开发库。
 
-> **重要**：本项必须对**按 DDL 重建**的 schema 校验，不得对既有库直接校验——DDL 使用 `CREATE TABLE IF NOT EXISTS`，在既有库上重放不会补列也不会删列，会产生假通过（DDL 删了列而库仍有）与假失败（DDL 加了列而库没有）。这与 ADR-022「整套 DDL 重放」的语义一致。
+**需求映射**：DB-REQ-005
 
-## 5. 会话、密钥、事件与限流
+**验证锚点**：`python3 scripts/check-sql-columns.py`；`SQL_CHECK_DSN=<新建隔离库> REQUIRE_SQL_RUNTIME_CHECK=1 python3 scripts/check-sql-runtime.py`；`bash scripts/check-db-conventions.sh`。
 
-> 本节条件对应 [design/README.md](design/README.md) 索引中的会话、密钥、事件与限流设计，以及 ADR-013 至 ADR-020。**验证锚点**：`python3 scripts/check-sql-columns.py`（DDL 列解析↔SQL 字面量）、`SQL_CHECK_DSN=… REQUIRE_SQL_RUNTIME_CHECK=1 python3 scripts/check-sql-runtime.py`（真实库 PREPARE 全量回放）。
+## 7. 会话、密钥、幂等、事件与限流
+
+**测试重点**：会话撤销必须覆盖令牌与跨副本传播；密钥不得明文降级；幂等与并发须核对真实副作用。SLO/性能注册表是目标与测量口径，不是本次实测结果。
 
 ### AC-SESSION-001 会话状态机
 
-**Given** 会话定义了 idle 与 absolute 双超时
-**When** 会话超过 idle 超时或 absolute 超时
-**Then** 状态分别进入 `idle`/`expired` 并拒绝使用；状态转换可审计，不允许非法跃迁。
+**Given** 会话具有 idle 与 absolute 超时及合法状态机。
 
-**验证锚点**：`internal/domain/sessions/state_machine_test.go:54::TestTryTransition_Legal`、`internal/domain/sessions/state_machine_test.go:88::TestTryTransition_Illegal`（active/idle/expired/revoked 合法与非法迁移）；`internal/app/sessionpolicy/policy_test.go:11::TestIsIdleExpired`（idle 超时边界）。
+**When** 超过任一超时、尝试非法状态迁移或审计状态变化。
+
+**Then** idle/absolute 到期按策略进入对应状态并拒绝使用，活动只重置允许的 idle；absolute 不被持续活动延长。状态迁移合法且可审计，撤销、过期和清理不互相覆盖终态。
+
+**需求映射**：ORG-009
+
+**验证锚点**：`go test ./internal/domain/sessions ./internal/app/sessionpolicy -count=1`；真实请求验证过期和组织覆盖。
 
 ### AC-SESSION-002 会话固定防护
 
-**Given** 用户完成认证
-**When** 登录成功
-**Then** 会话标识重新生成，旧会话被撤销；会话 Token 仅以哈希入库，明文只存在于 HttpOnly Cookie。
+**Given** 用户完成认证并将建立新会话。
 
-**验证锚点**：凭据生成/哈希 `internal/domain/sessions/credential.go` 与 `credential_test.go`；PG 哈希回源 `internal/infra/postgres/sessions/sql.go`（`queryGetSessionByTokenHash`）；请求解析与缓存命中权威活性校验 `internal/app/auth/get_session_context.go`（`resolveCachedSession`、`mergeAuthoritativeActivity`）及 `get_session_context_perf_test.go`（撤销投影回归）；Cookie 下发 `internal/transport/http/api/v1/auth/cookie.go`；会话固定与轮换 `internal/app/sessions/rotate_test.go:14::TestService_RotateCurrentSession`、`internal/app/auth/session_rotation_revoke_test.go`；登录后会话策略 `internal/app/auth/post_login_test.go:55::TestApplyLoginSessionPolicies_ExclusiveSigninRevokesSiblings`。真实 PG 集成与全入口浏览器 E2E 剩余项见 `OPEN-API-102`。
+**When** 登录、权限提升或会话轮换发生。
+
+**Then** 认证后重新生成会话标识并撤销旧会话，防止会话固定；token 仅哈希入库，明文只经安全 Cookie/批准通道。旧 Cookie、缓存投影和跨副本请求不得继续通过权威活性校验。
+
+**需求映射**：AUTH-001
+
+**验证锚点**：`go test ./internal/app/sessions ./internal/app/auth -run "Rotate|Session" -count=1`；真实 PG 与浏览器全入口另测。
 
 ### AC-SESSION-003 会话劫持检测
 
-**Given** 会话绑定了设备指纹或风险 IP
-**When** 指纹/IP 在会话有效期内发生高风险变化
-**Then** 撤销会话并记录 `critical` 安全事件，返回 401 `unauthorized`（C.1），不泄露预期指纹。
+**Given** 会话已有设备/IP 基线，风险信号可识别高风险变化。
 
-**验证锚点**：证据边界（DEF-25）：未发现「指纹/IP 高风险变化 → 撤销会话 + critical 事件」的实现与测试；`sessions.device_info`/`ip` 仅为登录快照（`contracts/schema/40_session.yaml`）；风险信号 `internal/app/risk/service.go:739`（device_fingerprint_new）未接线会话撤销。
+**When** 发生指纹、地理位置或 IP 高风险变化并继续请求。
+
+**Then** 按批准的风险策略撤销/降级会话，产生 critical 安全事件并返回 401，不向客户端泄露预期指纹。当前静态证据未确认“变化→撤销+critical”完整闭环，须先核对 RISK/OPEN 状态，不能仅凭登录快照字段判通过。
+
+**需求映射**：RISK-001、RISK-005
+
+**验证锚点**：`go test ./internal/app/risk ./internal/app/auth -run "Risk|Session" -count=1`；高风险变化真实请求夹具仍待验证。
 
 ### AC-SESSION-004 注销传播
 
-**Given** 应用注册了 back-channel logout URI
-**When** 用户登出或会话被撤销
-**Then** 向各 RP 投递含 `sid` 的 Logout Token，并由 Outbox 保证不丢失；投递失败按 `contracts/registries/outbox.yaml` 的 `backoff_strategy` 退避重试，超过最大尝试次数进死信并告警，不静默丢弃。
+**Given** 应用登记 back-channel logout URI，会话或用户被登出/撤销。
 
-**验证锚点**：`internal/app/auth/backchannel_logout_test.go:46::TestSignLogoutTokenWithJWKS_Success`、`:104::TestLogoutTokenSigningAlgorithm_RejectsOutOfEnum`、`:169::TestSendBackchannelLogout_ClientIDRequired`；`sid` 一致性 `internal/app/auth/session_sid_conformance_test.go`；退避/死信策略 `contracts/registries/outbox.yaml`（`backoff_strategy`）。
+**When** 触发单点注销、worker 重试、死信和重复事件。
+
+**Then** 向各 RP 投递与该会话/应用匹配的 logout token，事件经 Outbox 持久化；失败按注册表退避，超限 dead 并告警，不静默丢失。重复投递不得造成错误会话清理或跨应用 sid 混用。
+
+**需求映射**：AUTH-033、AUTH-076
+
+**验证锚点**：`go test ./internal/app/auth -run Backchannel -count=1`；真实 RP 接收端与故障重试另联调。
 
 ### AC-TOKEN-003 令牌绑定
 
-**Given** 令牌绑定了 DPoP 密钥或 mTLS 证书
-**When** 资源请求或内省携带不匹配的绑定凭证
-**Then** 视为无效令牌并拒绝，不因绑定缺失而降级为 Bearer 通过。
+**Given** access token 绑定 DPoP 密钥或 mTLS 证书。
 
-**验证锚点**：`internal/app/auth/dpop_test.go`、`internal/app/auth/dpop_conformance_test.go`（DPoP 绑定/缺失证明拒绝且不降级）；mTLS 绑定 `internal/platform/mtls/fingerprint_test.go:59::TestBindTokenToClientCertificate`、`:70::TestClientCertificateThumbprintFromMetadata_Unbound`。
+**When** 资源请求/内省携带不匹配证明、缺失证明或错误证书。
+
+**Then** 绑定校验失败视为无效令牌并拒绝；不得因调用方未带 DPoP 证明、证书链缺失或缓存命中而降级为 Bearer 通过。
+
+**需求映射**：AUTH-024
+
+**验证锚点**：`go test ./internal/app/auth ./internal/platform/dpop ./internal/platform/mtls -count=1`；资源服务器真实 HTTP/mTLS 另测。
 
 ### AC-TOKEN-004 内省缓存一致性
 
-**Given** 令牌已被撤销
-**When** 资源服务器调用内省且缓存中仍有旧结果
-**Then** 返回 `active=false`；缓存故障时回退数据库查询，禁止因缓存缺失放行已撤销令牌。
+**Given** 令牌已撤销或过期，内省缓存可能保留旧 active 结果。
 
-**验证锚点**：`internal/app/auth/token_introspection.go`（内省直读令牌状态、无缓存层）、`internal/app/auth/token_boundary_test.go:16::TestTokenIntrospection_Boundary`；观察：当前无内省缓存，撤销后 `active=false` 由直读满足（需 L6 撤销→内省夹具）。
+**When** 撤销后立即及缓存故障时调用 introspection。
+
+**Then** 以权威令牌状态和注册的传播上界返回 `active=false`；缓存缺失、过期或故障时回退数据库，不得因缓存故障放行。若当前实现直读数据库，应据实记录“无缓存层”，不虚构缓存命中测试。
+
+**需求映射**：AUTH-026
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/tokens -run Introspect -count=1`；撤销→内省真实 PG/HTTP 夹具。
 
 ### AC-KEY-001 密钥版本与信封
 
-**Given** 密文信封携带 `key_id` 与 `key_version`
-**When** 解密
-**Then** 依信封版本选择密钥；版本不在允许集合时返回结构化错误并告警，不以逐版本试错作为识别方式。
+**Given** 敏感字段信封包含 key_id/key_version，多个密钥版本已登记。
 
-**验证锚点**：`internal/platform/crypto/field_encryption_test.go:114::TestFieldEncryptor_KeyRotation_DecryptWithPreviousKey`（旧 key 密文在新进程经 previous key 解密、新写入用 current key）、`internal/platform/crypto/field_encryption_test.go:167::TestFieldEncryptor_KeyRotation_CurrentKeyTakesPriority`（current key 优先，legacy key 单独无法解密）。
+**When** 使用不同版本解密、提交未知版本或篡改信封。
+
+**Then** 严格按信封版本选钥，未知/不允许版本返回结构化错误并告警，不逐版本试错；AAD、租户/字段上下文和密文完整性校验失败不得返回明文。
+
+**需求映射**：SEC-008
+
+**验证锚点**：`go test ./internal/platform/crypto -run "FieldEncryptor|Envelope|AAD" -count=1`。
 
 ### AC-KEY-002 密钥轮换
 
-**Given** 执行密钥轮换
-**When** 新版本激活并批量重加密
-**Then** 重加密幂等且可断点续跑；回退窗口内新旧版本均可解密，旧版本密文清零后方可 `retired`。
+**Given** 密钥轮换已批准，存在 current/previous/retired 状态和重加密任务。
 
-**验证锚点**：`internal/platform/crypto/key_rotation_test.go:50::TestTryKeyTransition_Legal`、`:90::TestTryKeyTransition_Illegal`、`:123::TestAllKeyStates_CoversTransitions`（状态机含 `retired` 前置门禁）；重加密幂等 `internal/platform/crypto/aad_test.go:173::TestRotateColumn_V1ToV2Idempotent`；回退窗口新旧可解 `internal/platform/crypto/envelope_switch_test.go:12::TestEnvelopeEncryptor_AlgorithmSwitchOverlap`、`:65::TestFieldEncryptor_AlgorithmSwitchViaEnv`。
+**When** 激活新版本、批量重加密、断点重试并尝试提前 retired。
+
+**Then** 重加密幂等、可分批续跑，回退窗口内新旧版本均可解密；旧版本密文未清零或仍处允许验证窗口前不得提前 retired。状态迁移、检查点和删除均审计。
+
+**需求映射**：SEC-008
+
+**验证锚点**：`go test ./internal/platform/crypto -run "Key|Rotate|Envelope" -count=1`；重加密 worker 用隔离数据演练。
 
 ### AC-KEY-003 明文降级拒绝
 
-**Given** 敏感字段启用加密（`syncers`/`adapters`/`agents`/`organizations` 等敏感字段启用 AES-256-GCM 信封加密）
-**When** 未配置有效密钥（**所有环境**，含非生产）
-**Then** **拒绝启动**（`internal/platform/crypto/field_encryption.go` 在 `ENCRYPTION_KEY_CURRENT`/`ENCRYPTION_KEY` 均缺失时 panic；`platform/config/validate.go` 在单一入口给出聚合错误），不存在「禁用加密后明文写入」的路径：`EncryptedFieldMapper.IsEnabled()` 恒为 `true`。验收测试：`TestFieldEncryptor_MissingKeyRefusesStartup`、`TestValidateOrPanic_MissingEncryptionKey`。测试基线自身使用专用固定密钥（`internal/platform/crypto/cryptotest`），不关闭加密路径。
+**Given** 敏感字段加密已启用，部署缺少当前有效密钥或提供明文/legacy 密文。
 
-**验证锚点**：`internal/platform/crypto/field_encryption_test.go:99::TestFieldEncryptor_MissingKeyRefusesStartup`、`internal/platform/config/validate_test.go:37::TestValidateOrPanic_MissingEncryptionKey`（缺钥拒绝启动）；无明文降级 `internal/platform/crypto/envelope_strict_test.go:89::TestDecryptEnvelopeField_RejectsPlaintext`、`:121::TestDecryptEnvelopeField_RejectsLegacyToken`、`:133::TestDecryptEnvelopeField_WrongKeyFailsClosed`。
+**When** 在任意环境启动、读取或写入敏感字段。
 
-### AC-KEY-004 密钥/证书一次性导出的三重闸门（[security-model](architecture/security-model.md)，G8 系列）
+**Then** 缺钥时 fail-fast 拒绝启动，不存在关闭加密后明文写入路径；明文、不受支持 legacy 格式或错误密钥解密均 fail-close。测试只能使用专用测试密钥，不得在仓库或日志泄露真实秘密。
 
-**Given** 平台提供 `GET /api/v1/keys/{id}/export` 与 `GET /api/v1/certs/{id}/export`，返回完整密钥/证书材料（经用户显式授权的 G8-a 能力）
-**When** 任一导出端点被调用
-**Then** 三重闸门必须同时成立，缺一即不构成合法明文出口：① 权限闸——组合根钉选专属权限点 `keys:export`/`certs:export`（通配策略不展开 export，`keys:read`/`certs:read`/write 均不放行）；② 审计闸——导出写 `key.exported`/`certs.exported` 事件且组织归属取实体租户；③ 缓存闸——响应头 `Cache-Control: no-store`。读接口（详情/列表）不受本条豁免，一律脱敏不回传明文（AC-CRYPTO-004、不变量 5）；除这两个端点外任何接口回传私钥明文即违反 S-02；导出内容不得进入日志、快照或缓存。
+**需求映射**：SEC-008
 
-**验证锚点**：`internal/bootstrap/chi.go`（`PermissionConfig` 钉选 `keys:export`/`certs:export`）；`internal/transport/http/api/v1/keys/chi.go` 与 `internal/transport/http/api/v1/certs/chi.go`（`Cache-Control: no-store` 与专属闸注释）；`internal/app/keys/export_key.go::ExportKey`、`internal/app/certs/export_cert.go::ExportCert`（审计事件写入）；`internal/app/keys/service_test.go::TestExportKey_ReturnsFullStoredMaterial`、`internal/app/keys/effectiveness_test.go::TestExportKey_ReturnsPairableMaterial`、`internal/app/certs/generate_export_test.go::TestExportCert_ReturnsFullStoredMaterial`、`::TestExportCert_NotFoundScopedToOrganization`；权限点登记 `contracts/registries/permissions.yaml`（certs/keys 域 scenario 注记）。
+**验证锚点**：`go test ./internal/platform/crypto ./internal/platform/config -run "MissingKey|Plaintext|WrongKey|Legacy" -count=1`。
+
+### AC-KEY-004 密钥/证书一次性导出的三重闸门（[security-model](../docs/architecture/security-architecture.md)，G8 系列）
+
+**Given** 存在 keys/certs 明文导出端点，调用者可能只有 read/write 或通配权限。
+
+**When** 分别在无 export 权限、合法授权和缓存场景调用，并检查审计/响应头。
+
+**Then** 专属 `keys:export`/`certs:export` 权限独立于 read/write 和通配展开；成功导出写对应审计且组织归属正确，响应 `Cache-Control: no-store`。列表/详情只给脱敏投影，导出明文不进日志、快照或共享缓存。
+
+**需求映射**：SEC-008
+
+**验证锚点**：`go test ./internal/app/keys ./internal/app/certs ./internal/bootstrap -run "Export|Permission" -count=1`；路由权限契约同步核对。
 
 ### AC-CRYPTO-001 国密能力缺失即拒绝启动（PRIV-009/DR-004，ADR-031）
 
-**Given** 部署配置 `CRYPTO_PROFILE=gm`
-**When** `contracts/registries/crypto.yaml` 中 `failure_mode=refuse` 的能力位任一缺失
-**Then** `sm2_sign`/`sm2_encrypt`/`sm3`/`sm4` 四个 `failure_mode=refuse` 能力位任一缺失时进程拒绝启动（fail-close），不得静默降级为国际算法；`gm_tls` 缺失不阻断启动，`/healthz` 返回 200 且 `status=degraded`，以 `degraded` 能力位与 `degraded_reasons` 披露原因，不静默降级。能力矩阵与降级边界以 ADR-031 与 [security-model](architecture/security-model.md) 为准；`/healthz` 的 `status=unavailable` → 503 分支是注入缺失能力的单测语义（仅在进程已发布报告后出现），正常启动路径在必需能力缺失时已于监听前终止，不产生运行期 503。
+**Given** 部署选择 `CRYPTO_PROFILE=gm`，能力探测器可注入缺失项。
 
-**验证锚点**：`internal/platform/crypto/suite_test.go::TestDetectCapabilities`、`TestAssessProfile`、`TestValidateRuntimeProfileHonorsEnv`；`internal/platform/crypto/gm_tls_test.go::TestValidateRuntimeProfileGMTLSFailureOnlyDegrades`；能力位 ID 与 `failure_mode` 以 `contracts/registries/crypto.yaml` 为准，一致性门禁 `python3 scripts/check-registry-sync.py --strict`。
+**When** 逐一缺失 sm2_sign/sm2_encrypt/sm3/sm4，以及仅缺失 gm_tls。
 
-- 能力裁决与启动拒绝：`internal/platform/crypto/suite.go::ValidateRuntimeProfile`（探测器经 `detectCapabilities` 注入）、`AssessProfile`、`SetRuntimeReport`、`HealthReport`；`internal/bootstrap/run.go::applyCryptoProfile`（启动裁决失败即返回错误，先于 `NewHTTPServer`/监听；仅成功才发布 `/healthz` 状态）。用例：`internal/platform/crypto/profile_failclose_test.go::TestAssessProfileGMRefusesEachMissingRequiredCapability`（逐位覆盖 `sm2_sign`、`sm2_encrypt`、`sm3`、`sm4`）、`TestAssessProfileGMAllRequiredCapabilitiesAvailable`、`TestAssessProfileGMGMTLSMissingOnlyDegrades`、`TestAssessProfileDefaultNeverRefuses`、`TestAssessProfileRejectsUnsupportedProfileWithoutFallback`、`TestValidateRuntimeProfileRefusesStartupOnMissingGMPCapability`、`TestValidateRuntimeProfileDefaultToleratesMissingCapabilities`。
-- `/healthz` 不可用标记：`internal/bootstrap/chi.go::healthzHandler`（`status=unavailable` 时返回 503）。用例：`internal/bootstrap/healthz_test.go::TestHealthzUnavailableWhenGMPRequiredCapabilityMissing`、`TestHealthzOKForHealthyGMProfile`、`TestHealthzDegradedGMTLSStaysAvailable`、`TestHealthzOKForDefaultProfile`、`TestApplyCryptoProfileSkipsPublishOnFailure`、`TestApplyCryptoProfilePublishesReportOnSuccess`。
-- 复现：`go test ./internal/platform/crypto -run 'TestAssessProfile|TestValidateRuntimeProfile' -count=1`、`go test ./internal/bootstrap -run 'TestHealthz|TestApplyCryptoProfile' -count=1`。
+**Then** `failure_mode=refuse` 的必需能力任一缺失时拒绝启动且不静默回退国际算法；gm_tls 等登记的可降级项按注册表保持服务可用并在健康状态披露 degraded/reasons。正常启动失败与运行期 healthz unavailable 分支分别验证。
+
+**需求映射**：DR-004、PRIV-009
+
+**验证锚点**：`go test ./internal/platform/crypto ./internal/bootstrap -run "AssessProfile|ValidateRuntimeProfile|Healthz|ApplyCryptoProfile" -count=1`；能力位以 `contracts/registries/crypto.yaml` 为准。
 
 ### AC-CRYPTO-002 ID Token 的 SM2-SM3 签名与 JWKS 多算法发布（ADR-031）
 
-**Given** 应用 OAuth 配置 `app_oauth_config.token_signing_method=SM2-SM3`
-**When** 签发 ID Token 并发布 JWKS
-**Then** ID Token 以 SM2-SM3 签名；JWKS 按算法族分端点发布——标准端点 `/.well-known/jwks.json`（及按应用变体）只发布国际算法族（RSA/ES）公钥，国密 SM2-SM3 公钥由独立端点 `/.well-known/jwks-gm.json` 发布，Discovery 以扩展字段 `gm_jwks_uri`/`gm_alg_values_supported` 宣告国密通道；`kid` 前缀区分算法族，下游按前缀在对应通道选择验签密钥（国际 RP 取 `jwks_uri`，国密 RP 取 `gm_jwks_uri`）；标准端点恒不含 `crv=SM2` 密钥；同一应用不得混用两种算法，跨算法 `kid` 必须拒绝。
+**Given** 应用明确选择 SM2-SM3 ID Token 签名或国际算法。
 
-**IN（本条覆盖）**：
+**When** 签发、验签并从标准/国密 JWKS 通道选择 kid，尝试跨算法 kid。
 
-- ID Token 签名：`internal/app/auth/handle_logged_in.go::buildIDToken` → `internal/infra/jwt/issuer.go::IssueIDToken`，算法取自 `app_oauth_config.token_signing_method` 的封闭枚举 `RS256` / `SM2-SM3`。
-- JWKS 多算法分端点发布：标准端点 `/.well-known/jwks.json` 与按应用端点只发布国际算法族（RSA/ES）公钥，国密 SM2-SM3 公钥由独立端点 `/.well-known/jwks-gm.json` 发布；下游按令牌 header 的 `kid` 前缀在对应通道选择公钥，未知或跨族 `kid` 一律拒绝；标准端点不得出现 `crv=SM2` 密钥。
+**Then** ID Token 使用所选封闭算法；标准 JWKS 只发布国际族，SM2 公钥由独立 gm 端点和 discovery 扩展宣告，kid 前缀区分。跨族/未知 kid 拒绝，标准端点不得混入 SM2 曲线密钥；不得把 opaque access token 或其他 JWT 载体误纳入本 AC。
 
-**OUT（不属本条）**：
+**需求映射**：AUTH-029、PRIV-009
 
-- Back-Channel Logout `logout+jwt` 复用同一算法（`internal/app/auth/backchannel_logout.go`），但不纳入本条覆盖断言。
-- SSF SET（`internal/platform/ssf/set.go`）与 MCP access token（`internal/app/mcpservers/access_token.go`）是系统级 JWT 载体，固定 `alg=RS256`、`kid=rsa_`，不参与 `token_signing_method`；将来支持 SM2 需独立决策。
-- access_token 不覆盖：生产签发路径（授权码、client_credentials、device_code、token-exchange、jwt-bearer）均经 `internal/app/auth/token_exchange.go::newAccessTokenSecret` 生成 `gl_pat_` 开头的 opaque token，数据库仅存 `access_tokens.token_hash`；`internal/infra/jwt/issuer.go::IssueAccessToken` 无生产调用点，不得据此宣称 access_token 已覆盖 SM2-SM3。
-- 字段边界：`token_signing_method` 是 `app_oauth_config` 的字段（`contracts/schema/20_identity.yaml`），不是 `applications` 新增列；声明层不存在 `applications.token_signing_algorithm`。
-
-**验证锚点**：`internal/app/auth/handle_logged_in_test.go::TestBuildIDToken_SigningAlgorithmFollowsApplication`、`TestBuildIDToken_RejectsUnknownSigningAlgorithm`；`internal/platform/jwks/manager_test.go::TestManager_GetJWKS`、`internal/platform/jwks/gm_test.go::TestManager_CrossAlgorithmKidLookupFails`；`internal/infra/jwt/issuer_sm2_test.go::TestIssuer_IssueIDToken_SM2SM3`、`TestIssuer_CrossAlgorithmKidRejected`；`internal/transport/http/api/v1/wellknown/jwks_rp_simulation_test.go::TestPublishedJWKSContainsRSAAndSM2Keys`、`TestRelyingPartyRejectsCrossAlgorithmKey`、`TestRelyingPartyRejectsUnknownKidWithoutFallback`。
+**验证锚点**：`go test ./internal/app/auth ./internal/infra/jwt ./internal/platform/jwks ./internal/transport/http/api/v1/wellknown -run "SM2|SigningAlgorithm|CrossAlgorithm|JWKS" -count=1`。
 
 ### AC-CRYPTO-003 审计链 SM3 篡改定位与算法一致性（RISK-013，ADR-031）
 
-**Given** 审计链 `chain_algo=sm3`
-**When** 单点篡改任一链段记录后运行 `cmd/audit-verify` 或 `VerifyChainRecords`
-**Then** 摘要按链段 `chain_algo` 选择（`sha256` / `sm3`）；校验定位到具体 `chain_seq`（断点及其后续记录报验失败）；同一条链混用 `sha256`/`sm3` 必须被拒绝，不得静默切换算法。
+**Given** 审计链指定 `chain_algo=sm3` 或 sha256。
 
-**验证锚点**：`internal/platform/outbox/providers/audit/chain_verify_test.go::TestVerifyChainRecords_SM3TamperLocatesSeq`、`TestVerifyChainRecords_RejectsMixedAlgorithms`；`internal/platform/crypto/chain_algo_test.go::TestHashByChainAlgorithm`；`cmd/audit-verify/main.go::verifyChain`、`loadChainRecords`（查询+校验可注入，CLI 参数/输出/退出码不变）；`cmd/audit-verify/integration_test.go::TestVerifyChainIntegration`（真实 PG：3 条 SM3 链、`chain_seq=2` 篡改定位、`chain_seq=3` 计数、SHA-256 控制组、自清理）；真实 PG 复现：`AUDIT_VERIFY_TEST_DSN=postgres://.../guliangiam_audit_crypto003_20261103 go test ./cmd/audit-verify/... -run TestVerifyChainIntegration -count=1`、`go run ./cmd/audit-verify -chain <organization-id> -dsn "$DSN"`。
+**When** 篡改记录、混用算法并运行只读校验。
 
-**真实 PG 用例锚点**：`internal/infra/postgres/records/chain_sm3_pg_test.go::TestAuditChainSM3Postgres`（`GIAM_TEST_PG_DSN` 门控；DSN 须指向已迁移到当前基线的可丢弃库，且角色可绕过 FORCE RLS——迁移角色、表所有者或 Superuser；测试自建组织与链，只清理自身行）：单链 4 条 SM3 记录全链通过；payload 单点篡改与 `entry_hash` 单点篡改均按 `chain_seq` 与记录 id 定位到断点；同链混用 `sha256` 在切换记录处拒绝；`chain_algo='gost'` 同时被 `ck_records_chain_algo` CHECK（SQLSTATE `23514`）与平台算法分派拒绝，且无 `sha256` 回落。复现：`GIAM_TEST_PG_DSN='postgres://.../guliangiam_sm3_verify?sslmode=disable' GOCACHE=/tmp/giam-r2-cache go test ./internal/infra/postgres/records -run TestAuditChainSM3Postgres -count=1 -v`。
+**Then** 按链段算法计算摘要并定位具体 chain_seq；同链混用 sha256/sm3 或未知算法必须拒绝，不得静默切换/回落。数据库 CHECK 与平台分派共同拒绝未登记算法，真实 PG 用隔离库验证单点篡改。
 
-### AC-CRYPTO-004 三类密码学资产形态分离与算法↔材料族一致性（[security-model](architecture/security-model.md)，G8 系列）
+**需求映射**：RISK-013
 
-**Given** 平台存在三类密码学资产：随机串凭据（client secret / refresh token）、非对称密钥对（`keys`）、X.509 证书（`certs`）
-**When** 任一资产被创建、轮换、读取或导出
-**Then** 全部断言成立：
+**验证锚点**：`go test ./internal/platform/outbox/providers/audit ./cmd/audit-verify -count=1`；`AUDIT_VERIFY_TEST_DSN=<隔离库> go test ./cmd/audit-verify/... -run TestVerifyChainIntegration -count=1`。
 
-| # | 断言 |
-|---|------|
-| 1 | 存储形态分离且不可互换：client secret 仅存 Argon2id 哈希（`20_identity.yaml.client_secret_hash`），令牌仅存哈希（`40_session.yaml.token_hash`），密钥与证书材料独立存于 `80_governance.yaml` 的 `keys`/`certs` 列；三类列族互不承载对方明文/密文 |
-| 2 | 族别判定唯一：`KeyFamilyForAlgorithm` 与 `KeyFamilyForMaterial` 给出同一族别口径，算法与材料跨族（RSA/EC/SM2 等）在密钥/证书 create/patch 路径一律 422 拒绝，无静默回落 |
-| 3 | 读面不串型：验签材料解析必须经应用签发链配对断言（证书与其公钥来源同校验），SAML 签名材料取用要求证书-密钥配对，族别不符 fail-close |
+### AC-CRYPTO-004 三类密码学资产形态分离与算法↔材料族一致性（[security-model](../docs/architecture/security-architecture.md)，G8 系列）
 
-**验证锚点**：`internal/platform/crypto/keygen_test.go::TestKeyFamilyForAlgorithm`、`::TestKeyFamilyForMaterial`、`::TestGenerateKeyPairPEM_Rejections`；`internal/app/keys/validation_test.go::TestAssertAlgorithmMatchesMaterial`、`::TestCreateKey_RejectsAlgorithmMaterialMismatch`、`::TestPatchKey_RejectsAlgorithmMaterialMismatch`；`internal/app/certs/validation_test.go::TestAssertAlgorithmMatchesMaterial`、`::TestValidateCreateCertCommand`、`::TestCertValidation_Answers422`；列族声明以 `contracts/schema/20_identity.yaml`、`40_session.yaml`、`80_governance.yaml` 为准。
+**Given** 系统管理随机串凭据、非对称密钥对和 X.509 证书三类资产。
+
+**When** 创建、轮换、读取、导出及跨算法族提交材料。
+
+**Then** 密码/令牌只存规定哈希，密钥/证书材料独立列存储，三类资产不得互相承载明文或密文；算法与 RSA/EC/SM2 材料族由同一判定校验，不匹配返回 422。SAML 等签发/验签链要求证书与密钥配对，读面不串型。
+
+**需求映射**：SEC-008
+
+**验证锚点**：`go test ./internal/platform/crypto ./internal/app/keys ./internal/app/certs -run "KeyFamily|Algorithm|Material|Cert" -count=1`；列族以 Schema 声明核对。
 
 ### AC-EVENT-001 领域事件
 
-**Given** 关键写操作产生领域事件
-**When** 写入业务事实
-**Then** 事件与事实在同一事务写入 outbox，具备事件 ID、类型、聚合 ID、组织 ID、发生时间和 schema 版本。
+**Given** 关键写操作产生领域事件并要求统一 Outbox 状态。
 
-**状态迁移与租约（ADR-017/ADR-008）**：判定需额外满足以下四条，供应商（Worker）与投递解耦：
+**When** 提交事务、取件、成功、可重试失败、超限和 worker 崩溃。
 
-| 阶段 | 允许的 `status` 迁移 | 关键不变量 |
-|---|---|---|
-| 取件 | `pending` → `processing` | 同一事务内 `UPDATE ... SET status='processing', locked_by=$worker, locked_at=now(), attempts=attempts+1 WHERE status='pending' AND available_at <= now()` |
-| 成功 | `processing` → `succeeded` | 同步写入 `processed_at`；同 `event_type`+`aggregate_id` 的消费者完成记录幂等可判 |
-| 可重试失败 | `processing` → `pending` | 必须同时写入 `available_at = now() + 退避`，清空 `locked_by`/`locked_at` |
-| 超限失败 | `processing` → `failed`/`dead` | `attempts >= max_attempts` 时不得再回 `pending`，进死信待人工 |
+**Then** 事件具备 ID、类型、聚合/租户、发生时间和 schema 版本，与业务事实同事务写入；pending→processing→succeeded/failed/dead 等迁移合法，重试回 pending 时设置 available_at 并清空锁。崩溃后租约超时回收，交出 locked_by，避免永久卡死和无 fence 的双副作用。
 
-**崩溃恢复语义**：Worker 在 `processing` 状态下崩溃时，事件由**租约超时**回收到 `pending`（回收条件：`status='processing' AND locked_at < now() - lease_timeout`），不得因进程崩溃导致事件永久卡死；回收必须交出 `locked_by` 以避免双投递。`Status` 与 `locked_by`/`locked_at` 的组合由 `ck_outbox_status` 与部分索引 `idx_outbox_pending_available_at` 兼顾。
+**需求映射**：DATA-AS-001、DATA-WR-001、INFRA-022
 
-**验证锚点**：`internal/platform/outbox/outbox_test.go:10::TestIsValidStatus`、`:23::TestIsTerminalStatus`、`:46::TestTryTransition_Legal`、`:93::TestAllStatuses_CoversTransitions`（状态闭集与迁移全覆盖）；事件字段/约束声明 `contracts/schema/00_platform.yaml`（outbox 表）。
+**验证锚点**：`go test ./internal/platform/outbox -count=1`；事件字段/状态核对 `contracts/schema/00_platform.yaml`、`contracts/registries/outbox.yaml`。
 
 ### AC-IDEM-001 统一幂等
 
-**Given** 请求携带 `Idempotency-Key`
-**When** 相同键相同请求体重复提交
-**Then** 返回首次响应并标记 `Idempotency-Replayed: true`；相同键不同请求体返回冲突，不重复产生副作用。
+**Given** 管理写请求携带规范化 Idempotency-Key。
 
-**验证锚点**：`internal/platform/middleware/idempotency.go`（重放缓存与 `Idempotency-Replayed` 头实现）、`internal/platform/middleware/idempotency_test.go::TestIdempotencyMiddleware_KeyReuseConflictCanonicalEnvelope`；`[证据不足：当前 L4，成功重放路径缺专属测试]`。
+**When** 同键同体重放并检查首次响应、重放头和副作用。
+
+**Then** 已完成请求返回首次状态/响应并带 `Idempotency-Replayed: true`，不重复业务写入或审计；响应过期后的行为按生命周期契约，不得误删进行中键。
+
+**需求映射**：DATA-AS-001
+
+**验证锚点**：`go test ./internal/platform/middleware -run "Idempotency" -count=1`；真实 PG 验证唯一仲裁与响应恢复。
 
 ### AC-IDEM-002 幂等键同键异体冲突（ADR-018）
 
-**Given** 某写请求已以 `Idempotency-Key: K` 成功处理
-**When** 携同一 `K` 但不同请求体（`request_hash` 不一致）的请求到达
-**Then** 返回 `409 conflict`（同键异体），不进入业务处理，不覆盖首次响应缓存。
+**Given** 某 Idempotency-Key 已处理或正在处理，请求体 hash 不同。
 
-**验证锚点**：`internal/platform/middleware/idempotency_test.go::TestIdempotencyMiddleware_KeyReuseConflictCanonicalEnvelope`（同键异体 409 + 不覆盖缓存）、`::TestIdempotencyMiddleware_InProgressConflictCanonicalEnvelope`。
+**When** 携带相同 key、不同 body 提交。
+
+**Then** 返回 409 `conflict`，不进入业务处理、不覆盖首次响应或 request_hash；执行中同键异体同样不得绕过。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/platform/middleware -run "Idempotency.*Conflict" -count=1`。
 
 ### AC-IDEM-003 幂等键并发请求恰好一次副作用（ADR-018）
 
-**Given** K≥2 个携带同一 `Idempotency-Key` 的并发请求（请求体一致）
-**When** 全部请求完成
-**Then** 恰好一个请求执行业务写入，其余返回首次响应（`Idempotency-Replayed: true`）或等待后重放；副作用计数恰好为 1（`uq_idempotency_keys_scope_key` 唯一约束仲裁；与 `If-Match` 组合场景判定见 AC-API-003 (d)）。
+**Given** 至少两个相同 body、相同 key 的请求并发到达。
 
-**验证锚点**：唯一约束声明 `contracts/schema/00_platform.yaml`（`uq_idempotency_keys_scope_key`）；中间件仲裁 `internal/platform/middleware/idempotency_test.go::TestIdempotencyMiddleware_KeyReuseConflictCanonicalEnvelope`、`::TestIdempotencyMiddleware_InProgressConflictCanonicalEnvelope`；`[证据不足：当前 L4，K≥2 并发恰好一次副作用需 L6 并发夹具]` → LEFT-R22-01。
+**When** 同时提交并统计业务事实、审计、Outbox 和外部副作用。
+
+**Then** 唯一约束/事务仲裁保证恰好一个业务执行者，其余等待或重放首次响应；副作用计数为 1，不能仅以 HTTP 200 数量判断。并发未知提交结果由查询和恢复流程处理。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：真实 PG 并发测试 `go test ./internal/platform/middleware` 配合隔离库；当前若无并发夹具，登记待验证而非宣称通过。
 
 ### AC-RATE-001 分布式限流（ADR-019）
 
-**Given** 多实例共享限流计数（Redis/Lua，ADR-019）
-**When** 跨实例超过配额
-**Then** 计数一致并返回 429；共享存储不可用时退化为保守本地限流，不得无限放行。
+**Given** 至少两个服务实例共享 Redis/Lua 计数。
 
-**验证锚点**：`internal/platform/middleware/ratelimit_redis_test.go:25::TestRateLimit_Redis_ExhaustBurst`、`:78::TestRateLimit_Redis_MultiInstanceConsistency`、`:132::TestRateLimit_Redis_FailClose`（共享存储故障保守拒绝）；参数口径 `contracts/registries/limits.yaml`。
+**When** 跨实例累计超过配额并注入共享存储故障。
+
+**Then** 集群合计不超发，超限返回 429；计数窗口和原子性与 `limits.yaml` 一致。共享存储不可用执行登记的保守降级，不得无限放行，恢复后计数不得被重复累加。
+
+**需求映射**：SEC-003
+
+**验证锚点**：`go test ./internal/platform/middleware -run "RateLimit_Redis" -count=1`；真实 Redis 双实例故障注入。
 
 ### AC-SLO-001 SLO 与错误预算
 
-**Given** 定义了可用性、延迟、登录成功率和令牌签发成功率 SLI
-**When** 查询监控
-**Then** SLI 与错误预算燃尽率可计算、可告警——可用性按 generated/slo-registry.md（STD 11.1 展示）**分面**口径：**管理面 99.5%、认证面 99.9%、协议面 99.9%**（「月度」为展示层；判定与错误预算按 **28 天滚动窗口**，换算口径见该注册表），健康检查/SLI 按面分别计算（禁止笼统单一 99.9%）；延迟/登录成功率/令牌签发成功率/会话恢复成功率 SLI 引 [observability](architecture/observability.md) 表（API P99 < 500ms、登录成功率 99.9%（`slo.yaml authentication_business`）、令牌签发 99.9%）；不得用 SLO 数据替代安全事故响应。
+**Given** 已按 `slo.yaml` 定义分面 SLI、窗口和错误预算。
 
-**验证锚点**：SLO 注册表 `contracts/registries/slo.yaml`（分面可用性/28 天滚动窗口/登录与令牌成功率）；渲染层 `docs/generated/slo-registry.md`；注册表一致性 `scripts/check-registry-sync.py --strict`。
+**When** 查询管理、认证、协议面可用性及登录/令牌成功率、燃尽率和告警。
 
-### AC-RATE-002 限流四维取最严与降级（[observability](architecture/observability.md)）
+**Then** 按 28 天滚动窗口和各面成功/排除口径计算，管理、认证、协议目标不得合并成单一可用性数字；健康探针与业务请求区分。没有连续观测数据时只能写“暂无实测基线”，不得以注册表目标宣称达标。
 
-**Given** 多实例部署与共享限流存储（Redis）
-**When** IP/用户/client/端点族四维中任一维度超限
-**Then** 取最严维度返回 429 + `Retry-After` + IETF `RateLimit-Limit`/`RateLimit-Remaining`/`RateLimit-Reset` + `RateLimit-Policy`；Redis 不可用时认证面 **fail-close**（本地桶容量减半）、管理面只读 fail-open 并告警（26.4 降级表），均不得无限放行；多实例计数一致性按 AC-RATE-001 验收；限流参数只允许使用 STD 附录 D 已登记变量。
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
 
-**验证锚点**：`internal/platform/middleware/ratelimit_redis_test.go:191::TestRateLimit_Redis_IETFHeaders`（IETF 头）、`:231::TestRateLimit_Redis_GlobalInjection`；四维取最严 `internal/platform/middleware/ratelimit_test.go:99::TestRLDimension_SubSecondRatesKeepAPositiveQuota`、`:138::TestRateLimit_EmitsIETFHeaders`；降级表 `docs/architecture/observability.md`。
+**验证锚点**：`python3 scripts/check-registry-sync.py --strict`；从目标 Prometheus/监控环境导出 SLI、错误预算和告警记录。
+
+### AC-RATE-002 限流四维取最严与降级（[observability](../docs/architecture/observability.md)）
+
+**Given** 多实例、多维限流和共享存储已配置。
+
+**When** IP、用户、client、端点族任一超限，并使 Redis 故障。
+
+**Then** 任一维度超限按最严策略拒绝，429 与 Retry-After/IETF 头完整；认证、管理只读及其他面的降级按 observability 矩阵执行，认证高风险路径不得无限放行。参数只来自登记的环境/ limits 契约。
+
+**需求映射**：SEC-003、SEC-012
+
+**验证锚点**：`go test ./internal/platform/middleware -run "RateLimit" -count=1`；故障注入与响应头实测。
 
 ### AC-RATELIMIT-001 多实例分布式限流一致（ADR-019，SEC-003）
 
-**Given** ≥2 个服务实例共享限流计数（Redis/Lua）
-**When** 同一来源跨实例合计超过认证面单组限额
-**Then** 合计被拒（429），任一单实例视角均不超发——分布式计数下集群总通过量不超过单组限额；限流参数只允许使用 STD 附录 D 已登记变量。
+**Given** 至少两个实例共享同一认证限流计数。
 
-**验证锚点**：`internal/platform/middleware/ratelimit_redis_test.go:78::TestRateLimit_Redis_MultiInstanceConsistency`（多实例合计不超发）、`:164::TestRateLimit_Redis_TTL`（窗口过期一致性）。
+**When** 同一来源请求被分配到不同实例并超过单组配额。
 
-### AC-RATELIMIT-002 共享存储故障保守拒绝（ADR-019，[observability](architecture/observability.md)）
+**Then** Redis/Lua 原子计数使集群总通过量不超过该组限额，超限统一 429；窗口过期和 TTL 一致，单实例本地桶不能绕过集群总量。
 
-**Given** 共享限流存储（Redis）不可用
-**When** 高风险操作（认证/令牌签发/密码重置等）到达
-**Then** 按 [observability](architecture/observability.md) 降级表执行：认证面 fail-close（本地桶容量减半后仍拒绝超限请求），高风险操作在无法确认配额时**保守拒绝**，不得无限放行；管理面只读可 fail-open 并告警。
+**需求映射**：SEC-003、SEC-012
 
-**验证锚点**：`internal/platform/middleware/ratelimit_redis_test.go:132::TestRateLimit_Redis_FailClose`（Redis 不可用 fail-close）、`:59::TestRateLimit_Redis_DeniedWritesUnifiedErrorBody`；降级矩阵 `docs/architecture/observability.md`。
+**验证锚点**：`go test ./internal/platform/middleware -run "MultiInstanceConsistency|RateLimit_Redis_TTL" -count=1`；双实例端到端复压。
 
-### AC-EVENT-002 Outbox 事件幂等与崩溃恢复（[outbox](design/infrastructure/outbox.md)）
+### AC-RATELIMIT-002 共享存储故障保守拒绝（ADR-019，[observability](../docs/architecture/observability.md)）
 
-> **投递设施唯一性**：Webhook 投递统一由 `outbox` 承载（`aggregate_type='webhook'`），本条的幂等与租约回收验收同时覆盖 Webhook 投递；`outbox.max_attempts` 默认值以 `contracts/registries/outbox.yaml` 为唯一口径。
+**Given** Redis 不可用，认证、令牌、密码重置等高风险请求持续到达。
 
-**Given** 同一 `(aggregate_type, aggregate_id, event_type)` 事件
-**When** 人工重放或 Worker 重复领取
-**Then** 按 `event_id` 去重作用域保证同聚合同类型事件仅一个在途实例，去重记录 TTL 7d；Worker 崩溃后事件按租约回收（≤60s）回到 `pending` 并交出 `locked_by`，不产生双投递副作用；与 AC-EVENT-001 状态迁移表联合验收。
+**When** 超过本地保守容量并检查管理只读与告警。
 
-**验证锚点**：`internal/platform/outbox/worker_test.go:288::TestWorker_MultipleWorkers_NoDuplicatePickup`（重复领取/双投递防护）；`[证据不足：当前 L4，租约超时回收（≤60s）需 L6 崩溃夹具]`。
+**Then** 无法确认共享配额时认证/高风险操作按矩阵 fail-close 或保守拒绝，不得无限放行；管理只读若允许 fail-open 必须可观测且不扩大安全豁免，恢复后告警解除有记录。
 
-### AC-SLO-002 API 延迟与压测刻度（[observability](architecture/observability.md) / PERF）
+**需求映射**：SEC-003、SEC-012
 
-**Given** L2 压测环境（[observability.md §2](architecture/observability.md#2-性能基线l0-l3-分层) L2 定义）
-**When** 稳态采样 ≥10 分钟
-**Then** API P99 延迟 < **500ms**（[observability](architecture/observability.md)，排除长连接探针）；L1 数据库单表目标刻度：点查 <1ms、范围查 <10ms、写 <50ms（PERF L1 目标刻度，非 SLO，与 L2 分层不可互比）；压测数据集的分档 QPS 刻度（100/1,000/10,000）仅为压测口径，不得引用为生产 SLO；生产容量口径见 [non-functional §6.1](requirements/non-functional.md)。
+**验证锚点**：`go test ./internal/platform/middleware -run "FailClose|DeniedWrites" -count=1`；Redis 断连/恢复演练。
 
-**验证锚点**：分层口径 `docs/architecture/observability.md`（L0–L3、API P99<500ms、L1 单表刻度）；SLO 注册表 `contracts/registries/slo.yaml`；`[证据不足：当前 L4，L2 压测稳态 P99 需 L6 压测报告]`。
+### AC-EVENT-002 Outbox 事件幂等与崩溃恢复（[outbox](../docs/design/infrastructure/platform.md)）
 
-## 6. 前端功能、设计系统与导航
+**Given** 同一聚合事件被重放、重复领取，worker 在 processing 中崩溃。
 
-> 本节条件对应 [design/frontend/README.md](design/frontend/README.md) 与 [开发规范 §2.2](GuliangIAM-开发规范.md#22-样式管理) / [§2.11](GuliangIAM-开发规范.md#211-导航与侧边栏规范)。
-> **编号同源**：`AC-FE-0nn` 与 [requirements/functional.md §10](requirements/functional.md#10-前端管理控制台-reqmodule-fe) 的 `FE-0nn` **一一对应、同号同义**；前端治理登记项（SRS 无数值编号的承载项，见 §8.3）使用独立号段 `AC-FEGOV-`，不得占用 `AC-FE-` 号段。
+**When** 等待租约回收并统计消费次数和业务副作用。
+
+**Then** event_id/聚合去重保证同事件仅一个有效执行，去重 TTL 按 outbox 注册表；崩溃后租约超时回 pending、释放旧 owner，新 worker 可恢复。外部副作用无法靠重试保证恰好一次时，以幂等键、查询和对账闭环。
+
+**需求映射**：DATA-AS-001
+
+**验证锚点**：`go test ./internal/platform/outbox -run "MultipleWorkers|Lease|Timeout" -count=1`；双实例 kill-worker 崩溃测试待执行。
+
+### AC-SLO-002 API 延迟与压测刻度（[observability](../docs/architecture/observability.md) / PERF）
+
+**Given** 性能测试环境、数据分布和请求组合已定义。
+
+**When** 按批准的稳态模型采样，记录 P50/P99、错误率、资源饱和和依赖耗时。
+
+**Then** 性能阈值只引用 [non-functional.md](requirements/non-functional.md) 与经批准的发布基线；报告不得混用 L1 数据库刻度、L2 API 压测和生产 SLO，也不得用空路径或剔除 Argon2id/MFA/DB/审计后的结果代替端到端认证。当前无本批压测报告，结论保持待验证。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：按 `contracts/registries/slo.yaml` 和测试计划执行 L2/L3 压测；报告须含环境、数据集、预热、并发、分位算法和原始结果。
+
+## 8. 管理控制台与前端治理
+
+**测试重点**：页面可达、写操作可完成、错误可理解和权限不泄露是最低要求；前端隐藏只改善体验，所有安全结论以后端授权、脱敏和租户隔离为准。
 
 ### AC-FE-001 管理页面覆盖所有后端域
 
-**Given** 后端按模块声明的路由（各 `internal/transport/http/api/v1/*/routes.go`）与前端路由表 `web/src/app/router/router.tsx`
-**When** 逐模块比对可管理资源
-**Then** 每个具备管理语义的后端域在控制台至少有一个可达的管理页面，且该页面经菜单可达或在 `NON_NAV_ROUTES`/`NON_NAV_PREFIXES` 中登记理由；`scripts/check-frontend-coverage.py` 的全部规则通过；判定为「无归属」的资源必须登记为需求编号（如 FE-014~FE-017），不得静默缺页。
+**Given** 已发布后端业务域、前端路由和导航登记可枚举。
 
-**验证锚点**：门禁 `scripts/check-frontend-coverage.py`（路由↔页面↔菜单↔《控制台设计》菜单表四者闭合）；路由事实源 `web/src/app/router/router.tsx`；菜单事实源 `web/src/features/navigation/menu.tsx`。
+**When** 逐模块比对菜单、路由、页面与可操作资源，访问非导航详情页。
+
+**Then** 每个纳入发布范围的管理域有可达页面或经书面批准的豁免/内部端点理由；菜单、路由、面包屑和非导航登记一致，不得静默缺页。实验性适配器是否豁免由产品逐项裁决。
+
+**需求映射**：FE-014、FE-017
+
+**验证锚点**：`python3 scripts/check-frontend-coverage.py && python3 scripts/gen_frontend_registry.py --check`；逐域浏览器清单。
 
 ### AC-FE-002 暗色模式
 
-**Given** 用户在个人设置中选择 `light` / `dark` / `system`
-**When** 切换选择或操作系统配色偏好变化
-**Then** 全部视觉常量经 `--gl-*` 令牌切换，页面内不出现随主题漏改的硬编码色值；`system` 档必须跟随 `prefers-color-scheme` 实时生效；偏好持久化并在首帧前应用（不出现白屏闪烁）；首帧前应用不得阻塞交互。
+**Given** 用户选择 light/dark/system，系统主题偏好可变化。
 
-**验证锚点**：`web/src/features/theme/theme-store.test.ts`（light/dark/system 持久化与首帧应用）；设计令牌镜像 `web/src/app/theme/brand-palette.ts` + 门禁 `scripts/check-token-parity.py`。
+**When** 切换主题、刷新首帧并改变 OS 配色。
+
+**Then** 全部颜色经 `--gl-*` 令牌联动，无漏改硬编码；system 实时跟随，偏好持久化并在首帧前应用且不阻塞交互。
+
+**需求映射**：FE-002
+
+**验证锚点**：`pnpm --dir web test --run theme-store`；`python3 scripts/check-token-parity.py`；浏览器检查首帧和对比度。
 
 ### AC-FE-003 国际化
 
-**Given** 语言包位于 `web/src/shared/i18n/locales/`，14 种语言（`de`/`en`/`es`/`fr`/`ja`/`ko`/`pl`/`pt`/`ru`/`tr`/`uk`/`vi`/`zh-CN`/`zh-TW`），并含独立 `auth` 命名空间
-**When** 切换语言或新增用户可见文案
-**Then** 全部语言包存在同名键，`auth` 命名空间独立不与其他命名空间串键；语言选择持久化并可由 URL/浏览器偏好推断；日期、数字、货币经 `Intl` 按当前语言格式化，不得使用硬编码格式；缺失键在开发模式显式暴露，不得静默显示空白。
+**Given** 语言包含 FE-003 登记的语言和独立 auth 命名空间。
 
-**验证锚点**：门禁 `scripts/check-i18n-keys.py`（14 语言键全量一致 + 命名空间解析）；语言包 `web/src/shared/i18n/locales/en/common.json`；初始化 `web/src/shared/i18n/index.ts`。
+**When** 切换语言、新增用户可见 key、格式化日期/数字/货币并检查缺失翻译。
+
+**Then** 各语言键集合与命名空间解析一致，选择可持久化；格式化使用 Intl/当前 locale，不改变业务值。键齐全不代表人工翻译完整，zh-CN/zh-TW/en 真实语义和其他语言回退须分别记录。
+
+**需求映射**：FE-003
+
+**验证锚点**：`python3 scripts/check-i18n-keys.py && python3 scripts/gen-help-locales.py --check`（如适用）；组件与语言切换 E2E。
 
 ### AC-FE-004 前端权限控制非安全边界
 
-**Given** 用户无某权限点
-**When** 前端渲染对应菜单/按钮与直连后端端点
-**Then** `usePermissions`/`PermissionGuard` 对不可用入口**不渲染**（非禁用，与 AC-FEGOV-002 一致）；对应后端端点独立执行权限校验，越权返回 403 `forbidden`——前端隐藏不构成授权依据，任何仅依赖前端隐藏的端点均按 AC-PERM-003 违例处理。
+**Given** 用户缺少某权限点，直接访问菜单、按钮和 API。
 
-**验证锚点**：`web/src/shared/ui/PermissionGuard.test.tsx`（无权限不渲染）；权限 key 登记门禁 `scripts/check-permission-keys.py`。
+**When** 渲染页面并绕过前端调用后端。
+
+**Then** 无权菜单/入口不渲染而非仅禁用；后端对每个请求独立鉴权，越权按 403/404 契约拒绝。不得把前端 PermissionGuard、隐藏按钮或路由守卫当作安全边界。
+
+**需求映射**：FE-004
+
+**验证锚点**：`pnpm --dir web test --run PermissionGuard`；`python3 scripts/check-permission-keys.py`；后端越权 API 测试。
 
 ### AC-FE-005 会话空闲超时提醒
 
-**Given** 生效会话策略（ORG-009：组织可在受控范围内覆盖 idle/absolute 超时，系统默认 idle 提醒为 30 分钟）
-**When** 前端读取生效策略并跟踪用户活动
-**Then** 前端**读取**生效策略而非固化默认值；临近 idle 超时前给出可取消的提醒倒计时；用户活动按策略重置 idle 计时；absolute 超时**不因活动而延长**；策略在会话中被修改时前端以服务端返回的生效值为准；超时后跳转登录并保留可安全恢复的返回目标。
+**Given** 组织存在生效的 idle/absolute 会话策略，用户持续或停止活动。
 
-**验证锚点**：`web/src/features/session/session-store.test.ts`（会话策略/活动重置）；生效策略读取 `web/src/features/session/useSessionBootstrap.ts`。
+**When** 临近 idle、继续操作、超过 absolute、修改策略并超时。
+
+**Then** 前端读取服务端生效策略并显示可取消提醒，活动只重置 idle；absolute 不延长，策略变更以服务端返回为准。超时后安全跳登录并保留可验证的返回目标，不把本地计时当作服务端会话有效性。
+
+**需求映射**：FE-005、ORG-009
+
+**验证锚点**：`pnpm --dir web test --run session-store`；浏览器假时钟/真实会话测试与后端策略 API。
 
 ### AC-FE-006 401 全局拦截与并发去重
 
-**Given** SPA 任一请求收到 401，且存在多个并发请求同时失效
-**When** 全局拦截器处理
-**Then** 并发去重后仅触发**一次**会话失效处理（登出或刷新），不重复弹窗/重复跳转、不产生多个并发刷新竞态；处理行为在全部 14 语言包均有用户可见文案（AC-FEGOV-004 联动）。
+**Given** 多个并发请求同时收到 401，可能正在刷新会话。
 
-**验证锚点**：`web/src/shared/api/http.test.ts`（401 全局拦截与并发去重 single-flight）。
+**When** 全局拦截器处理并发失效并完成或放弃刷新。
+
+**Then** 只触发一次会话失效/刷新 single-flight，不重复弹窗、跳转或并发 refresh；失败后进入一致登录态，不循环重试。所有用户可见提示纳入 i18n。
+
+**需求映射**：FE-006
+
+**验证锚点**：`pnpm --dir web test --run http.test`；浏览器并发 401 场景。
 
 ### AC-FE-007 主题编辑器
 
-**Given** 主题编辑器页面与令牌白名单
-**When** 用户修改令牌并保存或导入外部主题
-**Then** 仅允许修改白名单内的 `--gl-*` 令牌，白名单外字段被拒绝；保存前提供实时预览与对比；非法值（越界数值、非法颜色、含 `url(`/`expression(` 等可注入构造）被校验拒绝，不得注入任意 CSS；导出的主题可被再次导入并复现同一结果；主题作用域限定于当前组织/用户，不污染系统默认值。
+**Given** 主题编辑器加载令牌白名单和当前组织/用户主题。
 
-**验证锚点**：`web/src/pages/theme-editor/ThemeEditorPage.tsx`（白名单令牌编辑/预览/导入导出）；令牌镜像与门禁见 `web/src/app/theme/brand-palette.ts`、`scripts/check-token-parity.py`。
+**When** 编辑、预览、保存、导入导出并提交非法颜色、越界值或 CSS 注入构造。
+
+**Then** 只允许白名单 `--gl-*` 令牌，非法值、`url(`、`expression(` 等危险构造被拒，不能注入任意脚本/CSS；预览/对比可用，导入导出可复现且不污染系统默认或其他租户。
+
+**需求映射**：FE-007
+
+**验证锚点**：`pnpm --dir web test --run ThemeEditor`（若无专属测试则记录缺口）；`python3 scripts/check-token-parity.py`；安全浏览器验证。
 
 ### AC-FE-008 个人中心
 
-**Given** 已登录用户进入个人中心
-**When** 执行资料修改、密码修改、MFA 管理、会话语查看与撤销
-**Then** 用户仅能读取与修改自己的资源，越权访问他人资源返回 404；密码修改与 MFA 解绑属高风险操作，须重新认证后方可提交；会话/设备列表展示当前会话并支持撤销其他会话，撤销后对应会话立即失效；本人安全事件可查看，但不泄露他人信息。
+**Given** 已登录用户进入个人中心，可管理本人资料、密码、MFA、会话和设备。
 
-**验证锚点**：`web/src/pages/account/AccountPage.test.tsx`、`web/src/pages/account/AccountPasswordSection.test.tsx`、`web/src/pages/account/AccountLoginsSection.test.tsx`（本人资源、改密与登录设备列表）。
+**When** 修改资料/密码、解绑 MFA、撤销会话并尝试访问他人资源。
+
+**Then** 只能操作本人资源，他人/跨租户按 404 防枚举；改密、MFA 解绑等高风险操作要求 step-up/重新认证。撤销后会话立即失效，安全事件和设备信息不泄露他人数据。
+
+**需求映射**：FE-008
+
+**验证锚点**：`pnpm --dir web test --run Account`；本人/他人 API 越权与 step-up 集成测试。
 
 ### AC-FE-009 系统信息页面
 
-**Given** 系统信息页面
-**When** 具有相应权限的用户访问，无权用户直接请求同一数据面
-**Then** 页面展示版本、构建标识/提交号、启用的能力开关、数据库与迁移版本等运行期事实，取值来自服务端而非前端硬编码；响应中不得包含密钥、令牌、连接串口令或其他敏感配置；无权用户被拒绝（403）且不返回部分数据。
+**Given** 有权用户和无权用户访问系统信息页及数据 API。
 
-**验证锚点**：`web/src/pages/system-info/SystemInfoPage.tsx`（取值来自服务端运行期事实；无前端硬编码）。注：该页面当前无专属组件测试，属证据边界的测试缺口。
+**When** 读取版本、构建、能力、数据库/迁移信息并检查敏感字段。
+
+**Then** 展示值来自服务端运行期事实而非硬编码，不包含密钥、令牌、连接串口令或敏感配置；无权请求返回 403 且不返回部分数据。
+
+**需求映射**：FE-009
+
+**验证锚点**：页面/API 浏览器验证与响应脱敏检查；当前无专属组件测试时记录待验证。
 
 ### AC-FE-010 全部登录方式的前端组件
 
-**Given** 系统支持的登录方式（密码、短信/邮箱 OTP、TOTP、WebAuthn 硬件密钥、Passkey、扫码（微信/钉钉等）、Face ID 活体、设备码、CAS/SAML/OIDC 联邦）
-**When** 用户走完每条登录流程的异常分支
-**Then** 每种方式均有对应前端组件且可从登录入口到达；每个组件处理过期、重复提交、限流与取消分支并给出可操作提示；一次性凭据与验证码在界面上自动遮蔽、不写入日志与前端持久化存储；联邦登录的回跳目标经白名单校验。
+**Given** 系统已发布密码、OTP、MFA、WebAuthn/Passkey、扫码、设备码、Face ID 和联邦等登录方式。
 
-**验证锚点**：`web/src/pages/auth/LoginSigninForm.test.tsx`、`LoginQrcodeCard.test.tsx`、`Web3LoginPanel.test.tsx`、`SamlCallbackPage.test.tsx`（各登录方式异常分支与回跳处理）。
+**When** 逐方式完成成功、过期、重复提交、限流、取消和联邦回跳异常。
+
+**Then** 每种已声明支持的方式有可达组件和可操作错误反馈；一次性凭据不在界面持久化或写日志，回跳目标经白名单。未纳入发布或外部未验证的方式须明确标识，不得用同一通用登录页假装全部闭环。
+
+**需求映射**：FE-010
+
+**验证锚点**：目标登录组件测试（LoginSigninForm、LoginQrcodeCard、SamlCallbackPage 等）；真实 IdP/设备浏览器 E2E。
 
 ### AC-FE-011 文件上传
 
-**Given** 头像与资源等上传入口
-**When** 上传合法文件、超限文件与可执行/带脚本内容
-**Then** 类型与大小在**前后端双侧**校验且服务端为权威判定（绕过前端不得成功）；拒绝带脚本的内容类型与可内联执行的 SVG 等载荷；上传过程提供进度与可取消，取消后不留残留对象；返回的对象引用为稳定标识，不返回本地路径或凭据。
+**Given** 头像和资源具有上传入口，服务端配置大小/类型/存储策略。
 
-**验证锚点**：`web/src/shared/ui/ImageCropUpload.tsx`（前端类型/大小校验与裁剪上传）；服务端权威校验见上传端点实现（`internal/transport/http/api/v1/users/` 上传用例）与 `[证据不足：当前 L4，需 L6 上传边界夹具]`。
+**When** 上传合法、超限、伪造 MIME、可执行脚本/SVG，并取消上传。
+
+**Then** 前后端均校验且服务端为权威，绕过前端不能上传危险内容；进度和取消可用，取消不残留对象，返回稳定对象引用而非本地路径或凭据。
+
+**需求映射**：FE-011
+
+**验证锚点**：`pnpm --dir web test --run ImageCropUpload`；服务端上传边界与对象存储清理集成测试。
 
 ### AC-FE-012 可折叠侧边栏导航
 
-**Given** 控制台主框架的侧边栏
-**When** 折叠/展开、刷新页面、键盘操作
-**Then** 折叠状态持久化并在刷新后保留；折叠态下图标可通过键盘聚焦、悬停/聚焦显示完整标签；层级展开状态在导航后保持合理还原；折叠动画遵循 `prefers-reduced-motion`；折叠不导致菜单项不可达（不得依赖仅鼠标可用的交互）。
+**Given** 控制台主框架含可折叠侧边栏和多级导航。
 
-**验证锚点**：`web/src/app/layout/AppShell.tsx`（侧边栏折叠/键盘可达/持久化）；折叠持久化状态由 layout 组件与浏览器存储承载；`prefers-reduced-motion` 处理见全局样式。
+**When** 折叠/展开、刷新、键盘遍历、恢复层级并启用 reduced-motion。
+
+**Then** 状态持久化，键盘可聚焦并通过悬停/焦点获得完整标签；刷新后导航状态合理恢复，不依赖鼠标才能到达菜单，动画尊重 prefers-reduced-motion。
+
+**需求映射**：FE-012
+
+**验证锚点**：组件测试与浏览器键盘/响应式 E2E；检查本地存储状态。
 
 ### AC-FE-013 统一全局样式规范
 
-**Given** 表单分区、空状态、页面过渡三类通用呈现
-**When** 逐个页面核对
-**Then** 表单按分区组织且分区标题/说明/错误位一致；列表与详情空状态使用统一空状态组件并给出下一步动作，不得出现空白页；页面过渡与加载使用统一组件，全部动画在 `prefers-reduced-motion: reduce` 下退化为无动画但不丢失信息。
+**Given** 页面包含表单分区、空状态、加载和页面过渡。
 
-**验证锚点**：`web/src/shared/ui/FormSection.test.tsx`（统一表单分区标题/说明/错误位）；设计约束见 `docs/design/frontend/interaction.md`。
+**When** 遍历同族页面并在 reduced-motion 下核对。
+
+**Then** 分区标题、说明和错误位一致；空状态使用统一组件并给出下一步，加载/错误不呈现为空白页；动画降级不丢失信息。
+
+**需求映射**：FE-013
+
+**验证锚点**：`pnpm --dir web test --run FormSection`；`python3 scripts/check-ui-wiring.py` 与页面人工/视觉清单。
 
 ### AC-FE-014 CAS 单点登出控制台入口
 
-**Given** 控制台 CAS 单点登出入口与后端 `POST /api/v1/auth/cas/logout`
-**When** 携带 `service` 参数发起登出并重复触发
-**Then** 回跳目标仅在白名单内方可使用，白名单外的 `service` 被拒绝（不得发生开放重定向）；登出为幂等操作，重复进入不产生错误态或重复会话终止；无活动会话时仍返回成功语义；登出完成后的落地页为白名单内目标或 CAS 登录页。
+**Given** CAS 单点登出页面和 `POST /auth/cas/logout` 可用。
 
-**验证锚点**：`web/src/pages/auth/CasLogoutPage.tsx`、`CasLogoutPageCard.tsx`（CAS 登出入口与白名单回跳）；后端 `POST /api/v1/auth/cas/logout` 路由声明见 `internal/transport/http/api/v1/auth/routes.go`。
+**When** 携带白名单内外 service、重复登出且无活动会话。
+
+**Then** 仅允许白名单回跳，外部 service 不得形成开放重定向；重复/无会话登出保持幂等成功语义，不重复终止其他会话，落地页为允许目标或 CAS 登录页。
+
+**需求映射**：FE-014
+
+**验证锚点**：`pnpm --dir web test --run CasLogout`；后端 CAS 路由和重定向安全测试。
 
 ### AC-FE-015 会话 transcript 查看器
 
-**Given** 会话 transcript 读取端点与查看器页面
-**When** 有权用户打开一次会话的 transcript，无权用户或越权租户请求同一会话
-**Then** 有权用户可加载消息序列并支持分页或虚拟滚动；服务端完成脱敏，响应中不含凭据、令牌明文或未脱敏的个人信息；越权请求返回 404（而非 403），不得通过状态码或响应体差异泄露会话是否存在。
+**Given** 会话 transcript 有读取端点和查看器。
 
-**验证锚点**：`web/src/pages/entries/EntryTranscriptPageCard.test.tsx`、`useEntryTranscriptPageController.test.tsx`（transcript 加载/分页/越权 404 处理）。
+**When** 有权用户分页查看，无权/跨租户用户请求同一会话。
+
+**Then** 有权用户可加载消息并分页/虚拟滚动，服务端脱敏凭据、令牌和未批准个人信息；越权或跨租户返回 404，不通过错误差异泄露会话存在性。
+
+**需求映射**：FE-015
+
+**验证锚点**：`pnpm --dir web test --run EntryTranscript`；后端租户与脱敏集成测试。
 
 ### AC-FE-016 独立支付二维码页
 
-**Given** 独立二维码页与非宿主浏览器场景
-**When** 页面展示二维码并推进支付结果
-**Then** 二维码与轮询均只读订单资源，订单状态完全由服务端状态机裁决，前端不据本地推断改变状态；轮询在页面不可见（`visibilitychange` 隐藏）时暂停，在终态（成功/失败/取消/过期）停止；页面刷新或重新进入后可由服务端状态恢复显示，不产生重复支付副作用。
+**Given** 独立支付二维码页可在非宿主浏览器打开。
 
-**验证锚点**：`web/src/pages/orders/OrderPayPage.tsx`（独立支付页：二维码/轮询/终态停止由服务端状态机驱动）。
+**When** 展示二维码、切换标签可见性、到达终态、刷新并重进页面。
+
+**Then** 二维码和轮询只读服务端订单，状态由服务端状态机裁决；隐藏时暂停、终态停止，刷新后恢复服务端状态，不产生重复支付或本地推断的成功。
+
+**需求映射**：FE-016
+
+**验证锚点**：`pnpm --dir web test --run OrderPay`（若无专属测试记录缺口）；支付沙箱浏览器 E2E。
 
 ### AC-FE-017 密码重置的应用上下文
 
-**Given** 带应用上下文的密码重置入口（路径段或查询参数）
-**When** 分别提交存在的账户名与不存在的账户名
-**Then** 应用上下文只影响品牌与展示策略，不参与账户定位；两类提交的用户可见响应一致（不区分账户是否存在），响应时序与状态码不构成枚举通道；应用上下文无效时回落到系统默认品牌而非报错泄露。
+**Given** 密码重置链接携带应用上下文，账户存在或不存在。
 
-**验证锚点**：`web/src/pages/auth/ForgotPasswordPage.tsx`（应用上下文仅影响品牌/展示，账户定位与响应不区分存在性）；设计约束见 `docs/design/frontend/interaction.md`。
+**When** 分别提交找回请求、使用无效上下文并比较响应/时序。
+
+**Then** 应用上下文只影响品牌和展示，不参与账户定位；两类响应和状态一致，不构成账号枚举，无效上下文回落默认品牌而不泄露应用信息。
+
+**需求映射**：FE-017
+
+**验证锚点**：`pnpm --dir web test --run ForgotPassword`；后端防枚举响应与时延对比测试。
 
 ### AC-FEGOV-001 设计令牌单一来源
 
-**Given** 前端视觉常量集中在 `web/src/styles.css` 的 `--gl-*` 变量
-**When** 检索 `web/src/**/*.tsx` 与 `web/src/**/*.css`
-**Then** 不存在行内颜色（`style={{ color: ... }}` 中的字面色值）与未登记的十六进制色值；新增的视觉常量在 `styles.css` 中已声明对应 `--gl-*` 令牌；`@media (prefers-reduced-motion: reduce)` 覆盖所有过渡与动画。
+**Given** 视觉常量集中在登记的 `--gl-*` 令牌和主题镜像。
 
-**验证锚点**：门禁 `scripts/check-token-parity.py`（令牌单一来源/硬编码色值扫描）；令牌镜像 `web/src/app/theme/brand-palette.ts`。
+**When** 扫描 TSX/CSS 字面颜色、未登记令牌和动画媒体查询。
+
+**Then** 不存在违规行内/十六进制色值，新令牌先在单一来源声明；reduced-motion 覆盖过渡与动画。门禁例外必须显式登记，不得局部绕过。
+
+**需求映射**：FE-013
+
+**验证锚点**：`python3 scripts/check-token-parity.py`。
 
 ### AC-FEGOV-002 导航单一事实源
 
-**Given** 菜单集中在 `web/src/features/navigation/menu.tsx` 的 `menuGroups`
-**When** 新增一个页面
-**Then** 该页面已在 `menuGroups` 注册（含 `key`/`label`/`icon`，分组 `routeKeys` 覆盖其路径），面包屑由 `getBreadcrumbs()` 派生而非页面自建；无权限时该菜单项**不渲染**（而非禁用）；组内全部子项不可见时分组自动隐藏。
+**Given** 菜单集中在单一 menuGroups 事实源，页面和权限已登记。
 
-**验证锚点**：菜单单一事实源 `web/src/features/navigation/menu.tsx`；渲染层生成 `scripts/gen_frontend_registry.py`（`docs/design/frontend/registry.md`）。
+**When** 新增页面、渲染无权菜单并检查面包屑和分组。
+
+**Then** 菜单项含 key/label/icon 且 routeKeys 覆盖路径，面包屑由导航派生；无权项不渲染，组内全隐藏时分群隐藏。
+
+**需求映射**：FE-001、FE-012
+
+**验证锚点**：`pnpm --dir web test --run menu`；`python3 scripts/gen_frontend_registry.py --check`。
 
 ### AC-FEGOV-003 菜单一致性门禁
 
-**Given** `menu.test.ts` 与 CI
-**When** 提交包含菜单或路由变更
-**Then** 三项校验全部通过：(a) 每个菜单 `key` 在路由表中存在；(b) 分组 `routeKeys` 覆盖该组全部子项路径；(c) 所有 `nav.*` i18n 键在 `web/src/shared/i18n/locales/` 的全部 14 个语言包中存在；任一失败即门禁失败。
+**Given** 菜单、路由、i18n 和 CI 门禁已接入。
 
-**扩展范围**：门禁的键范围应从 `nav.*` 扩到**全部用户可见键**——遍历 `web/src/**/*.tsx` 中的 `t('...')` 字面量键，要求 14 个语言包均存在同名键；缺失键清单必须在失败输出中逐条列出（不得只报总数）。动态拼接键（模板字符串）必须短路为「不校验但计数」，并在输出中给出计数，避免因动态键导致门禁长期被跳过。
+**When** 提交菜单/路由/可见文案变更，包含动态拼接 key。
 
-**验证锚点**：门禁 `scripts/check-registry-sync.py --strict`、`scripts/gen_frontend_registry.py`、`scripts/check-i18n-keys.py`（全量键遍历与动态键计数）。
+**Then** 菜单 key、分组覆盖和 nav 键检查通过；全量 `t('...')` 字面 key 在各语言包存在，失败逐条列出。动态键不得静默漏检：按现行规则短路并计数输出。
+
+**需求映射**：FE-001、FE-003
+
+**验证锚点**：`python3 scripts/check-i18n-keys.py && python3 scripts/check-registry-sync.py --strict && python3 scripts/gen_frontend_registry.py --check`。
 
 ### AC-FEGOV-004 国际化覆盖
 
-**Given** 语言包位于 `web/src/shared/i18n/locales/`，14 种语言（`de`/`en`/`es`/`fr`/`ja`/`ko`/`pl`/`pt`/`ru`/`tr`/`uk`/`vi`/`zh-CN`/`zh-TW`）
-**When** 新增用户可见文案
-**Then** 全部语言包均存在同名键；缺失键在开发模式下必须显式暴露（回落到键名或默认语言），不得静默显示空白。
+**Given** 用户可见文案分布于各页面和 help 命名空间。
 
-## 7. API 契约
+**When** 新增文案、切换语言并制造缺失 key。
 
-> 本节条件对应 [openapi/openapi.yaml](../openapi/openapi.yaml) 的错误契约与《开发规范手册》附录 C。应用错误码与协议错误码定义源**唯一**为 `contracts/registries/errors.yaml`；附录 C 仅为其生成投影。
+**Then** 所有语言包的同名键检查通过；开发模式显式暴露缺失，不静默空白。真实翻译覆盖、help 生成回退和占位文案另按内容审查，不以键存在替代语义验收。
 
-**验证锚点**：门禁 `scripts/check-i18n-keys.py`（14 语言键一致）；语言包 `web/src/shared/i18n/locales/en/common.json`；错误码契约 `contracts/registries/errors.yaml` 与 `internal/platform/errors/errors.go`。
+**需求映射**：FE-003
+
+**验证锚点**：`python3 scripts/check-i18n-keys.py`；`python3 scripts/check-descriptions-responsive.py` 及 help 生成零差异（适用时）。
+
+## 9. API 错误、幂等与三面边界
+
+**测试重点**：应用、OAuth/OIDC、SCIM 和 AI 数据面的响应契约分别验证；幂等重放先于乐观锁，三面路由、限流、指标和审计可独立枚举。
 
 ### AC-API-001 错误码命名空间分离
 
-**Given** 应用错误码定义于 `internal/platform/errors/errors.go`，协议错误码属 RFC 6749/6750/9449
-**When** 遍历 `internal/**/*.go`（排除 `_test.go`）
-**Then** 业务端点只使用 `errors.Code` 常量，不出现手写的 `"code": "<字面量>"` 错误体；协议错误码（`invalid_client`/`invalid_grant`/`invalid_scope`/`invalid_redirect_uri`/`unsupported_grant_type`/`invalid_token`）只出现在协议端点；`bad_request`、`internal_error`、`method_not_allowed`、`service_unavailable` 等未登记名称不存在于源码。 <!-- naming-allow：本行仅声明该字面量已废弃，不得在代码或契约中使用 -->
+**Given** 应用错误与协议错误分属不同命名空间。
 
-**验证锚点**：门禁 `scripts/check-errors.py`（错误码命名空间与字面量扫描）、`scripts/check-error-response.sh`；错误码常量契约 `internal/platform/errors/errors_test.go`。
+**When** 扫描生产 Go 源码并在各 API 面触发错误。
+
+**Then** 业务端点使用 `internal/platform/errors`/注册表错误码，不手写未登记 code；协议码只出现在对应协议面，废弃或未登记名称不得存在。错误包装保留分类与 `%w`，不得自造无状态错误。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`python3 scripts/check-errors.py && bash scripts/check-error-response.sh`；`go test ./internal/platform/errors ./internal/transport/http/route -count=1`。
 
 ### AC-API-002 统一响应封装
 
-**Given** 所有错误经统一错误中间件序列化
-**When** 触发任一类错误
-**Then** 响应体为 `{"error":{"code","message","details"},"requestId","traceId"}`（唯一目标形态），`requestId` 与 `X-Request-Id` 一致且可在日志/审计/Sentry 中检索；响应不含堆栈、SQL、内部路径或密钥值；列表响应固定为 `{"items":[...],"page":{"page","pageSize","total"}}`。
+**Given** 所有应用错误和列表经统一序列化出口。
 
-**验证锚点**：门禁 `scripts/check-error-response.sh`（统一错误/列表封装体）；`internal/transport/http/route/http_test.go`（`route.WriteError` 唯一出口）。
+**When** 触发校验、拒绝、冲突、依赖和内部错误。
+
+**Then** 错误体为当前统一的 error/code/message/details 与 requestId/traceId 结构，requestId 与响应头一致且可检索；不泄露堆栈、SQL、内部路径或秘密。列表 items/page/total 稳定，total 与过滤一致。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/transport/http/route -count=1 && bash scripts/check-error-response.sh`。
 
 ### AC-API-003 幂等与乐观锁
 
-**Given** 写接口声明需要幂等，且可编辑资源返回 `ETag`
-**When** (a) 以相同 `Idempotency-Key` 与相同请求体重放；(b) 以相同 key 但不同请求体重放；(c) 使用过期 `If-Match` 提交更新
-**Then** (a) 返回首次响应并附 `Idempotency-Replayed: true`，且**不**重复写入 `records`；(b) 返回 `409 conflict`；(c) 返回 `412 precondition_failed` 并附当前 `revision`。三种情况下 `idempotency_keys` 与 `revision` 的状态均可核验。
+**Given** 写接口启用幂等，可编辑资源支持 ETag/If-Match。
 
-**(d) 幂等键与 `If-Match` 同时出现（组合场景，必须明确定义）**
+**When** 同键同体、同键异体、过期 If-Match，以及键与 If-Match 同时出现。
 
-**Given** 同一请求同时携带 `Idempotency-Key` 与 `If-Match`
-**Then** 判定顺序为**先幂等、后乐观锁**：
+**Then** 同键同体重放首次响应且不新增业务/审计/revision；异体 409；首次请求版本冲突 412 并返回当前 revision。组合场景先查幂等：已完成同体重放不再校验 If-Match，异体先 409；首次 412 将键记 failed 且不缓存成功体，允许新 If-Match 重试。If-Match:* 仅明确声明接口可用。
 
-| 场景 | 判定结果 | 说明 |
-|---|---|---|
-| 键已存在且 `request_hash` 一致 | 直接重放缓存响应，**不**校验 `If-Match` | 重放不得因当前 `revision` 已变化而失败；否则客户端永远无法安全重试 |
-| 键已存在、`request_hash` 不一致 | `409`（同键异体） | 不进入乐观锁判定 |
-| 键不存在（首次请求）、`If-Match` 不匹配 | `412 precondition_failed` 乐观锁冲突 | 键记录以 `failed` 写入，**不**缓存响应体，允许客户端以新 `If-Match` 重试同一键 |
-| 键不存在、`If-Match` 匹配 | 成功；写业务事实 + 递增 `revision` + 回填 `idempotency_keys.response_*` | 幂等重放本身**不**递增 `revision`，也**不**新增 `records` 行 |
-| `If-Match: *` | 视为无条件更新 | 仅用于明确声明“不在乎并发”的接口，默认禁止 |
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
 
-**验证锚点**：`internal/platform/middleware/idempotency_test.go`（幂等先于乐观锁）；乐观锁冲突用例 `internal/app/subscriptions/service_test.go::TestPatchSubscription_RevisionMismatch`（`412 precondition_failed` + 当前 `revision`）。
+**验证锚点**：`go test ./internal/platform/middleware -run Idempotency -count=1`；`go test ./internal/app/subscriptions -run Revision -count=1`；真实 PG 验证键状态。
 
 ### AC-API-004 契约与路由同源
 
-**Given** `openapi/openapi.yaml` 由 `scripts/gen_openapi.py` 生成，`x-permission` 声明 Casbin 策略对象
-**When** 运行 `RUN_CODE_CHECKS=1 bash scripts/verify-docs.sh`
-**Then** 生成结果与已提交的 `openapi/openapi.yaml` 零差异；每条受保护路由均声明 `x-permission`；高风控写接口（转让所有权、删除组织、批量删除、导出全量数据、退出模拟登录）声明返回 `audit_id`。
+**Given** OpenAPI 由路由声明生成，受保护路由有权限和资源派生信息。
 
-**验证锚点**：`python3 scripts/gen_openapi.py --check`（生成零差异）、`bash scripts/check-openapi-contract.sh`（路由↔OpenAPI 同源）、`python3 scripts/check-route-resource-derivation.py`（资源派生）。
+**When** 运行生成零差异、路由契约和高风险写接口检查。
+
+**Then** 提交的 OpenAPI 与生成结果一致，每条受保护路由有 x-permission；所有权转让、组织删除、批量删除、全量导出和退出模拟等高风险写按契约返回 audit_id。禁止手改生成段。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`python3 scripts/gen_openapi.py --check && bash scripts/check-openapi-contract.sh && python3 scripts/check-route-resource-derivation.py`。
 
 ### AC-API-005 API 三面可分离
 
-**Given** 系统对外 HTTP 接口分为管理面 `/api/v1/*`（除认证/协议端点）、认证面 `/api/v1/auth/*` 页面与会话类端点、协议面（多个前缀家族：根级 `/oauth2/*`、`/.well-known/*`、`/cas/{organizationSlug}/{applicationSlug}/*`、`/scim/v2/*`、`/api/v1/saml/*`、`/api/v1/ai/faces/*`，以及 `/api/v1/auth/*` 内的协议端点；家族清单唯一事实源为 `contracts/registries/surfaces.yaml`），三面定义见 [开发规范 §4.1.3](GuliangIAM-开发规范.md#413-api-面划分管理面--认证面--协议面)、[architecture/api-surfaces.md](architecture/api-surfaces.md) 与 [system-overview.md §3](architecture/system-overview.md#3-物理部署视图)
-**When** 对任一面分别执行路由枚举、限流验证、错误体验证与指标/审计采样
-**Then** 下列四条断言全部成立：
+**Given** 路由带 Surface， surfaces.yaml 登记管理/认证/协议家族。
 
-| # | 断言 | 验证方式 |
-|---|---|---|
-| 1 | 路由定义带 `Surface` 标记，可由程序枚举出三面的完整端点集合，无需人工维护名单 | `route.Definition.Surface` + `route.SurfaceFor(pattern)`；门禁 `internal/bootstrap/surface_contract_test.go::TestSurfaceContract` 断言每条声明的 `Surface` 非空、合法且等于 `SurfaceFor(pattern)`，并断言三面计数均非零 |
-| 2 | 三面各自绑定独立的限流组，且互相叠加而非替代：管理面 `RATE_LIMIT_GLOBAL_*`、认证面 `RATE_LIMIT_AUTH_*` + 防枚举、协议面 `RATE_LIMIT_TOKEN_*` | 分别以超过限额的请求量触发，断言返回 429 且触发的是该面的限流组；认证面额外断言对不存在账号与存在账号的响应状态码与响应体形态一致；防枚举由认证面中间件强制 |
-| 3 | 协议面错误体符合 RFC：OAuth2 返回 `error`/`error_description`/`error_uri`；SCIM 返回 `schemas`/`detail`/`status`；不输出 `{error:{code,...}}` 信封 | 分别对 `POST /api/v1/auth/tokens:exchange` 与 `/scim/v2/Users` 构造错误请求，断言响应体字段；SCIM 保留 `application/scim+json`；5xx 不回显内部消息、401 带 `WWW-Authenticate`、429 带 `Retry-After` |
-| 4 | 指标与审计可按面切片：指标带 `surface="management\|authentication\|protocol"` 标签；`records` 表可按 `surface` 分面聚合审计日志 | 查询 Prometheus 指标标签；`SELECT surface, count(*) FROM records ... GROUP BY surface`；`records.surface` 列（含 CHECK 约束，取值闭集 `management`/`authentication`/`protocol`）+ `(surface, created_at DESC)` 索引，写入链路带 `surface`/`request_id`/`trace_id` 且不接受客户端传参 |
+**When** 枚举三面并分别触发限流、错误、指标和审计查询。
 
-**判定规则**：四条断言同时成立方可通过。协议面端点路径以《需求分析报告》§5.11.1 登记的标准家族为唯一权威。
+**Then** 每条 Surface 非空、合法且与路径判定一致；三面独立限流且可叠加，防枚举生效；OAuth/SCIM 错误不套管理信封，401/429 头完整；指标带 surface，records.surface 为闭集且可聚合，不接受客户端伪造。
 
-**验证锚点**：`internal/bootstrap/surface_contract_test.go::TestSurfaceContract`（Surface 非空/合法/等于 `SurfaceFor`、三面计数非零）；`python3 scripts/check-surface-registry.py`；家族清单 `contracts/registries/surfaces.yaml`。
+**需求映射**：COMM-001
 
-## 8. 商业与支付
+**验证锚点**：`go test ./internal/bootstrap -run TestSurfaceContract -count=1 && python3 scripts/check-surface-registry.py`；真实请求/Prometheus/SQL 分面取证。
 
-> 本节对应 SRS COMM-001~013 与 [outbox](design/infrastructure/outbox.md)；金额精度与幂等口径与 AC-DATA-003/AC-API-003 同源。订单/订阅/交易状态集以 `contracts/registries/state-machines.yaml`（渲染层 [state-machine-registry](generated/state-machine-registry.md)）与声明式 Schema CHECK 约束为准（全小写 snake_case）。
+### AC-COV-014 Dashboard 统计口径与租户隔离
+
+**Given** 审计、用户、登录和 Provider 数据已产生，统计时间范围、时区和过滤条件明确。
+
+**When** 请求总量、Provider 分布、MFA 覆盖率和按小时登录热力图，核对跨租户、空数据、时区切换和重复查询。
+
+**Then** 各统计使用登记的 COUNT/GROUP BY/FILTER/时间桶口径并与明细对账；当前页合计不得冒充全量汇总。查询强制租户、权限和时间范围，缓存键含租户/过滤条件，跨租户只允许批准的不可逆汇总。DB 故障返回明确错误或受控降级，不得用零值冒充真实统计。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：INFRA-007、INFRA-008、INFRA-009、INFRA-010
+
+**验证锚点**：`go test ./internal/app/dashboard -count=1`；隔离 PG 构造已知数据集执行 SQL 对账，MySQL 按 OPEN-API-36 的受控能力边界验证。
+
+### AC-COV-016 Gateway、Agent、MCP 与 Form 基础资源 CRUD
+
+**Given** 管理员具备各资源写权限，Gateway Server/Site、Agent、MCP Server、Form 的租户和关联配置有效。
+
+**When** 创建、查询、更新、删除、分页、重复名称/端点、跨租户 ID 和依赖删除。
+
+**Then** 各资源 CRUD、列表和状态/配置字段按当前 DTO 与 Schema 工作，非法枚举、URL、工具绑定或表单定义返回 422；重复唯一键 409，跨租户 by-id 404，删除有依赖时执行预检或明确级联。secret/访问令牌不明文回显，写操作审计并处理 revision/重复提交；Agent 高级 ping/events/stream 不包含在基础 CRUD 结论内，目标态差距见 OPEN-API-83。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：INFRA-015、INFRA-016、INFRA-017、INFRA-018
+
+**验证锚点**：`go test ./internal/app/gateway ./internal/app/agents ./internal/app/mcpservers ./internal/app/forms -count=1`；四类资源 HTTP 契约与租户矩阵。
+
+## 10. 商业、支付与退款
+
+**测试重点**：金额由服务端重算，状态只沿注册边迁移；回调验签、金额/商户/订单核对、幂等和乱序是一组条件。渠道不支持的操作必须显式失败，对账差异不得被自动改写成成功。
 
 ### AC-COMM-001 订单状态机（COMM-002/003）
 
-**Given** 用户对已上架产品执行下单/支付/取消（COMM-002 业务操作）
-**When** 状态迁移发生
-**Then** 状态仅沿业务声明的合法边迁移（状态集与迁移表以 COMM-003 与 DDL 权威值为准）；非法迁移（如取消后再支付）返回 409 `conflict` 并审计；取消已支付订单走退款路径（AC-COMM-006）而非直接改状态；下单幂等：同 `Idempotency-Key` 重放返回缓存响应不重复建单（25.7）。
+**Given** 用户对可售产品下单、支付、取消，订单状态与迁移表已登记。
 
-**验证锚点**：`internal/app/orders/service_test.go:299::TestService_CreateOrder`、`:362::TestService_CancelOrder`、`:478::TestService_PayOrder_IdempotentOnSettledOrder`；状态机定义见 `internal/domain/orders/order.go` 与 `contracts/registries/state-machines.yaml`（由 `scripts/check-registry-sync.py` 校验）。
+**When** 执行合法/非法迁移、取消已支付订单和同键重复下单。
+
+**Then** 状态仅沿 `state-machines.yaml` 合法边推进，非法迁移如取消后再支付返回 409 并审计；已支付取消必须先走退款，不直接改终态。同 Idempotency-Key 重放不重复建单，订单归属和金额由服务端校验。 用户订单查询仅返回本人及本租户授权范围内订单，by-id、分页和导出不得泄露他人订单。
+
+**需求映射**：COMM-002、COMM-003、COMM-005
+
+**验证锚点**：`go test ./internal/app/orders ./internal/domain/orders -count=1`；状态注册表一致性与 PG 并发另测。
 
 ### AC-COMM-002 订阅状态族（COMM-008/009）
 
-**Given** 订阅进入生命周期变更（开通/续费/逾期/取消/到期）
-**When** 状态变更
-**Then** 状态取值限定 `active`/`pending`/`trialing`/`past_due`/`expired`/`cancelled`（全小写 snake_case，统一双 l 拼写，废止单 l 变体，到期终态统一 `expired`，COMM-008；数据库 CHECK 约束与枚举注册表强制）；开始/结束时间必填且结束晚于开始（COMM-009）。
+**Given** 订阅存在开通、试用、续费、逾期、取消和到期。
 
-**验证锚点**：`internal/app/subscriptions/service_test.go:212::TestCreateSubscription_Validation`、`:233::TestCreateSubscription_Success`；枚举闭集门禁 `scripts/check-enums.py`；状态注册表 `contracts/registries/state-machines.yaml`。
+**When** 创建及推进订阅，提交缺失/倒置起止时间和非法状态。
 
-### AC-COMM-003 支付回调签名验证（INFRA-003/[outbox](design/infrastructure/outbox.md)）
+**Then** 状态集与合法迁移以注册表和 CHECK 为准，统一拼写和 expired 终态；开始/结束时间满足业务约束，结束晚于开始。重复回调/续费和并发修改不得产生双重账期或覆盖更新。 Plan 的 Monthly/Yearly、独占标记及价格关联须在创建/更新时校验，重复或冲突计划不得破坏既有订阅。
 
-**Given** 支付渠道异步回调到达
-**When** 处理回调
-**Then** 验签失败（HMAC-SHA256 与渠道/平台密钥不符）返回 400 且不入账、不触发任何状态迁移，并记录安全事件；验签通过但重复投递（同渠道事件 ID 幂等键重复）返回缓存响应不重复入账（25.7）；回调处理幂等，乱序回调按事件时间与状态机仲裁，**不回退终态**。
+**需求映射**：COMM-008、COMM-009、COMM-006
 
-**验证锚点**：`internal/app/payments/callback_pipeline_test.go:145::TestCallbackPipeline_NormalPath`、`:192::TestCallbackPipeline_DuplicatePayload`、`:439::TestCallbackPipeline_AmountMismatch`；渠道签名校验与用例见 `internal/infra/payment/payment_enhanced_test.go`。
+**验证锚点**：`go test ./internal/app/subscriptions -run "Subscription|Revision" -count=1 && python3 scripts/check-enums.py`。
+
+### AC-COMM-003 支付回调签名验证（INFRA-003/[outbox](../docs/design/infrastructure/platform.md)）
+
+**Given** 支付渠道异步回调到达，渠道密钥和订单映射已配置。
+
+**When** 提交错误签名、重复事件、乱序事件和合法回调。
+
+**Then** 验签失败拒绝且不入账、不迁移状态并记安全事件；通过后核对商户、金额、币种、订单和回调来源，重复事件返回幂等结果。乱序按事件时间与状态机仲裁，不得从终态回退；外部响应未知进入查询/对账。
+
+**需求映射**：COMM-010、INFRA-003
+
+**验证锚点**：`go test ./internal/app/payments ./internal/app/orders ./internal/app/transactions -count=1`；真实渠道/回调签名和退款须按 Provider 沙箱联调，Dummy 网关不得作为生产证据。
 
 ### AC-COMM-004 金额精度（DECIMAL(19,4)）
 
-**Given** 订单/支付/退款/价格相关金额字段
-**When** 创建与结算
-**Then** 全部定点金额列为 `DECIMAL(19,4)`、币种列为 `VARCHAR(3)`（与 AC-DATA-003 第 9 项门禁同源）；金额运算在定点域完成，禁止浮点类型参与金额计算；存储与展示精度一致，舍入规则显式声明，不隐式截断。
+**Given** 订单、支付、退款、价格等金额字段参与计算和展示。
 
-**验证锚点**：`scripts/check-db-conventions.sh`（金额 DECIMAL(19,4)/币种 VARCHAR(3) 全量扫描）；声明源 `contracts/schema/70_commerce.yaml`。
+**When** 创建、优惠、税费、部分退款和舍入。
 
-### AC-COMM-005 支付幂等与对账（[outbox](design/infrastructure/outbox.md) 双轨收敛）
+**Then** 定点金额列为 DECIMAL(19,4)，币种 VARCHAR(3)，禁止浮点累计；计算、舍入、优惠和币种精度规则显式且一致，不隐式截断。服务端不信客户端价格，跨币种不得直接相加。
 
-**Given** 同一支付请求重复提交或回调重复投递
-**When** 处理
-**Then** 统一以 `idempotency_keys` 表仲裁（scope/`request_hash` 按 25.7）；收敛前业务幂等列（`orders`/`payments`/`webhook_events`）与统一表**双写且值相等**，收敛后业务列退化为查询冗余；对账任务按日核验「渠道侧流水 vs 本地交易记录」金额与状态，差异生成对账单并告警；对账**不改写**终态交易，差异处置全程留痕。
+**需求映射**：COMM-002、COMM-007、COMM-010、COMM-011
 
-**验证锚点**：`internal/app/payments/callback_pipeline_test.go:192::TestCallbackPipeline_DuplicatePayload`、`:318::TestCallbackPipeline_AlreadyAtTargetIdempotent`；幂等 scope 见 `internal/app/idempotency/service.go`；对账差异双人复核见 AC-PAY-008 及其 `pay-recon-items:approve` 权限与 `internal/app/payments` 对账用例。
+**验证锚点**：`bash scripts/check-db-conventions.sh`；`go test ./internal/app/orders ./internal/app/payments ./internal/app/coupons -count=1` 金额边界用例。
+
+### AC-COMM-005 支付幂等与对账（[outbox](../docs/design/infrastructure/platform.md) 双轨收敛）
+
+**Given** 同一支付请求或回调重复，本地业务幂等键和统一 idempotency 表已接入。
+
+**When** 重复提交、回调重投并运行渠道/本地对账。
+
+**Then** 按可信租户、scope、request_hash 和业务唯一键收敛，不重复扣款/入账；双写期字段一致，收敛后按登记口径退化。对账核对渠道流水与本地金额/状态，差异生成批次告警；对账不篡改终态，处置留痕并执行双人复核。
+
+**需求映射**：COMM-010、COMM-011
+
+**验证锚点**：`go test ./internal/app/payments ./internal/app/orders ./internal/app/transactions -count=1`；真实渠道/回调签名和退款须按 Provider 沙箱联调，Dummy 网关不得作为生产证据。
 
 ### AC-COMM-006 交易与退款状态（COMM-011/012/013）
 
-**Given** 交易记录创建（类型 `payment`/`refund`/`cancellation`，COMM-012）
-**When** 状态推进
-**Then** 状态限定 `pending`/`completed`/`failed`/`cancelled`（COMM-013；退款语义经 `transaction_type=refund` 表达；充值类型如需启用须先扩展枚举注册表与 CHECK 约束）；退款金额合计不超过原支付金额，并发部分退款超额时返回 409 `conflict`；退款成功后原订单状态联动（AC-COMM-001）。
+**Given** 交易类型和状态已注册，原支付存在可退余额。
 
-**验证锚点**：`internal/app/payments/refund_exec_test.go:333::TestRefundOrchestrator_Execute_ExceedsAvailable`、`:320::TestRefundOrchestrator_Execute_StateGateRejected`、`:365::TestRefundOrchestrator_Execute_PartiallyRefundedSourceState`；交易写入 `internal/app/transactions/business_test.go:136::TestRefundTransaction_Success`。
+**When** 创建 payment/refund/cancellation，推进状态并并发部分退款。
+
+**Then** 类型/状态限于注册表与 CHECK，退款以 transaction_type=refund 表达；累计退款不超过原支付，超额/并发返回明确 conflict 或业务错误，不超退。退款成功联动订单/订阅按状态机处理，失败不得记为已退款。
+
+**需求映射**：COMM-011、COMM-012、COMM-013
+
+**验证锚点**：`go test ./internal/app/payments ./internal/app/orders ./internal/app/transactions -count=1`；真实渠道/回调签名和退款须按 Provider 沙箱联调，Dummy 网关不得作为生产证据。
 
 ### AC-COMM-007 优惠券使用计数并发（COMM-004）
 
-**Given** 优惠券剩余可用次数 N=1
-**When** K≥2 个订单并发核销
-**Then** 恰好一个核销成功、其余返回 409 `conflict`（原子扣减不超发）；核销计数与实际核销记录数对账一致；订单取消联动回补计数且幂等（重复回补不超发）。
+**Given** 优惠券剩余次数接近耗尽，多个订单并发核销或取消。
 
-**验证锚点**：`internal/infra/postgres/coupons/sql.go`（`QueryUpdate` 带 revision 谓词，`RowsAffected=0` 映射冲突）；`internal/app/coupons/service_test.go` 与 `internal/infra/postgres/coupons/repository_exec_test.go`；`[证据不足：当前 L4，需 L6 并发核销夹具]`。
+**When** 至少两个请求同时核销，随后重复取消/回补。
 
-### AC-PAY-001 渠道配置与发起支付（[design/commerce/payment.md](design/commerce/payment.md)）
-**Given** Alipay 渠道配置为 `active` + `production`
-**When** 发起支付 Charge
-**Then** 调用 Alipay SDK 返回 charge result（含 `channel_order_no`）。
+**Then** 原子条件更新保证不超发，恰好允许声明数量成功，其余 409/明确业务冲突；计数与核销记录可对账。取消回补幂等，重复取消不重复增加次数。
 
-**验证锚点**：`internal/app/payments/refund_exec_test.go:66::TestChargeOrchestrator_Execute_HappyPath`；渠道状态映射 `internal/infra/payment/alipay_stripe_test.go:11::TestMapAlipayTradeStatus`；渠道配置激活前置状态见 `internal/app/payments/channel_config_service_test.go:173::TestChannelConfigService_Transition_Valid`。
+**需求映射**：COMM-004
 
-### AC-PAY-002 回调五阶段管线（[design/commerce/payment.md](design/commerce/payment.md)）
-**Given** Alipay 回调报文到达
-**When** 回调管线按五阶段处理
-**Then** `payments.state=succeeded` + `pay_callback_receipts.process_state=accepted` + Outbox 投递事件。
+**验证锚点**：真实 PG/MySQL 并发核销测试；`go test ./internal/app/coupons ./internal/infra/postgres/coupons -count=1`。
 
-**验证锚点**：`internal/app/payments/callback_pipeline_test.go:145::TestCallbackPipeline_NormalPath`；回执落库失败路径 `:420::TestCallbackPipeline_ReceiptStorageFailed`。
+### AC-PAY-001 渠道配置与发起支付（[design/commerce/payment.md](../docs/design/commerce/commerce.md)）
 
-### AC-PAY-003 回调幂等（[design/commerce/payment.md](design/commerce/payment.md)）
-**Given** 相同回调报文重复到达
-**When** 第二次 POST 回调端点
-**Then** 返回 200 + `pay_callback_receipts.process_state=duplicated`，不重复处理业务。
+**Given** 渠道配置为 active 且环境/商户正确，订单与金额已由服务端确认。
 
-**验证锚点**：`internal/app/payments/callback_pipeline_test.go:192::TestCallbackPipeline_DuplicatePayload`、`:318::TestCallbackPipeline_AlreadyAtTargetIdempotent`。
+**When** 发起 Charge 并接收渠道结果。
 
-### AC-PAY-004 并发退款超额拦截（[design/commerce/payment.md](design/commerce/payment.md)）
-**Given** 10 个并发退款请求（同一 payment，退款总额 > 订单金额）
-**When** 全部同时发起
-**Then** 锁内校验拦截超额并返回 `payment_refund_exceeds_balance`；未超额请求通过。
+**Then** 调用所选渠道并保存 channel_order_no、尝试和状态；请求金额、币种、商户和订单一致。渠道失败、超时或 UNKNOWN 不得直接记为成功，密钥不以明文返回或入日志。
 
-**验证锚点**：`internal/app/payments/refund_exec_test.go:333::TestRefundOrchestrator_Execute_ExceedsAvailable`、`:347::TestRefundOrchestrator_Execute_ExactlyAtCeiling_IsOk`、`:320::TestRefundOrchestrator_Execute_StateGateRejected`；`[证据不足：当前 L4，需 L6 —— K=10 并发退款超额拦截]`。
+**需求映射**：COMM-010、PROV-006
 
-### AC-PAY-005 UNKNOWN 状态收敛（[design/commerce/payment.md](design/commerce/payment.md)）
-**Given** 渠道返回 `state=unknown`
-**When** Charge 调用返回
-**Then** `payments.state=processing` + `pay_attempts.state=unknown`，Query Worker 在 15min 内收敛为终态。
+**验证锚点**：`go test ./internal/app/payments ./internal/app/orders ./internal/app/transactions -count=1`；真实渠道/回调签名和退款须按 Provider 沙箱联调，Dummy 网关不得作为生产证据。
 
-**验证锚点**：`internal/app/payments/query_worker_test.go:245::TestQueryWorker_Tick_Unknown_Passthrough`、`:188::TestQueryWorker_Tick_ConvergesSucceeded`、`:220::TestQueryWorker_Tick_ConvergesFailed`；Worker 周期与批次上限见 `internal/app/payments/query_worker.go`。
+### AC-PAY-002 回调五阶段管线（[design/commerce/payment.md](../docs/design/commerce/commerce.md)）
 
-### AC-PAY-006 未激活渠道拒绝（[design/commerce/payment.md](design/commerce/payment.md)）
-**Given** 渠道配置为 `draft`
-**When** 尝试 Charge
-**Then** 返回 `payment_channel_not_activated`。
+**Given** 渠道回调报文通过初步来源校验并进入五阶段管线。
 
-**验证锚点**：`internal/transport/http/api/v1/payments/payment_charge_test.go:27::TestChargePayment_DraftConfigRejected`；渠道状态迁移激活语义 `internal/app/payments/channel_config_service_test.go:194::TestChannelConfigService_Transition_ActiveSetsActivatedAt`。
+**When** 执行正常回调及回执存储失败、审计/Outbox 失败等路径。
 
-### AC-PAY-007 渠道密钥轮换（[design/commerce/payment.md](design/commerce/payment.md)）
-**Given** `encryption_keys` 新增版本
-**When** 用新密钥调用渠道
-**Then** 解密成功且 `config_sealed.key_version` 随之更新。
+**Then** 只有全部一致性条件通过才将 payments 置 succeeded、回执置 accepted 并写 Outbox；任一步失败按事务/阶段设计保留可重试状态，不得业务成功而回执/事件丢失。
 
-**验证锚点**：`internal/platform/crypto/envelope_switch_test.go:12::TestEnvelopeEncryptor_AlgorithmSwitchOverlap`、`:65::TestFieldEncryptor_AlgorithmSwitchViaEnv`；渠道配置密文落库与指纹 `internal/app/payments/channel_config_service_test.go:253::TestChannelConfigService_Create_FingerprintUsesCanonicalPlaintext`、`:313::TestChannelConfigService_Create_FailsClosedWithoutCipher`。
+**需求映射**：COMM-010
 
-### AC-PAY-008 对账差异双人复核（[design/commerce/payment.md](design/commerce/payment.md)）
-**Given** 对账批次已创建并完成差异分类
-**When** 人工处置差异
-**Then** 差异标记 `resolved` + 写 records 审计，且处置人 ≠ 复核人（双人复核）。
+**验证锚点**：`go test ./internal/app/payments ./internal/app/orders ./internal/app/transactions -count=1`；真实渠道/回调签名和退款须按 Provider 沙箱联调，Dummy 网关不得作为生产证据。
 
-**验证锚点**：`internal/app/payments/recon_approval_pg_test.go:20::TestReconciliationApprovalPostgres`（真实 PG：审批通过、audit/outbox 各 1 条、self-approval 拒绝）；处置编排见 `internal/app/payments/recon_service.go`。
+### AC-PAY-003 回调幂等（[design/commerce/payment.md](../docs/design/commerce/commerce.md)）
 
-### AC-PAY-009 回调金额一致性（[design/commerce/payment.md](design/commerce/payment.md)）
-**Given** 回调金额与 `payments.price` 不一致
-**When** 回调管线执行阶段 5 一致性校验
-**Then** 拒绝并返回 `payment_consistency_mismatch`。
+**Given** 相同渠道回调报文或渠道事件 ID 已处理。
 
-**验证锚点**：`internal/app/payments/callback_pipeline_test.go:439::TestCallbackPipeline_AmountMismatch`；阶段顺序见 `internal/app/payments/callback_pipeline.go`。
+**When** 再次 POST 同一回调并检查响应、回执状态和业务副作用。
 
-### AC-PAY-010 已支付订单取消前置退款（[design/commerce/payment.md](design/commerce/payment.md)）
-**Given** 已支付订单需要取消
-**When** 尝试 cancel
-**Then** 返回 `payment_refund_required`（必须先退款）。
+**Then** 返回渠道可接受的成功/重复响应，回执标记 duplicated 或等价幂等状态，不重复入账、发货、激活或写重复业务事件。
 
-**验证锚点**：`internal/app/orders/service_test.go:362::TestService_CancelOrder`（:382 断言 `CodePaymentRefundRequired`）；错误码登记 `internal/platform/errors/errors.go:60`；取消语义 `internal/app/orders/service.go:472`。
+**需求映射**：COMM-010
 
-## 9. 新能力域（V5 商业对标需求对应）
+**验证锚点**：`go test ./internal/app/payments -run CallbackPipeline -count=1`。
 
-> 编号前缀：AC-REBAC-/AC-IGA-/AC-WLI-/AC-RISK-/AC-B2B-/AC-EXT-/AC-METER-/AC-DR-/AC-PRIV-，每条与 SRS 需求编号一一对应。
+### AC-PAY-004 并发退款超额拦截（[design/commerce/payment.md](../docs/design/commerce/commerce.md)）
+
+**Given** 同一 payment 有多个并发退款请求，累计金额超过可退余额。
+
+**When** 同时提交全部退款并检查锁内校验、状态和流水。
+
+**Then** 未超余额的请求可成功，超额请求在锁内被拒并返回 `payment_refund_exceeds_balance` 或现行登记等价错误；不得出现负可退余额或重复退款。真实 K 并发须用隔离 DB/渠道模拟验证。
+
+**需求映射**：COMM-011
+
+**验证锚点**：`go test ./internal/app/payments -run Refund -count=1`；K 并发真实库夹具待补证据。
+
+### AC-PAY-005 UNKNOWN 状态收敛（[design/commerce/payment.md](../docs/design/commerce/commerce.md)）
+
+**Given** Charge 或渠道查询返回 unknown/网络超时。
+
+**When** 保存 UNKNOWN 尝试并运行 Query Worker 至渠道给出终态。
+
+**Then** payments 保持处理中，attempt 记录 unknown；查询在注册周期/批次内收敛为 succeeded/failed，重复查询和乱序结果不回退终态。超过对账窗口仍未知时告警并进入人工/对账，不臆测成功。
+
+**需求映射**：COMM-010
+
+**验证锚点**：`go test ./internal/app/payments -run QueryWorker -count=1`；真实渠道超时/未知结果联调。
+
+### AC-PAY-006 未激活渠道拒绝（[design/commerce/payment.md](../docs/design/commerce/commerce.md)）
+
+**Given** 渠道配置处于 draft、disabled 或未完成激活。
+
+**When** 尝试使用该渠道 Charge。
+
+**Then** 返回 `payment_channel_not_activated` 或现行登记等价错误，不调用真实渠道、不创建成功支付；激活必须满足配置、密钥和状态迁移前置并审计。
+
+**需求映射**：COMM-010
+
+**验证锚点**：`go test ./internal/app/payments ./internal/transport/http/api/v1/payments -run "Channel|Draft" -count=1`。
+
+### AC-PAY-007 渠道密钥轮换（[design/commerce/payment.md](../docs/design/commerce/commerce.md)）
+
+**Given** 渠道配置使用信封加密，encryption_keys 新增版本。
+
+**When** 轮换到新版本并读取/调用渠道，检查 sealed key_version。
+
+**Then** 新版本可解密、旧密文按轮换窗口可读，调用成功后配置密文版本按当前重加密/更新机制推进；明文密钥不入库、日志或审计，旧版本提前删除不得导致支付不可用。
+
+**需求映射**：COMM-010、PROV-009、SEC-008
+
+**验证锚点**：`go test ./internal/platform/crypto ./internal/app/payments -run "Envelope|ChannelConfig|Rotation" -count=1`。
+
+### AC-PAY-008 对账差异双人复核（[design/commerce/payment.md](../docs/design/commerce/commerce.md)）
+
+**Given** 对账批次已分类差异并进入人工处置。
+
+**When** 一人提交 resolved，再尝试自审、同一人复核或越权审批。
+
+**Then** 处置与复核为不同主体，权限 `pay-recon-items:approve` 等按路由契约校验；状态、证据、处置人和复核人可查，records/Outbox 同事务写入。自审、重复决定和越权拒绝。
+
+**需求映射**：COMM-010
+
+**验证锚点**：真实 PG 执行 `go test ./internal/app/payments -run ReconciliationApproval -count=1`（需隔离 DSN/测试门控）。
+
+### AC-PAY-009 回调金额一致性（[design/commerce/payment.md](../docs/design/commerce/commerce.md)）
+
+**Given** 回调金额、币种或商户与本地 payment/order 不一致。
+
+**When** 执行回调一致性阶段并检查入账和状态。
+
+**Then** 返回 `payment_consistency_mismatch` 或现行登记等价错误，不入账、不推进成功状态，保留回执与安全/对账事件供调查；不得通过四舍五入掩盖币种或金额差异。
+
+**需求映射**：COMM-010
+
+**验证锚点**：`go test ./internal/app/payments -run CallbackPipeline -count=1`。
+
+### AC-PAY-010 已支付订单取消前置退款（[design/commerce/payment.md](../docs/design/commerce/commerce.md)）
+
+**Given** 已支付订单仍有未完成退款，用户尝试取消。
+
+**When** 调用订单 cancel 并检查订单、支付和退款状态。
+
+**Then** 返回 `payment_refund_required` 或现行等价错误，订单不得直接取消为已退款；完成退款后按状态机允许的路径取消并审计，重复取消保持幂等。
+
+**需求映射**：COMM-002、COMM-003、COMM-011
+
+**验证锚点**：`go test ./internal/app/orders -run CancelOrder -count=1`。
+
+## 11. ReBAC、IGA、WLI 与风险会话
+
+**测试重点**：对象关系、临时授权和工作负载身份均须校验租户、有效期、scope 与审计；外部联邦和真实 KMS/Issuer 互操作单独验证，不能把内存求值器当作完整分布式授权系统。
 
 ### AC-REBAC-001 ReBAC check API 与延迟出口（REBAC-001，ADR-024）
 
-**Given** 关系元组与命名空间已写入（OpenFGA 兼容 API：check/write/expand/batch check/list-objects）
-**When** 调用 `check(user, relation, object)`
-**Then** 直接关系/继承关系/组展开均正确判定；未注册命名空间/关系/主体类型拒绝（400 `invalid_argument`）并审计；关系解析 check **P99 < 50ms**（L2 压测口径，ADR-024 出口条件①，挂 PERF 基线）。
+**Given** 命名空间、关系类型和元组已写入，check/write/expand/batch/list 入口可用。
 
-**验证锚点**：`internal/app/rebac/evaluator.go`（直接/继承/组展开、循环检测与深度上限）；`internal/app/rebac/evaluator_test.go:43::TestCheck_DirectHit`、`:61::TestCheck_OneHopInheritance`、`:96::TestCheck_CycleDetection`、`:146::TestCheck_DepthLimitTermination`；未注册命名空间/关系/主体类型的 400 拒绝见 `internal/app/rebac/service.go`。P99 为 L2 压测口径：`[证据不足：当前 L4，需 L2 压测报告]`。
+**When** 直接、继承、组展开和非法命名空间/关系/主体调用 check。
+
+**Then** 合法关系得到正确 allow/deny，未注册或非法输入返回 invalid_argument 并审计；环和深度受控，ReBAC deny 覆盖 Casbin allow，引擎故障 fail-close。延迟目标只在批准的 L2 数据集和并发模型下测量，旧 P99 数值不直接作为 SLO。 组嵌套以既有 groups 表为主体来源，元组仅保存 subject_relation，不得复制出第二套组成员事实或因环/深层嵌套绕过展开限制。
+
+**需求映射**：REBAC-001、REBAC-002、REBAC-003、REBAC-004
+
+**验证锚点**：`go test ./internal/app/rebac -count=1`；真实 PG、规模与 P99 报告另需提供。
 
 ### AC-REBAC-002 Zookie 一致性与对象共享撤销（REBAC-002/005）
 
-**Given** 关系变更后取得一致性令牌（Zookie 语义）
-**When** 携令牌调用 check
-**Then** 必见该写入（写后读一致）；无令牌 check 返回最新可用快照并附当前令牌，令牌防伪造；对象级共享撤销后**立即**失效（下一次 check 拒绝）；双向枚举（谁共享给我/我共享给谁）分页可用；跨组织共享按租户策略门控并审计。
+**Given** 关系变更产生 zookie，用户或管理员撤销对象共享。
 
-**验证锚点**：`internal/app/rebac/rebac_runtime_pg_test.go:27::TestRebacCheckZookieRevocationPostgres`（真实 PG：写后读一致 + 撤销后 check 拒绝）；zookie 读取与校验见 `internal/infra/postgres/rebac/repository.go`；关系变更审计见 `internal/app/rebac/service.go:188`（`rebac.tuple.created/deleted`）。
+**When** 携 zookie 写后读、使用旧/伪造令牌、撤销后 check，并跨组织共享。
+
+**Then** 有效 zookie 保证写后读快照一致，伪造/过期令牌拒绝；撤销后下一次 check 立即按策略拒绝，双向枚举分页正确。跨组织共享受租户策略和审计约束，不得借关系元组绕过 ORG-004。
+
+**需求映射**：REBAC-002、REBAC-005
+
+**验证锚点**：真实 PG 执行 `go test ./internal/app/rebac -run "Zookie|Revocation" -count=1`；多副本一致性另测。
 
 ### AC-IGA-001 JIT 时间窗授权与到期回收（IGA-003/004）
 
-**Given** 经审批的 JIT/JEA 授权（开始时间 + 时长 + 声明范围）
-**When** 窗口内/外访问
-**Then** 窗口内按声明范围放行且临时权限在令牌/审计中可区分；超范围申请被拒（403 `forbidden`）；到期回收器在承诺时延内自动回收（角色移除/凭据吊销/账号禁用），回收幂等（重复扫描不重复副作用）、失败重试并告警；提前回收即时生效。
+**Given** JIT/JEA 经审批产生明确开始/结束、范围和回收策略。
 
-**验证锚点**：`internal/app/iga/worker.go`（`ExpireWorker` 扫描/回收/失败记录）、`internal/app/iga/jit.go`；`internal/app/iga/worker_test.go:152::TestExpireWorker_ReclaimsResidualWithoutBinding`、`:174::TestExpireWorker_RepeatedScanHasNoDuplicateSideEffects`、`:193::TestExpireWorker_FailureIsRecordedAndRetried`、`:216::TestExpireWorker_RereadsAndSkipsFutureGrant`；真实 PG 回归 `internal/app/iga/worker_runtime_pg_test.go:24::TestExpireWorkerRuntimePostgres`；回收事件 `iga.jit.expired` 见 `contracts/registries/events.yaml`。
+**When** 窗口内外访问、超范围请求、到期、重复扫描和回收失败重试。
+
+**Then** 窗口内仅按声明范围授权且临时身份/审计可区分，超范围 403；到期或提前撤销回收角色、凭据/会话等登记产物，重复扫描无重复副作用，失败重试并告警，未完成不得宣称已回收。
+
+**需求映射**：IGA-003、IGA-004
+
+**验证锚点**：`go test ./internal/app/iga -run "ExpireWorker|JIT" -count=1`；隔离 PG 运行 worker runtime 测试。
 
 ### AC-IGA-002 审批式提权与特权会话隔离（IGA-010）
 
-**Given** 特权操作提权请求走「申请→审批（IGA-002 矩阵）→时限授予→自动回收（IGA-004）」
-**When** 未审批或审批被拒
-**Then** 不产生特权会话（403 `forbidden`）；批准后提权会话带独立标记（独立令牌/会话标记）可被下游识别，特权期间操作全审计并支持实时告警；到期自动回收；回收动作写事件与审计。
+**Given** 特权访问经过申请、多级审批、时限授予和 PAM 生命周期。
 
-**验证锚点**：`internal/app/iga/pam.go`（特权会话提升与到期夹紧）、`internal/app/iga/access.go`（多级审批与 JIT 授予）；`internal/app/iga/pam_test.go:33::TestStartPrivilegedSession_ElevatesAndClampsExpiry`、`:52::TestStartPrivilegedSession_RejectsExpiredAndFutureLifecycle`、`:80::TestAuditPrivilegedOperation_RechecksLifecycleWindow`；`internal/app/iga/access_test.go:273::TestApproveAccessRequest_TwoLevelsProvisionJITWithSlug`。
+**When** 未审批/拒绝请求、批准会话、到期、越权操作和重复审批。
+
+**Then** 未批准不产生特权会话并返回 403；批准后会话有独立标记、最小权限和到期限制，特权操作审计/告警，到期自动回收。PAM 凭据柜、会话录制和 Impersonate 分别验收，不能相互替代。 PAM 凭据保险柜中的秘密仅在批准会话和时限内可取用，读取/轮换/归还全程审计；保险柜、会话录制与 Impersonate 不得相互替代。
+
+**需求映射**：IGA-002、IGA-004、IGA-010、IGA-008
+
+**验证锚点**：`go test ./internal/app/iga -run "PAM|Privileged|ApproveAccess" -count=1`；真实会话录制/外部连接器另验。
 
 ### AC-WLI-001 Service Account 一等主体（WLI-001）
 
-**Given** 组织创建 service account 并绑定角色/组
-**When** SA 参与认证与授权
-**Then** SA 可完成非交互认证与 API 调用；生命周期操作（创建/轮换/禁用/删除）带预检与审计，删除前预检关联凭据/授权；SA 与人类用户在审计身份中可区分；SA 调用交互式登录端点被拒（403 `forbidden`，SA 不可登录 UI）。
+**Given** 组织创建 service account 并绑定角色/组，拥有独立凭据和生命周期。
 
-**验证锚点**：`internal/app/auth/wli_auth_test.go:214::TestExchangeClientCredentials_ServiceAccountScopeAndTTLBoundaries`、`:309::TestPasswordLogin_RejectsServiceAccountIdentifiersWithoutCreatingLoginState`；生命周期 `internal/app/workload/service_test.go:405::TestCreateAccountDefaultsSecretAndAudit`、`:459::TestRotateAccountSecretKeepsClientIDAndRevokesTokens`、`:484::TestSetAccountStatusRevisionAndDeletedGuard`。
+**When** 非交互认证、API 调用、轮换/禁用/删除、预检及交互式登录。
+
+**Then** SA 作为非人主体审计可区分，权限受租户和 scope 限制；轮换保持声明的 client identity 并吊销旧令牌，删除前预检关联授权/凭据。SA 不得登录交互式 UI，禁用/删除后凭据立即失效。
+
+**需求映射**：WLI-001
+
+**验证锚点**：`go test ./internal/app/workload ./internal/app/auth -run "ServiceAccount|Account|PasswordLogin" -count=1`。
 
 ### AC-WLI-002 OIDC 联邦信任与短期凭据（WLI-002/003）
 
-**Given** 外部 OIDC Issuer 注册为信任源（issuer/JWKS/aud 白名单 + subject 白名单，受控通配）
-**When** 工作负载以联邦断言换取本系统令牌
-**Then** 白名单内 subject 换发成功、白名单外拒绝并审计；aud 不匹配被拒；换发令牌时效 **≤ 1 小时**（默认短期，WLI-003）；JWKS 轮换平滑（AC-TOKEN-007 同口径）；静态长效凭据创建被门禁拦截（豁免留痕），凭据使用记录可查询。
+**Given** 外部 OIDC issuer、JWKS、audience、subject 白名单和组织绑定已登记。
 
-**验证锚点**：`internal/app/auth/rfc8693_federation_test.go:89::TestResolveJWTSubject_FederationFound`、`:139::TestResolveJWTSubject_FederationDisabled_Skips`；短期令牌 `internal/app/auth/rfc8693_shortlived_test.go:17::TestTokenExchange_FederatedSubjectGetsNoRefreshToken`、`:52::TestTokenExchange_FederatedTrustMustMatchCallerOrganization`；白名单与拒绝审计 `internal/app/auth/wli_auth_test.go:375::TestResolveJWTSubject_FederationCandidatesRequireCompleteMatch`、`:408::TestResolveJWTSubject_FederationRejectionAuditAndOutbox`；信任/TTL 校验 `internal/app/workload/service_test.go:319::TestCreateTrustValidationMatrix`、`:392::TestAccessTokenTTLValidation`。
+**When** 联邦断言换发，测试 aud/iss/sub 不匹配、JWKS 轮换、过期和长效凭据。
+
+**Then** 仅完整匹配的信任候选可换发，拒绝写审计/Outbox；令牌 scope/act 收敛，有效期符合 WLI-003（默认不超过 1 小时），不签发无边界 refresh。静态长效 key 仅经审批保留并强制轮换，真实外部 issuer 互操作另验。 身份池将已验证的外部主体映射到登记角色/权限集并作为授权出口，映射缺失、冲突、禁用或越权扩权时拒绝并审计。
+
+**需求映射**：WLI-002、WLI-003、WLI-005、WLI-004
+
+**验证锚点**：`go test ./internal/app/auth ./internal/app/workload -run "RFC8693|Federation|TokenExchange|Trust|TTL" -count=1`。
 
 ### AC-RISK-001 风险分级决策与 step-up 联动（RISK-005）
 
-**Given** 租户启用自适应风险认证（规则引擎先行，ML 可插拔接口预留）
-**When** 登录请求被分级为 medium/high/critical
-**Then** medium 触发 step-up（AUTH-105）、high 触发完整 MFA、critical 拒绝并**同时**通知用户与管理员；决策对全部登录通道（QR/Device Flow/Passkey 等）一致生效；决策不降低既有静态策略强度；误报申诉可发起且处理留痕、全程审计。
+**Given** 风险规则已版本化，low/medium/high/critical 决策映射和静态认证策略生效。
 
-**验证锚点**：`internal/app/risk/service.go`（决策复核/申诉/治理迁移 + 审计 Outbox）；`internal/app/risk/service_test.go:250::TestReviewDecision_PersistsWorkflowAuditAndOutbox`、`:285::TestReviewDecision_RejectsWeakeningAndStaleRevision`、`:313::TestAppealWorkflow_SubmitResolveAndTerminalState`；真实 PG `internal/app/risk/risk_runtime_pg_test.go:23::TestRiskDecisionAppealAuditPostgres`。
+**When** 在各登录通道制造 medium/high/critical 信号，并执行申诉/复核。
+
+**Then** 按配置分别放行、step-up、加固 MFA 或拒绝并通知；不得降低既有静态策略，所有通道一致。决策可解释、版本可追踪，申诉/复核使用带 revision 的工作流并审计，规则灰度/回滚不覆盖历史决策。 规则版本须可灰度、可回滚，变更全程审计，历史决策保留当时版本与解释。
+
+**需求映射**：AUTH-105、RISK-005、RISK-006
+
+**验证锚点**：`go test ./internal/app/risk -count=1`；真实 PG 执行 risk runtime 测试，外部 IP 信誉服务另联调。
 
 ### AC-RISK-002 会话并发策略与强制下线（RISK-007/008）
 
-**Given** 租户配置会话并发策略（不限/按应用上限/全局上限/单会话互踢）
-**When** 超限登录或管理员执行强制下线 API（AC-AUTH-009 三端点，含组织级批量紧急吊销）
-**Then** 超限处置按配置执行（拒新/踢旧）并通知用户；被踢会话与服务端令牌（refresh、可撤销 access）**立即**失效（内省在 30s 上界内 `active=false`）；强制下线返回吊销清单且准确（组织级批量吊销按 `users.organization_id` 解析目标会话）；批量操作限速、独立权限点、step-up + 审计。
+**Given** 组织配置会话并发策略，管理员具有独立权限、step-up 和目标范围。
 
-**验证锚点**：`internal/app/risk/service.go:613::TransitionGovernance`（会话治理状态机 + 审计 outbox）；`internal/app/risk/service_test.go:347::TestTransitionGovernance_AppendsLegalTransitionAndEnforcesTerminalState`、`:380::TestWriteFailure_DoesNotCommitOrEnqueueOutbox`；会话立即失效能力见 `internal/app/sessions/service_test.go:435::TestService_RevokeSession`、`internal/app/sessions/service_cleanup_test.go:382::TestService_DeleteSession_Success`；路由权限点见 `internal/transport/http/api/v1/risk/routes.go`（iga/risk 独立权限 + step-up 中间件）。
+**When** 超限登录、单会话/组织级批量强制下线并刷新/内省旧令牌。
+
+**Then** 按拒新/踢旧策略执行并通知；被撤会话及适用 refresh/access token 在注册传播上界内失效，批量结果准确且按目标 organization 解析。批量操作限速、独立授权、step-up 和审计，不得误撤其他租户。 撤销传播时延须按 RISK-012 采集分位指标并纳入 SLO/告警，跨副本缓存与数据库权威状态分别记录。 会话内持续评估按 RISK-009 对风险变化执行降级、要求 step-up 或吊销，信号不可用时按登记策略 fail-close，不得只在登录时评估。
+
+**需求映射**：RISK-007、RISK-008、RISK-012、RISK-009
+
+**验证锚点**：`go test ./internal/app/sessions ./internal/app/risk -run "Revoke|DeleteSession|Governance" -count=1`；跨副本传播实测。
 
 ### AC-RISK-003 审计哈希链与完整性校验（RISK-013）
 
-**Given** `records` 审计记录按链式哈希写入（每条含前条哈希）
-**When** 运行链完整性校验工具
-**Then** 单点篡改可被发现并定位断链位置；链头/链尾定期快照锚定（外部时间戳或异地存储）；校验工具只读、越权调用 403 `forbidden`；链构建不阻塞审计写入（延迟语义见 [audit.md「链构建模型」](design/infrastructure/audit.md)）；初始化/轮转流程可重放。
+**Given** 审计链持续写入并定期锚定，审计员有只读权限。
 
-**验证锚点**：`internal/app/risk/service.go:978::VerifyAuditIntegrity`（只读校验）、`internal/app/risk/service_test.go:395::TestVerifyAuditIntegrity_ReadOnlyResult`、`:492::TestVerifyAuditIntegrity_RejectsCrossTenantChain`；链写入与锚定 `internal/platform/outbox/providers/audit/chain.go`、`internal/platform/outbox/providers/audit/chain_anchor_test.go:33::TestComputeAnchorProof_DeterministicRecipe`、`:164::TestAnchor_NewTailInsertsAnchorAndAdvancesStatus`；真实 PG 链 `internal/infra/postgres/records/chain_sm3_pg_test.go:52::TestAuditChainSM3Postgres`。
+**When** 运行完整性校验、跨租户校验、篡改和锚定验证。
+
+**Then** 单点篡改可定位，校验只读且跨租户被拒；链头/尾快照和外部锚点可独立验证，链构建失败不阻塞业务写入，初始化/轮转可重放。与 AC-AUDITCHAIN-001/002 共用证据，不重复建立第二套链规则。
+
+**需求映射**：RISK-013
+
+**验证锚点**：`go test ./internal/app/risk ./internal/platform/outbox/providers/audit -run "Audit|Chain|Anchor" -count=1`；真实 PG/CLI 证据。
+
+### AC-COV-020 ReBAC Why 溯源与 Watch 订阅
+
+**Given** 关系元组、组继承和命名空间已存在，调用者有 check/Why/Watch 权限。
+
+**When** 请求 Why 路径、写入/删除元组并观察 Watch，覆盖环、深度、无路径、断线重连和跨租户订阅。
+
+**Then** Why 返回可解释的命中关系、继承链或拒绝原因，但不泄露无权限的对象/主体；环和超深路径受控终止。Watch 仅发送本租户授权变更，事件顺序/游标可恢复，断线重连不遗漏已确认游标后的变更，重复事件由消费端去重。非法命名空间和跨租户订阅拒绝并审计；进程内 Watch 不得被宣称为跨中间件分布式日志。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：REBAC-006、REBAC-007
+
+**验证锚点**：`go test ./internal/app/rebac -run "Why|Watch|Check|Cycle|Depth" -count=1`；真实流订阅、断线重连和租户隔离测试。
+
+### AC-COV-021 ReBAC 命名空间模型版本与迁移
+
+**Given** 命名空间和关系定义以 JSON 表示，模型版本、校验器和迁移门禁已接入。
+
+**When** 提交合法新版本、非法关系/循环定义、重复版本和跨租户模型引用，并执行回滚或灰度。
+
+**Then** 模型 JSON 经 Schema/关系闭包校验后版本化保存，重复版本幂等或冲突，非法定义不得覆盖现行模型；迁移可追踪且与元组数据兼容，旧版本决策可解释。跨租户 model/enforcer 引用拒绝，发布、回滚和刷新失败审计，缓存不得出现半新半旧混合决策。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：REBAC-010
+
+**验证锚点**：`go test ./internal/app/rebac ./internal/infra/postgres/rebac -count=1`；`python3 scripts/check-schema-parity.py` 及隔离 PG 模型迁移/回滚验证。
+
+### AC-COV-022 访问评审 Campaign 全生命周期
+
+**Given** Campaign 的 scope 模板、评审人、due_at 和逾期策略已配置，目标权限快照已生成。
+
+**When** 创建、启动、逐项批准/拒绝、转办、逾期、重复决定和提前结束。
+
+**Then** 评审范围与评审人权限匹配，申请人不能评审越权范围；决定写审计并驱动登记的保留/撤销动作，重复提交幂等或 409。到期按策略通知、升级或自动处置，部分失败不得标记全部完成；撤销失败可重试、告警并保留未完成状态，跨租户 campaign 和 by-id 访问 404。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：IGA-001
+
+**验证锚点**：`go test ./internal/app/iga -run "Campaign|Review|Access" -count=1`；隔离 PG 到期 Worker、权限撤销与审计/Outbox 集成。
+
+### AC-COV-023 SoD 双时机与全写入路径校验
+
+**Given** SoD 互斥规则已启用，用户已有冲突角色/权限，申请、角色变更、SCIM 和同步器入口可用。
+
+**When** 在申请和实际角色变更时提交冲突组合，绕过 UI 直接调用 SCIM/同步器，并重试并发授权。
+
+**Then** 申请和角色变更执行同一 SoD 裁决，冲突拒绝且不产生部分授权；SCIM、同步器和批量导入不得绕过。规则变更版本化并审计，豁免须独立审批、限时且可追溯；并发授予不能形成互斥组合，拒绝和覆盖结果写审计。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：IGA-005
+
+**验证锚点**：`go test ./internal/app/iga ./internal/app/scim ./internal/app/syncers -run "SoD|Sod" -count=1`；跨入口 HTTP/集成冲突矩阵。
+
+### AC-COV-024 CAEP/SSF 事件签名、投递与重放
+
+**Given** 已注册 SSF Receiver、流、签名密钥和投递策略，风险/会话事件可生成 CAEP 载荷。
+
+**When** 创建/更新/删除流，投递会话撤销、凭据变化等事件，模拟重复、乱序、签名错误、接收端 5xx 和重放。
+
+**Then** 事件按 RFC 8935/8936 与接收方 profile 签名、编码和投递，接收方鉴权、iss/aud、jti 和时效校验失败即拒绝。Outbox 重试和死信保证可恢复，重复 jti 不产生重复撤销，乱序事件不得让旧状态覆盖新状态；密钥轮换、流管理和人工重放审计，跨租户接收方隔离。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：RISK-010
+
+**验证锚点**：`go test ./internal/platform/ssf ./internal/app/sessions ./internal/app/risk -count=1`；真实或模拟 SSF 接收端联调、重放与故障恢复。
+
+### AC-COV-026 SPIFFE 命名映射与 SVID 边界
+
+**Given** 身份池、Service Account 和联邦信任的命名规则已批准。
+
+**When** 为不同租户/主体生成并解析 `spiffe://` 映射，尝试名称碰撞、跨租户伪造和不受支持的 SVID 声明。
+
+**Then** 映射确定、可文档化且包含受控租户/主体边界，相同输入稳定生成同一名称，不同租户不得碰撞；解析失败或越界名称拒绝。该映射不等于已完成 SPIFFE SVID 签发/验证，未实现的 SVID 能力明确标为契约预留，不得凭字符串格式通过联邦认证；映射变更审计。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：WLI-006
+
+**验证锚点**：`go test ./internal/app/workload ./internal/app/auth -run "SPIFFE|Subject|Federation" -count=1`；命名样例、跨租户碰撞和外部 SVID 验证矩阵。
+
+## 12. 组织域、扩展执行、计量与区域隐私
+
+**测试重点**：组织树和域名不得突破租户边界；Action 沙箱、配额、区域驻留和 DSAR 均需真实故障/外部环境证据。计量以业务事实和去重键为准，隐私擦除不得破坏审计链。
 
 ### AC-B2B-001 组织树策略继承（B2B-001/002）
 
-**Given** 多级组织树（parent_id）与策略继承声明（安全策略/主题/注册项可声明继承/覆盖/锁定）
-**When** 子组织访问受继承策略约束的资源
-**Then** 继承/覆盖/锁定三模式行为正确；父级锁定项子级修改被拒（403 `forbidden`）；继承解析为确定性求值且可预览生效链（预览与实际一致）；解析不引入跨租户数据泄露（AC-TENANT-002 同口径）。
+**Given** 多级组织树及主题、安全策略、注册项的继承/覆盖/锁定已配置。
 
-**验证锚点**：`internal/app/organizations/policy_inheritance_test.go:19::TestPreviewPolicyInheritance_RootToChild`、`:61::TestUpdateSecurityPolicy_AncestorLockForbidden`、`:100::TestUpdateTheme_AncestorLockForbidden`；真实 PG 继承解析 `internal/app/organizations/policy_inheritance_pg_test.go:20::TestPreviewPolicyInheritancePostgres`；预览路由 `/api/v1/organizations/{id}/policy-inheritance/preview`（`internal/transport/http/api/v1/organizations/routes.go`）。
+**When** 创建/移动子组织、修改父级锁定项、预览生效策略并构造环/孤儿/非法父节点。
+
+**Then** 树深度、环、孤儿和父级合法性受控；继承、覆盖、锁定结果与预览一致，父级锁定项子级不能修改（403）。委派仅在子树 scope 内有效，不改变资源租户归属，所有变更审计。 委派管理员的授予与收回按子树 scope 过滤，跨子树操作拒绝并审计，收回后缓存和后续请求立即按授权策略生效。
+
+**需求映射**：B2B-001、B2B-002、ORG-008、ORG-009、B2B-003
+
+**验证锚点**：`go test ./internal/app/organizations ./internal/app/b2b -run "PolicyInheritance|Organization|Tree" -count=1`；真实 PG 继承解析与跨子树越权。
 
 ### AC-B2B-002 企业域名认领与 SSO 发现（B2B-004/005）
 
-**Given** 企业提交域名认领（DNS TXT 验证）
-**When** 用户以该域邮箱登录
-**Then** **未验证域不得触发 SSO 发现**（防域名抢注劫持，拒绝并审计）；验证通过后邮箱域 SSO 发现路由到正确 IdP；同域多组织认领冲突有显式仲裁规则且审计；TXT 记录移除后的失效策略显式声明并执行。
+**Given** 企业提交域名认领并配置 DNS TXT，可能已验证、过期或属于另一组织。
 
-**验证锚点**：`internal/app/b2b/service_test.go:293::TestClaimDomain_Success`、`:373::TestVerifySingle_MatchesToken`、`:497::TestFindForSSO_VerifiedDomain`；租户隔离 `internal/transport/http/api/v1/b2b/tenant_by_id_test.go:208::TestB2BListDomains_UsesTrustedOrganization`、`:323::TestB2BVerifyDomain_ForeignTenantRejected`。
+**When** 验证域名、周期续验、移除 TXT、以该域邮箱发现 SSO，并制造多组织冲突。
+
+**Then** 一次性可过期 TXT、全局唯一归属和续验生效；未验证/失效域名不得自动路由 IdP，冲突按显式仲裁并审计。已验证域才进入 SSO 发现，发现响应限流且不泄露组织存在性，跨租户管理返回 404。 入站 OIDC 联邦还须校验 issuer/JWKS/audience、subject 白名单和组织映射；已验证域名可自动归属组织并路由多个已配置 IdP，首选不可用时按登记策略回退，发现响应始终不泄露组织存在性。
+
+**需求映射**：B2B-004、AUTH-094、AUTH-096、AUTH-097、AUTH-098
+
+**验证锚点**：`go test ./internal/app/b2b ./internal/transport/http/api/v1/b2b -run "Domain|Claim|SSO|Tenant" -count=1`；真实 DNS 与企业 IdP 联调。
 
 ### AC-EXT-001 Actions 沙箱资源限额（EXT-002）
 
-**Given** Action 挂载于登录管线触发点（触发点目录 ≥5，EXT-001）
-**When** 执行超出资源限额
-**Then** CPU/内存/时长限额生效并可观测；超时/超内存按失败策略处理（EXT-004）；沙箱逃逸与资源耗尽防护测试用例全部被阻断；沙箱版本可升级且升级有回归测试。
+**Given** Action 挂载于已声明触发点，CPU/内存/时长和失败策略已配置。
 
-**验证锚点**：`internal/app/actions/sandbox_test.go:11::TestNormalizeExecOptions_Defaults`、`:27::TestNormalizeExecOptions_ClampTimeout`、`:49::TestNormalizeExecOptions_PreserveExplicit`；WASM 内存上限 `internal/app/actions/wasm_executor_test.go:149::TestMemoryLimitPages`；隔离与迭代用例 `internal/app/actions/wasm_iteration3_test.go`。
+**When** 执行正常脚本、超时、超内存、资源耗尽和沙箱逃逸用例。
+
+**Then** 限额真实生效且指标可观测；超时/内存越界按触发点 fail-close/fail-open 策略处理，安全触发点默认拒绝。主链路事务一致性不被沙箱破坏，沙箱版本升级有回归和审计。
+
+**需求映射**：EXT-001、EXT-002、EXT-004
+
+**验证锚点**：`go test ./internal/app/actions -count=1`；容器/WASM 隔离与资源限制另做安全测试。
 
 ### AC-EXT-002 Actions 密钥注入与出站白名单（EXT-003）
 
-**Given** Action 声明所需密钥与出站域名
-**When** 运行时执行
-**Then** 密钥仅注入态可见、不落配置明文不进日志；出站网络调用强制白名单（域名/网段），越界请求被阻断并审计（403 `forbidden` 语义 + 安全事件）；白名单变更审计；密钥轮换后新密钥即时生效。
+**Given** Action 声明密钥引用和出站域名白名单。
 
-**验证锚点**：`internal/app/actions/proxy_test.go:25::TestWhitelistProxy_Allowed`、`:91::TestWhitelistProxy_GetDenied`、`:119::TestWhitelistProxy_EmptyWhitelistDeniesEverything`（出站白名单强制）；拒绝短路 `internal/app/actions/dispatcher_test.go:234::TestDispatch_DenyShortCircuit`；`[证据不足：当前 L4，密钥注入态/轮换即时生效需 L6 夹具]`。
+**When** 运行时读取密钥、访问允许/拒绝域名、轮换密钥并检查日志。
+
+**Then** 密钥仅运行时注入且不出现在配置明文、日志、事件或错误；非白名单出站被阻断并产生安全审计，空白名单默认全拒。白名单和密钥变更审计，轮换后按传播策略生效。
+
+**需求映射**：EXT-003
+
+**验证锚点**：`go test ./internal/app/actions -run "Whitelist|Proxy|Dispatch" -count=1`；密钥注入与轮换需真实运行时夹具。
 
 ### AC-METER-001 用量计量事件管道（METER-001/002）
 
-**Given** 计量指标 ≥3 项（MAU/认证次数/令牌数等）
-**When** 计量事件产生
-**Then** 事件经管道聚合去重（去重口径显式声明，METER-003），按租户/时段可查询；事件不丢不重（Outbox/幂等同栈，AC-EVENT-002）；指标定义变更版本化并保持历史口径可解释。
+**Given** 至少三类计量指标已定义，事件来自已确认的认证、令牌、支付或 AI 等业务事实。
 
-**验证锚点**：`internal/app/metering/service.go:136::Ingest`（`inserted`/`duplicates` 去重口径）；`internal/app/metering/aggregate_worker_test.go:65::TestAggregateWorker_WindowsInRange`、`:102::TestAggregateWorker_IdempotentReRun`；审计/Outbox 事件 `internal/app/metering/service.go:184`（`metering.events.ingested`，**该事件未登记 events.yaml —— 见 DEF-14**）。
+**When** 产生成功、失败、重复、乱序、迟到和跨账期事件并聚合重跑。
+
+**Then** 失败执行不计量；事件含租户、时段、指标、数量、资源和去重键，按 METER-003 去重。聚合重跑幂等，退款/冲正/迟到保留原始事件和调整记录，指标定义版本可解释，跨区域仅汇聚去标识聚合。 跨区域汇聚只接收不可逆的去标识聚合，不发送邮箱、手机号、姓名、原始 IP、令牌或可反推个人的明细。
+
+**需求映射**：DATA-MT-001、METER-001、METER-003、METER-002、METER-005
+
+**验证锚点**：`go test ./internal/app/metering -count=1`；Outbox/PG 集成与对账报告。
 
 ### AC-METER-002 租户配额与超限处置（METER-004）
 
-**Given** 租户配额绑定套餐/计划（ORG-020/COMM-008 衔接）
-**When** 用量达到/超过配额
-**Then** 软阈值告警、硬阈值按显式声明策略处置（拒新会话/降级/只读）；配额超限拒绝为 **403 `forbidden`**（策略/配额类，七子句节判定规则），503 保留给平台级容量故障；配额变更即时生效并审计；用量对账与 METER-001 管道一致。
+**Given** 租户配额绑定套餐/计划，软/硬阈值、宽限和超限策略已声明。
 
-**验证锚点**：`internal/domain/metering/quota.go`（`QuotaThresholdOK/Soft/Hard` 决策）；`internal/domain/metering/quota_test.go:11::TestTenantQuota_ConsumeBoundaries`、`:53::TestApplySoftThreshold`、`:70::TestPlanQuotaValidate`；`[证据不足：当前 L4，配额决策尚未接线到运行时拒绝路径，需代码修复 + L6]`。
+**When** 用量达到阈值、并发越过配额、变更套餐并检查运行时请求。
+
+**Then** 软阈值告警，硬阈值按配置拒绝新会话、降级或只读；策略/配额拒绝使用 403 `forbidden`，平台容量故障才用 503。配额变更即时生效并审计，计数与计量管道一致；尚未接入运行时拒绝的路径必须按 OPEN 状态验证，不得仅凭 domain 函数判通过。  套餐到隔离强度、限流配额和备份频率的映射按 ORG-019 逐项核对，套餐变更只调整已声明策略，不绕开租户隔离或备份保留要求。
+
+**需求映射**：COMM-008、METER-001、METER-004、ORG-020、ORG-019
+
+**验证锚点**：`go test ./internal/domain/metering ./internal/app/aigateway -run "Quota|TenantQuota" -count=1`；真实运行时配额与并发扣减待验证。
 
 ### AC-DR-001 RTO/RPO 三档演练（DR-002，[non-functional §6.2](requirements/non-functional.md)）
 
-**Given** 三档故障场景（L1 应用层/L2 数据库主库/L3 数据损坏）
-**When** 执行恢复演练
-**Then** 实测 RTO/RPO 达标：**L1 RTO<1min/RPO=0；L2 RTO<5min/RPO<5min；L3 RTO<4h/RPO<15min**（本行为 `contracts/registries/dr.yaml` tiers 的验收投影，冲突以注册表为准）；跨区域场景单独声明且不得优于 L1~L3 承诺；复制模式（同步/异步）按数据类别可查；演练记录（剧本/实测值/差距项与整改）归档且可在审计员视角复核。
+**Given** L1/L2/L3 故障场景、备份和恢复环境已准备。
 
-**验证锚点**：`docs/operations/backup-dr.md`（三档场景/恢复流程/演练记录模板）；恢复演练脚本 `scripts/release/rehearse_v1_restore.py`。
+**When** 执行实例故障、数据库主库故障和数据损坏恢复，计时并核对数据/审计/密钥。
+
+**Then** 按 `dr.yaml` 对应 RTO/RPO 硬闸判定，实测从故障到业务验证完成计时；恢复后迁移账本、审计链、数据一致性和密钥可用。记录环境、备份点、WAL 连续性、差值和整改；未达标登记 OPEN/缺陷，不改目标。
+
+**需求映射**：DR-002、DR-005
+
+**验证锚点**：按 `docs/operations/backup-and-dr.md` 与 `scripts/release/rehearse_v1_restore.py`（如适用）执行真实隔离演练并归档报告。
 
 ### AC-DR-002 区域桶与数据面驻留（DR-001）
 
-**Given** 多区域部署（控制面/数据面分离，区域桶承载租户数据）
-**When** 区域内租户读写数据
-**Then** 数据面读写**不跨区域落盘**；租户-区域归属在控制面注册表可查；区域内故障不跨区域扩散；控制面故障时数据面按既定策略降级运行并告警；区域路由拓扑有探针。
+**Given** 多区域拓扑、租户区域归属、控制面/数据面和密钥路由已声明。
 
-**口径注记**：区域路由/探测接线的缺口与出口条件见 `OPEN-API-38`。
+**When** 在区域内读写、尝试跨区域复制/访问、断开控制面并检查故障扩散。
 
-**验证锚点**：`internal/platform/regions/stub_test.go`（区域解析桩/驻留校验）；传输层区域守卫 `internal/transport/http/middleware/tenant_resolution_region_test.go`；缺口与出口条件以 `OPEN-API-38` 为准。
+**Then** 个人数据在声明区域存储处理，未授权跨区域访问/复制默认拒绝并审计；控制面只保存必要注册/套餐/路由元数据。控制面故障时数据面仅按批准策略降级，区域故障不无条件扩散；真实拓扑未验证前不得宣称驻留或跨境阻断。  shared/bridged/dedicated 三档隔离强度及 dedicated 区域绑定按 ORG-016 与部署契约验证，档位变更不得静默改变既有租户的数据归属。
+
+**需求映射**：DR-001、PRIV-010、ORG-016
+
+**验证锚点**：区域中间件/守卫测试 `go test ./internal/transport/http/middleware ./internal/platform/regions -count=1`；真实多区域网络、复制和故障切换需外部环境证据。
 
 ### AC-PRIV-001 DSAR 处置时限与擦除边界（PRIV 域，[data.md §3.2](requirements/data.md) / [non-functional §5.2](requirements/non-functional.md)）
 
-**Given** 数据主体提交访问/更正/冻结/擦除请求（DSAR 工作台）
-**When** 请求受理
-**Then** 受理后 **30 天内**完成处置（权威口径 `contracts/registries/lifecycle.yaml` completion_days: 30，需求侧见 [data.md §3.2](requirements/data.md)）；擦除执行软删除 + 字段匿名化（用户名/邮箱/手机号替换为不可逆标识），会话/令牌/凭证全部物理删除；审计骨架保留且主体标识仅存哈希（审计链不断裂）；请求状态流转全程可查询并审计。
+**Given** DSAR 工作台受理访问、更正、冻结、可携、撤回或擦除请求，存在法定期限和法律保全。
 
-**验证锚点**：`internal/app/privacy/dsar_service_test.go:315::TestService_Export_FulfilledAccessRequest`、`:338::TestService_Export_RequiresFulfilledState`、`:355::TestService_Export_RejectsEraseRequest`、`:372::TestService_ReviewErasure_AllowedScope`、`:394::TestService_ReviewErasure_LegalRetentionBlocks`；路由/权限 `internal/transport/http/api/v1/privacy/chi_test.go:172::TestPrivacyRoutes_ReviewErasureScope`；`[证据不足：当前 L4，30 天时限/匿名化物理删除需 L6]`。
+**When** 导出/审批/执行擦除，注入部分失败、逾期和保全例外。
+
+**Then** 按 PRIV-001 与 lifecycle 的 30 天处置目标跟踪至完成，访问/导出校验身份、 scope、状态和下载时效；擦除先处理认证材料，再匿名化直接标识并保留必要审计骨架，链不断裂。搜索、缓存、对象、导出和备份按策略处理，部分失败不得关闭请求，拒绝/例外/逾期均审计。
+
+**需求映射**：PRIV-001
+
+**验证锚点**：`go test ./internal/app/privacy ./internal/transport/http/api/v1/privacy -count=1`；真实隔离库、派生数据与 30 天计时流程另验。
 
 ### AC-PRIV-002 同意版本与冷静期（PRIV 域，[non-functional §5.2](requirements/non-functional.md)）
 
-**Given** 用户同意记录版本化与擦除冷静期机制
-**When** 同意版本更新或冷静期内撤回擦除请求
-**Then** 同意记录含版本号/时间/范围且历史版本可追溯；冷静期内撤回可恢复且全程审计；冷静期外处置不可逆（二次确认）；强制类同意（安全通知）不可关闭。
+**Given** 用户同意记录版本化，擦除请求设冷静期和二次确认。
 
-**验证锚点**：`internal/domain/consents/consent_test.go:10::TestConsent_Fields`、`:31::TestConsent_Validate`、`:86::TestConsent_OAuthConsentLifecycle`（版本/范围/撤销生命周期）；`[证据不足：当前 L4，擦除冷静期撤回未发现实现/测试，需代码补全 + L6]` → DEF-23。
+**When** 更新同意版本、在冷静期撤回擦除、期外再次确认并尝试关闭强制同意。
 
-## 10. AI 网关
+**Then** 同意含版本、时间、范围且历史可追溯；冷静期内撤回可恢复并审计，期外执行不可逆擦除前必须二次确认。安全通知等强制类同意不可被普通开关关闭；若当前无冷静期实现，保留缺口而不是以 OAuth consent 测试替代。
 
-### AC-AIGW-001 OpenAI 协议面兼容（[design/ai-gateway/README.md](design/ai-gateway/README.md)）
-**Given** OpenAI SDK 客户端
-**When** 调用 `POST /api/v1/ai/faces/openai/chat/completions`（alias=`gpt-4o`）
-**Then** 返回 200 + 响应体符合 OpenAI 格式 + Token 用量正确。
+**需求映射**：PRIV-001
 
-**验证锚点**：`internal/app/aigateway/converter_test.go:15::TestConvertChatRequestForFace_OpenAI`（OpenAI 协议请求转换）；OpenAI 兼容协议端点态用见 `internal/transport/http/api/v1/aigateway/` 的 chat completions handler 测试。
+**验证锚点**：`go test ./internal/domain/consents -count=1`；擦除冷静期撤回需专门实现/测试与真实工作流证据。
 
-### AC-AIGW-002 Anthropic 协议面兼容（[design/ai-gateway/README.md](design/ai-gateway/README.md)）
-**Given** Anthropic SDK 客户端
-**When** 调用 `POST /api/v1/ai/faces/anthropic/chat/completions` 或原生 `POST /api/v1/ai/faces/anthropic/messages`（alias=`claude-sonnet`；Anthropic Messages 请求体经适配器映射）
-**Then** 返回 200 + 响应体符合 Anthropic Messages 格式。
+### AC-COV-025 Vanity 登录域名、ACME 与主机头防混淆
 
-**验证锚点**：`internal/app/aigateway/converter_test.go:38::TestConvertChatRequestForFace_AnthropicNative`、`:184::TestConvertChatResponseAnthropic`、`:357::TestAnthropicResponse_JSONShape`、`:266::TestDomainEventToAnthropicSSE_ContentDelta`。
+**Given** 组织已完成域名认领，DNS、证书自动化和 Vanity 路由配置就绪。
 
-### AC-AIGW-003 请求幂等重放（[design/ai-gateway/README.md](design/ai-gateway/README.md)）
-**Given** 同一请求带相同 `Idempotency-Key`
-**When** 重复调用 Chat Completions
-**Then** 第二次返回缓存响应 + 响应头 `Idempotency-Replayed: true`。
+**When** 绑定域名、申请/续期证书、发送伪造 Host、未验证域名和错误租户回调。
 
-**验证锚点**：全局幂等中间件挂载 `internal/bootstrap/chi.go:244`（`IdempotencyMiddleware`）；`internal/platform/middleware/idempotency_test.go`（重放/缓存响应）；`[证据不足：当前 L4，协议面是否豁免幂等需 L6]`。
+**Then** 仅已验证且归属明确的域名可启用 Vanity 登录；证书签发/续期失败不得把流量切到错误或默认租户，Host 与组织/应用映射严格校验，未知或混淆 Host 拒绝且不泄露其他租户登录配置。证书和私钥按密钥契约保存，重复申请幂等，到期/失败告警，绑定、切换和删除审计。
 
-### AC-AIGW-004 配额限流（[design/ai-gateway/README.md](design/ai-gateway/README.md)）
-**Given** 已配置 RPM 限制为 60 的 API Key
-**When** 1 秒内发送 61 次请求
-**Then** 第 61 次返回 429 + `Retry-After`。
+**状态说明**：目标验收，未执行。
 
-**验证锚点**：`internal/app/aigateway/gateway_service_outbox_test.go:144::TestGatewayService_Chat_RPMExceeded_EmitsQuotaExceeded`、`:188::TestGatewayService_Chat_TPMExceeded_EmitsQuotaExceeded`；配额判定 `internal/app/aigateway/gateway_quota.go`。
+**需求映射**：B2B-006
 
-### AC-AIGW-005 路由故障转移（[design/ai-gateway/README.md](design/ai-gateway/README.md)）
-**Given** 路由配置 provider A（权重 100）+ provider B（权重 100），且 A 熔断 open
-**When** 发起 Chat Completions
-**Then** 自动 failover 到 B，并将 `failover_from=provider_a` 写入 `llm_usage_logs`。
+**验证锚点**：`go test ./internal/app/b2b ./internal/app/certs ./internal/transport/http/middleware -run "Domain|ACME|Host|Vanity" -count=1`；测试域名 DNS/ACME 与真实 Host/TLS 联调。
 
-**验证锚点**：`internal/domain/aigateway/router.go`（priority/weight/failover 语义）与 `internal/domain/aigateway/topology.go`；健康熔断/半开 `internal/domain/aigateway/provider_health_test.go:36::TestProviderHealth_CircuitOpensOnThreshold`、`:57::TestProviderHealth_HalfOpenSuccessClosesBreaker`；执行链路 `internal/app/aigateway/gateway_exec.go`。
+### AC-COV-027 BYOK/HYOK 区域密钥主权
 
-### AC-AIGW-006 跨协议面适配无语义损失（[design/ai-gateway/README.md](design/ai-gateway/README.md)）
-**Given** 三协议面同时注册，且某 alias 使用 Anthropic 供应商
-**When** 从 OpenAI 协议面调用该 alias
-**Then** Canonical → Anthropic 适配器 → Anthropic Upstream 正确转换，无语义损失。
+**Given** 租户 KMS/HSM、密钥区域、访问策略和跨区域路由已批准并配置。
 
-**验证锚点**：`internal/app/aigateway/converter_test.go`（OpenAI/Anthropic/Gemini 请求、响应与 SSE 全量转换用例，`:109` 起含 Gemini native、`:244`/`:266`/`:308` 三种协议 SSE）。
+**When** 创建/轮换/解密跨区域数据，撤销 KMS 权限、使密钥不可用并尝试跨区域导出密钥材料。
 
-### AC-AIGW-007 已撤销 API Key 拒绝（[design/ai-gateway/README.md](design/ai-gateway/README.md)）
-**Given** API Key 被撤销
-**When** 用该 Key 调用数据面
-**Then** 返回 401 + 错误码 `ai_api_key_revoked`。
+**Then** 密钥材料留在租户批准的 KMS/HSM，不跨区域传输，加解密路由到密钥所在区域；跨区域请求默认拒绝并审计，密钥不可用时字段解密/启动 fail-close，不回落平台明文或较弱算法。旧密文在批准轮换窗口可恢复，吊销后不可解密；当前运行链尚未完成 BYOK/HYOK 接入，目标验收未执行，差距关联 OPEN-API-39。
 
-**验证锚点**：`internal/app/aigateway/gateway_core.go:106`（`APIKeyStatusRevoked` → unauthorized）；API Key 状态闭集 `internal/domain/aigateway/api_key_test.go`。
+**状态说明**：目标验收，未执行。
 
-### AC-AIGW-008 跨租户隔离（[design/ai-gateway/README.md](design/ai-gateway/README.md)）
-**Given** 组织 A 的 API Key
-**When** 尝试访问组织 B 的 alias
-**Then** 路由解析失败（RLS 拦截）并返回 404。
+**需求映射**：DR-003
 
-**验证锚点**：`internal/app/aigateway/admin_model_tenant_test.go:117::TestAdminService_ManagementByIDFailsClosedWithoutScopedRepos`；`internal/app/aigateway/admin_usage_tenant_test.go:159::TestGetHealthForOrganization_ForeignProviderUsesOnlyScopedReads`、`:216::...ForeignHealthRecordIDIsNotFound`；传输层 `internal/transport/http/api/v1/aigateway/admin_handler_test.go:731::TestAdminHandler_ProviderByIDForeignTenantIsNotFoundAndUnwritten`。
+**验证锚点**：未来执行 `go test ./internal/domain/crypto ./internal/infra/postgres/crypto ./internal/platform/crypto` 及真实 KMS/HSM 故障、区域和轮换演练；OPEN-API-39。
 
-### AC-AIGW-009 tool/MCP 调用闭环（[design/ai-gateway/README.md](design/ai-gateway/README.md)）
-**Given** 启用 tool 的 alias 且 MCP Server 已注册工具
-**When** 请求含 `tools[]` + `tool_choice=auto`
-**Then** 模型返回 tool_use → 网关调用 MCP Server → 工具结果回传模型继续推理。
+## 13. AI 网关验证场景（REQ 映射待核定）
 
-**验证锚点**：`internal/app/aigateway/stream_tool_test.go:63::TestChatStream_ToolUse_AutoExecute`、`:158::TestChatStream_ToolUse_NoMCPBinding`、`:195::TestChatStream_ToolUse_MultipleDeltas_AggregatesInput`；结果脱敏 `internal/app/aigateway/tool_service_sanitize_test.go:32::TestExecuteTools_SanitizesToolResultAndLog`。
+**测试重点**：新 SRS §18 未设独立 AI REQ 编号；以下保留原 AC 作为发布风险与验证场景，不得借用 METER/INFRA 编号扩义。真实上游、流式计量和跨副本配额另行取证。
 
-### AC-AIGW-010 流式透传（[design/ai-gateway/README.md](design/ai-gateway/README.md)）
-**Given** OpenAI SDK 调用方请求流式
-**When** 发起 Chat Completions + `stream: true`
-**Then** SSE 透传 + 首 Token 延迟可观测 + 心跳正常。
+### AC-AIGW-001 OpenAI 协议面兼容（[design/ai-gateway/README.md](../docs/design/ai-gateway/ai-gateway.md)）
 
-**验证锚点**：`internal/app/aigateway/gateway_service_test.go:418::TestGatewayService_ChatStream_Success`、`:439::TestGatewayService_ChatStream_UpstreamFails`；协议 SSE 编码 `internal/app/aigateway/converter_test.go:244`/`:266`/`:308`。
+**Given** OpenAI SDK/兼容客户端、已启用 alias 和上游配置可用。
 
-## 11. 架构与分层合规
+**When** 调用 OpenAI Chat Completions，覆盖成功与上游错误。
+
+**Then** 响应结构、状态码、模型/alias 映射和 usage 符合已登记兼容边界；请求 ID、密钥脱敏、租户和用量记录正确。未声明的 OpenAI 能力不得因路径相似而宣称支持。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/app/aigateway ./internal/transport/http/api/v1/aigateway -run "OpenAI|Chat" -count=1`；真实上游 SDK 联调。
+
+### AC-AIGW-002 Anthropic 协议面兼容（[design/ai-gateway/README.md](../docs/design/ai-gateway/ai-gateway.md)）
+
+**Given** Anthropic SDK 或 Messages 客户端和对应上游可用。
+
+**When** 调用 Anthropic 原生 messages 及已登记兼容路径。
+
+**Then** 请求/响应符合 Anthropic Messages 约定，system/content/tool/usage 和错误映射不丢失；外部版本差异单独记录，不能由 converter 单测替代真实 SDK。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/app/aigateway -run "Anthropic" -count=1`；真实 Anthropic 兼容上游联调。
+
+### AC-AIGW-003 请求幂等重放（[design/ai-gateway/README.md](../docs/design/ai-gateway/ai-gateway.md)）
+
+**Given** AI 数据面的幂等挂载范围和请求 key 规则已明确。
+
+**When** 相同 Idempotency-Key 重放 Chat Completions，包括流式和响应未知场景。
+
+**Then** 仅在正式声明启用幂等的路径返回首次结果和 `Idempotency-Replayed: true`，不得重复调用产生额外计费；流式、客户端断连和上游结果未知须有明确恢复口径。若协议面刻意豁免，应在契约中说明并改用业务去重键验收。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/platform/middleware ./internal/app/aigateway -run "Idempotency|Chat" -count=1`；真实 HTTP 重放与用量核对。
+
+### AC-AIGW-004 配额限流（[design/ai-gateway/README.md](../docs/design/ai-gateway/ai-gateway.md)）
+
+**Given** API Key 的 RPM/TPM、租户配额和超限策略已配置。
+
+**When** 在一秒及跨窗口发送超过限额的请求，并检查用量。
+
+**Then** 超限按协议数据面错误返回 429 与 Retry-After，不转发超额上游调用；成功/拒绝/失败用量不混淆，配额事件审计。旧“60 RPM/61 次”仅在配置确为 60 时作为测试数据，不是统一阈值。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/app/aigateway -run "Quota|RPM|TPM" -count=1`；Redis 多副本真实压测。
+
+### AC-AIGW-005 路由故障转移（[design/ai-gateway/README.md](../docs/design/ai-gateway/ai-gateway.md)）
+
+**Given** 同一路由配置多个 provider，健康状态和熔断可注入。
+
+**When** 令优先 provider 熔断/超时，发起请求并观察 failover、用量和审计。
+
+**Then** 仅对可重试错误按策略故障转移，避免重复非幂等副作用；路由记录实际 provider/failover_from，熔断和半开恢复正确。全部上游失败返回明确错误，不把备用成功记成原 provider 可用。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/domain/aigateway ./internal/app/aigateway -run "Health|Circuit|Failover|Route" -count=1`；真实上游故障注入。
+
+### AC-AIGW-006 跨协议面适配无语义损失（[design/ai-gateway/README.md](../docs/design/ai-gateway/ai-gateway.md)）
+
+**Given** OpenAI、Anthropic、Gemini 等已声明协议面共享 canonical 模型，alias 指向异构上游。
+
+**When** 跨协议发送文本、工具、多模态和流式请求并比较语义。
+
+**Then** 字段映射保留角色、内容、tool call/result、finish reason 和 usage；不支持的能力显式报错而非静默丢弃。跨协议错误和流事件符合各自契约，具体支持矩阵以路由/模型登记为准。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/app/aigateway -run "Convert|Canonical|Gemini|SSE" -count=1`；各协议 SDK 联调。
+
+### AC-AIGW-007 已撤销 API Key 拒绝（[design/ai-gateway/README.md](../docs/design/ai-gateway/ai-gateway.md)）
+
+**Given** AI API Key 已撤销、禁用、过期或属于错误租户。
+
+**When** 使用该 Key 调用数据面并尝试访问其他租户资源。
+
+**Then** 撤销/禁用/过期 Key 返回 401 和登记的 `ai_api_key_revoked` 或对应状态错误，不进入上游；跨租户 alias/provider 返回防枚举 404，管理读接口不回传明文 key。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/app/aigateway ./internal/transport/http/api/v1/aigateway -run "APIKey|Revoked|Tenant" -count=1`。
+
+### AC-AIGW-008 跨租户隔离（[design/ai-gateway/README.md](../docs/design/ai-gateway/ai-gateway.md)）
+
+**Given** 组织 A/B 各有 API Key、provider 和 alias。
+
+**When** 用 A 的 key/管理身份访问 B 的 alias、usage、health 和 by-ID 资源。
+
+**Then** 数据面和管理面均按可信 organization 过滤，跨租户解析失败并返回 404，不泄露模型、用量、健康或密钥信息；缓存键包含租户，平台 scope 例外须独立授权和审计。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/app/aigateway ./internal/transport/http/api/v1/aigateway -run "Tenant|Foreign" -count=1`；PG RLS/显式谓词回归。
+
+### AC-AIGW-009 tool/MCP 调用闭环（[design/ai-gateway/README.md](../docs/design/ai-gateway/ai-gateway.md)）
+
+**Given** alias 允许 tool，MCP Server 已注册工具且执行权限/脱敏策略生效。
+
+**When** 发起 tool_choice=auto 的多轮调用，覆盖无绑定、参数分片、工具错误和敏感结果。
+
+**Then** 模型 tool_use 被完整聚合，网关按授权调用 MCP，结果回传继续推理；无绑定/越权工具不执行，结果和日志脱敏，外部失败不伪造成工具成功。重复 tool call 不得产生危险的重复副作用。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/app/aigateway -run "Tool|MCP" -count=1`；真实 MCP Server 联调。
+
+### AC-AIGW-010 流式透传（[design/ai-gateway/README.md](../docs/design/ai-gateway/ai-gateway.md)）
+
+**Given** 客户端请求 stream=true，上游支持 SSE。
+
+**When** 正常流、首 token 延迟、心跳、客户端断开和上游中断。
+
+**Then** SSE 事件按协议透传/转换，心跳和终止事件正确；首 token、总时长、中断和 usage 可观测。客户端断开/上游失败不得重复计费或留下悬挂 worker，流式用量按批准口径汇总。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`go test ./internal/app/aigateway -run "Stream|SSE" -count=1`；真实上游断流与网络代理测试。
+
+## 14. 架构、用户、应用、Provider 与页面契约
+
+**测试重点**：架构门禁只证明依赖/声明约束；用户、应用和 Provider AC 还需真实授权、脱敏和事务审计。最后核对所有稳定 AC 均有且仅有一个三级标题。
 
 ### AC-ARCH-001 分层依赖零违规（layers §8.2.2，9 规则）
 
-**Given** 全仓 Go 生产代码（`internal/**/*.go`）
-**When** 执行 `bash scripts/check-layers.sh`
-**Then** Rule 1–9 全部执行：阻塞规则（Rule 1–5、Rule 9）的违规数必须为 **0**；Rule 6（`TODO(phase3)` 标记）只报告计数，Rule 7（platform → app/infra/transport）与 Rule 8（infra → app，排除 `*/uow/uow.go`）为 **informational**，均不累加退出码；脚本不包含 Bootstrap 包反向依赖规则。
+**Given** 全仓 Go 生产代码和分层规则脚本可用。
 
-**验证锚点**：`scripts/check-layers.sh`（Rule 1–9；阻塞规则违规数必须为 0，Rule 6/7/8 informational 不累加退出码）。
+**When** 执行分层及模块边界检查，查看阻塞与 informational 规则。
+
+**Then** 当前 Rule 1–5、9 等阻塞项违规为 0；Rule 6/7/8 按脚本现行定义报告或提示，不得为通过而修改规则/基线。IAM 核心 UoW 不反向依赖 AI/Commerce，另执行严格模块边界。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`bash scripts/check-layers.sh && bash scripts/check-module-boundaries.sh --strict`。
 
 ### AC-ARCH-002 Platform 边界纯净（layers §7.1 B2）
 
-**Given** `internal/platform/` 目录下的生产代码
-**When** 扫描 import 路径
-**Then** 不存在对 `internal/app/`、`internal/infra/`、`internal/domain/`、`internal/transport/` 具体包的 import（共享接口例外，由 `check-layers.sh` 第 7 条验证）。
+**Given** `internal/platform/` 生产代码包含共享横切能力。
 
-**验证锚点**：`scripts/check-layers.sh`（Rule 7：platform 不 import app/infra/transport/domain 具体包）；前端/应用边界辅助门禁 `scripts/check-app-barrel-imports.py`。
+**When** 扫描 import 和共享接口例外。
+
+**Then** 不得违规 import app/infra/transport/domain 具体包；登记的共享接口或维护例外必须在允许清单内。Platform 不成为绕过分层的业务域，前端 barrel 边界辅助检查按现行规则执行。
+
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
+
+**验证锚点**：`bash scripts/check-layers.sh`；`python3 scripts/check-app-barrel-imports.py`（如适用）。
 
 ### AC-ARCH-003 状态列闭集（开发规范 §3.2，命名裁决 N15）
 
-**Given** `contracts/schema/*.yaml` 与 `internal/platform/enumset`
-**When** 扫描所有生产表与枚举注册
-**Then** 状态列一律命名为 `status`（`state` 仅存量例外）；每个状态机的合法值集在 `contracts/registries/state-machines.yaml` 中唯一登记，`enumset.NewSet` 同步生成；`scripts/check-enums.py` 阻塞保证前后端闭集一致。
+**Given** Schema、状态注册表和 enumset 为状态闭集事实源。
 
-**验证锚点**：`scripts/check-enums.py`（前后端闭集一致 + 状态列命名）；唯一登记源 `contracts/registries/state-machines.yaml`；enumset 行为 `internal/platform/enumset/enumset_test.go:12::TestNewSet_KeepsDeclarationOrderAndMembership`、`:40::TestNewSet_PanicsOnMalformedDeclaration`、`:59::TestSet_Validate`。
+**When** 扫描状态列、注册值、Go enumset 和前端枚举。
 
-## 签署与证据规则
+**Then** 状态列命名符合现行例外清单，每个状态机合法值只在 `state-machines.yaml` 唯一登记并同步生成；前后端闭集一致，未知值不得静默通过。新增状态先改声明与迁移，再改业务逻辑。
 
-- AC 的通过证据一律以**运行证据**承载：可复现的脚本/命令输出，并链接到 `traceability-matrix.md` 对应需求行与 CI/发布记录；不维护人工签字行。
-- AC 覆盖统计（数量、域分布）以脚本输出为准，不在文档中手写计数。
+**需求映射**：无直接逐号 REQ（通用安全/数据/性能/AI/架构约束；RTM 不强行关联）
 
-## 补充验收条件（身份、应用、Provider、前端契约）
-
-> 本节承载 USER / APP / PROV 三域与前端契约的补充验收条件（R0 完备性审查发现其原无专属 AC），需求编号锚点见各条标题。
+**验证锚点**：`python3 scripts/check-enums.py && python3 scripts/check-registry-sync.py --strict`；`go test ./internal/platform/enumset -count=1`。
 
 ### AC-USER-001 用户 CRUD 与状态机（USER-001/002/021）
 
-**Given** 已认证管理员且具备 `users:write` 权限
-**When** 创建、更新、删除用户或查询用户详情
-**Then** 成功路径返回脱敏用户视图；重复用户名返回 409 `conflict`；非法字段返回 422 `unprocessable_entity`；跨租户 by-ID 一律 404 `not_found`；删除内置管理员或操作者自身返回 403 `forbidden`（删除保护）；写操作同事务写 `records`（actor/目标/结果）。
+**Given** 管理员具备 users:write，目标用户和内置管理员状态明确。
 
-**验证锚点**：`internal/app/users/crud_test.go`（`TestCreateUser_Success` / `TestCreateUser_DuplicateUsername` / `TestCreateUser_InvalidFields` / `TestDeleteUser_Success` / `TestGetUser_NotFound`）；路由 `internal/transport/http/api/v1/users/routes.go`；设计见 [design/iam/users.md](design/iam/users.md)。
+**When** 创建、查询、更新、删除用户及按组织过滤，重复用户名、非法字段、自删/删内置管理员。
+
+**Then** 成功响应脱敏，分页/搜索/排序稳定；重复标识 409，非法字段 422，跨租户 by-ID 404，删除保护返回 403。写操作与 records 同事务记录 actor/目标/结果，禁用/删除后的会话联动按安全状态验证。 用户交易记录与 OAuth consent 子资源仅允许本人或有权管理员查询，分页和租户过滤不得泄露他人交易、client、scope 或授权时间。 管理员设置用户密码必须走独立授权端点，校验目标租户与密码策略，使既有会话/令牌按安全策略失效并写审计；不得借用用户资料更新绕过该流程。
+
+**需求映射**：USER-001、USER-002、USER-021、USER-019、USER-020、USER-017
+
+**验证锚点**：`go test ./internal/app/users ./internal/transport/http/api/v1/users -count=1`；真实 PG 唯一约束与租户测试。
 
 ### AC-USER-002 身份绑定与凭证子资源（USER-006/007/009/011）
 
-**Given** 用户存在且调用者具备 `users:write`
-**When** 绑定/解绑身份、更新凭证、增删角色绑定或组成员关系
-**Then** 子资源写操作成功并写审计；重复绑定返回 409 `conflict`；跨租户子资源访问返回 404 `not_found`；凭证读接口只返回 `XxxSet` + `XxxMasked`（不回显明文）；解绑最后一种登录身份被拒绝并给出原因。
+**Given** 用户存在，调用者有 users:write，身份/凭证/角色/组资源属于同租户。
 
-**验证锚点**：`internal/app/users/identity_subresource_test.go`；`internal/app/users/delete_identity.go`、`delete_group_membership.go`、`delete_role_binding.go`；路由 `/api/v1/users/{id}/identities`、`/role-bindings`、`/group-memberships`、`/credentials`（`internal/transport/http/api/v1/users/routes.go`）。
+**When** 绑定/解绑外部身份、更新凭证、轮换 Access Secret、整体替换角色/组并重放。
+
+**Then** `(provider_id,subject)` 唯一，重复绑定 409，跨租户子资源 404；整体替换不得接受越权角色/组或导致自我提权。Access Secret/凭证仅创建时返回一次或按批准流程展示，读接口只有 Set/Masked；解绑最后登录身份等业务保护生效，所有变更审计。 身份整体替换与 Access Key/Secret 轮换按同事务、同租户和防提权规则处理，替换后旧绑定/旧密钥按策略失效，重放不得产生重复身份或有效旧凭据。
+
+**需求映射**：USER-006、USER-007、USER-009、USER-011、USER-008、USER-010
+
+**验证锚点**：`go test ./internal/app/users -run "Identity|Credential|Role|Group|Access" -count=1`；路由与脱敏门禁。
 
 ### AC-USER-003 MFA 方法与偏好（USER-012/013/015/016）
 
-**Given** 用户存在且调用者具备管理权限
-**When** 管理员重绑 TOTP、设置首选 MFA 方法、查询或删除 MFA 方法
-**Then** 重绑受冷却期约束（冷却期内拒绝并给出可重试时间）；MFA 方法删除联动撤销该用户相关会话；首选方法变更即时生效并写审计；读接口不返回 TOTP secret 或恢复码明文。
+**Given** 目标用户存在，管理员有 MFA/角色/组管理权限。
 
-**验证锚点**：`internal/app/users/admin_mfa_test.go`（`TestAdminRebindCoolingDown` / `TestService_AdminRebindTOTP_CoolingDown`）；路由 `/api/v1/users/{id}/mfa-methods`、`/preferred-mfa`；设计见 [design/auth/mfa.md](design/auth/mfa.md)。
+**When** 查询、重绑、删除 MFA、设置首选方法并替换角色/组，覆盖冷却期和跨租户 ID。
+
+**Then** 重绑注册 ceremony 与冷却期生效，删除/重置按策略撤销相关会话；首选方法和角色/组整体替换即时生效、写审计且防止越权提权。读接口不返回 TOTP secret、恢复码或其他明文。 MFA 方法整体替换须逐项校验同租户归属、至少保留策略要求的可用因素，并防止并发替换造成全部因素意外丢失或越权启用。
+
+**需求映射**：USER-012、USER-013、USER-015、USER-016、USER-014
+
+**验证锚点**：`go test ./internal/app/users -run "MFA|Preferred|Role|Group" -count=1`；会话撤销与脱敏 API 测试。
 
 ### AC-APP-001 应用 CRUD 与凭据（APP-001/002/003/005）
 
-**Given** 已认证管理员且具备 `applications:write`
-**When** 创建/更新/删除 OAuth 客户端应用，或轮换 client secret
-**Then** 创建成功返回一次性 secret（此后只存 Argon2id 哈希、读接口掩码）；重复 `client_id` 返回 409 `conflict`；非法 `redirect_uri` 返回 422 `unprocessable_entity`；创建或 PATCH 提交 `client_secret_jwt` 同样返回 422 `unprocessable_entity`，不得保存或静默归一化为其他认证方式；删除前预检关联绑定，存在依赖时拒绝并给出原因；全部写操作写 `records`。
+**Given** 管理员有 applications:write，应用和 client 状态明确。
 
-**验证锚点**：`internal/app/applications/create_application.go`、`client_secret.go`、`validation.go`；`internal/app/applications/client_secret_redline_test.go`、`client_secret_fake_test.go`；路由 `internal/transport/http/api/v1/applications/routes.go`；设计见 [design/iam/applications.md](design/iam/applications.md)。
+**When** 创建/更新/删除/查询应用、轮换 secret、提交 redirect URI 或 client_secret_jwt、删除有依赖应用。
+
+**Then** 创建 secret 仅一次性返回且随后单向哈希存储，读接口掩码；重复 client_id 409，非法 redirect URI/永久非目标认证方式 422，不得保存或静默归一化。删除预检返回关联摘要并阻止不安全删除，全部写操作审计且租户隔离。 org+app slug 公共解析只返回登录所需安全投影，无效或跨租户 slug 按防枚举规则拒绝。
+
+**需求映射**：APP-001、APP-002、APP-003、APP-005、APP-010、APP-004
+
+**验证锚点**：`go test ./internal/app/applications -count=1`；`go test ./internal/transport/http/api/v1/applications -count=1`。
 
 ### AC-APP-002 DCR 与导入导出（APP-006/007/009）
 
-**Given** 调用者具备应用管理权限
-**When** 通过 RFC 7591/7592 动态注册或管理客户端，或导入/导出应用配置
-**Then** DCR 校验 `redirect_uri` 长度与白名单、`private_key_jwt` 必须携带 JWKS（缺失 400 `invalid_client_metadata`）；提交 `client_secret_jwt` 返回 400 `invalid_client_metadata` 且不得创建客户端；注册响应一次性返回 secret，管理凭据只存哈希；导入不得接收 secret 字段；导出不含任何 secret/私钥；以上均写审计。
+**Given** DCR/管理端或导入导出入口已启用，调用者权限和客户端元数据明确。
 
-**验证锚点**：`internal/app/applications/dcr.go`；`internal/app/applications/dcr_test.go`（`TestDCRRegistration_RejectsPrivateKeyJWTWithoutJWKS` / `TestDCRRegistration_AcceptsPrivateKeyJWTWithJWKS` / `TestDCRRegistration_DefaultsTokenSigningMethodToRS256` / `TestValidateDCRRequest` 的 `client_secret_jwt_rejected_as_metadata_error` 子测试）；设计见 [design/protocol/oauth2.md §14.28](design/protocol/oauth2.md)。
+**When** 动态注册/管理、提交 private_key_jwt 或 client_secret_jwt、导入含 secret 配置并导出。
+
+**Then** DCR 校验 redirect URI、元数据和 JWKS；private_key_jwt 缺 JWKS 拒绝，client_secret_jwt 作为永久非目标以 invalid_client_metadata 拒绝且不创建。注册 secret/管理令牌一次性返回、仅存哈希；导入不接受 secret 字段，导出不含 secret/私钥，操作审计。
+
+**需求映射**：APP-006、APP-007、APP-009
+
+**验证锚点**：`go test ./internal/app/applications -run "DCR|Import|Export" -count=1`；RFC 7591/7592 外部客户端联调。
 
 ### AC-PROV-001 Provider 注册与健康（PROV-001/002）
 
-**Given** 调用者具备 `providers:write`
-**When** 创建/更新/删除统一 Provider、测试连接或查看健康状态
-**Then** 托管 kind（LDAP/验证码/Face ID 族）在统一入口创建返回 422 并引导专用控制台；一致性 Worker 产出校验证据、异常时回滚证据写入；健康 degraded 不得改变授权/认证判定；全部写操作写 `records`。
+**Given** 调用者有 providers:write，Provider kind、密钥和健康检查已注册。
 
-**验证锚点**：`internal/app/providers/create_provider.go`、`delegated.go`；`internal/app/providers/consistency_worker_test.go`（`TestConsistencyWorkerCleanRunWritesCompletedEvidence` / `TestConsistencyWorkerRollsBackEvidenceWhenEnqueueFails`）；`internal/app/providers/delegated_test.go`（`TestUnifiedCreateRejectsDelegatedIdentityKinds`）；设计见 [design/infrastructure/providers.md §10](design/infrastructure/providers.md)。
+**When** 创建/更新/删除、测试连接、查看健康、提交托管 kind 和注入一致性 worker 失败。
+
+**Then** 配置、能力和 secret 字段按 kind 校验，托管 LDAP/验证码/Face ID 等走专用入口；测试连接不得把任意响应视为认证成功或泄露 secret。健康 degraded 不改变授权/认证决策，一致性证据失败回滚，全部写操作审计。 验证码、通知和 Face ID 配置分别按其专用 kind/渠道契约校验并脱敏，测试消息或连接不得把外部失败记为健康成功；统一入口与专用入口的委托边界以 provider-kinds 注册表为准。
+
+**需求映射**：PROV-001、PROV-002、PROV-004、PROV-007、PROV-008、SEC-009、SEC-010、SEC-011、PROV-003
+
+**验证锚点**：`go test ./internal/app/providers -count=1`；真实厂商连接和密钥轮换另联调。
 
 ### AC-FE-018 页面↔API 契约（FE-001/004/006/010）
 
-**Given** 控制台任一页面
-**When** 发起列表、筛选、排序、详情或表单提交请求
-**Then** 请求的「方法 + 路径」必须命中已声明路由（未声明端点一律不得调用）；筛选下拉的键必须是后端读取参数；排序字段必须命中服务端白名单；校验失败必须映射到字段级错误并可聚焦；页面入口与行操作受权限点保护，无权时不渲染。
+**Given** 控制台页面发起列表、筛选、排序、详情和表单请求。
 
-**验证锚点**：设计 [design/frontend/interaction.md](design/frontend/interaction.md)「页面与 API 契约硬约束」；门禁 `scripts/check-ui-wiring.py`、`scripts/check-frontend-coverage.py`、`scripts/check-http-methods.py`。
+**When** 逐页面核对方法/路径、参数、响应字段、422 反馈、权限入口与写后刷新。
 
-## 附录 A：需求覆盖索引（显式映射）
+**Then** 方法和路径命中已声明路由，筛选 key 与排序白名单有效；字段级错误可定位/聚焦，写操作可提交、防重复、显示结果并刷新。页面和行操作受权限保护，无权不渲染；后端仍独立鉴权，跨租户数据不残留。
 
-> 用途：登记「需求编号 → 覆盖该需求的 AC」的显式映射，供 `scripts/gen_traceability.py` 合并块作用域解析结果，生成 `traceability-matrix.md` 的交叉索引。本表只登记映射，不复制 AC 正文；与 AC 正文引用冲突时以 AC 正文为准并修正本表。
+**需求映射**：FE-001、FE-004、FE-006、FE-010
 
-| 需求编号 | 覆盖 AC |
-|---|---|
-| AUTH-001 | AC-AUTH-001 |
-| AUTH-002 | AC-AUTH-001 |
-| AUTH-003 | AC-AUTH-001 |
-| AUTH-004 | AC-AUTH-003 |
-| AUTH-005 | AC-AUTH-003 |
-| AUTH-006 | AC-AUTH-003 |
-| AUTH-010 | AC-AUTH-012 |
-| AUTH-011 | AC-AUTH-012 |
-| AUTH-017 | AC-OAUTH-001 |
-| AUTH-018 | AC-OAUTH-001 |
-| AUTH-019 | AC-TOKEN-009 |
-| AUTH-020 | AC-TOKEN-001、AC-TOKEN-005 |
-| AUTH-026 | AC-TOKEN-002 |
-| AUTH-028 | AC-TOKEN-007 |
-| AUTH-029 | AC-TOKEN-007 |
-| AUTH-034 | AC-PROTO-001 |
-| AUTH-036 | AC-PROTO-001 |
-| AUTH-038 | AC-PROTO-001 |
-| AUTH-044 | AC-AUTH-004 |
-| AUTH-045 | AC-AUTH-012 |
-| AUTH-046 | AC-AUTH-012 |
-| AUTH-050 | AC-AUTH-004 |
-| AUTH-072 | AC-PROTO-002 |
-| AUTH-074 | AC-TOKEN-007、AC-PERM-004 |
-| AUTH-075 | AC-AUTH-012 |
-| AUTH-077 | AC-NCIDAS-001 |
-| AUTH-078 | AC-NCIDAS-002 |
-| AUTH-079 | AC-NCIDAS-004 |
-| AUTH-080 | AC-NCIDAS-005 |
-| ORG-004 | AC-TENANT-001、AC-TENANT-002、AC-TENANT-003 |
-| PERM-001 | AC-PERM-001 |
-| PERM-002 | AC-PERM-002 |
-| PERM-003 | AC-PERM-001 |
-| PERM-004 | AC-PERM-002 |
-| PERM-005 | AC-PERM-002 |
-| PERM-006 | AC-PERM-002 |
-| PERM-007 | AC-PERM-001 |
-| PERM-010 | AC-PERM-001、AC-PERM-003 |
-| PERM-011 | AC-PERM-001 |
-| PERM-012 | AC-PERM-004 |
-| INFRA-001 | AC-WEBHOOK-001、AC-WEBHOOK-002 |
-| INFRA-019 | AC-SEC-005 |
-| SEC-001 | AC-SEC-004 |
-| SEC-002 | AC-SEC-004 |
-| SEC-003 | AC-SEC-001、AC-RATELIMIT-001 |
-| SEC-004 | AC-SEC-002 |
-| SEC-012 | AC-AUTH-012、AC-RATELIMIT-001 |
-| PRIV-001 | AC-PRIV-001 |
-| PRIV-010 | AC-DR-002 |
-| DATA-WR-001 | AC-OUTBOX-001、AC-AUDITCHAIN-001 |
-| DATA-RD-001 | AC-TENANT-002、AC-API-006 |
-| DATA-AS-001 | AC-OUTBOX-001、AC-IDEM-001 |
-| DATA-AU-001 | AC-AUDITCHAIN-001、AC-AUDITCHAIN-002 |
-| DATA-MT-001 | AC-METER-001 |
-| AUTH-067 | AC-AUTH-016 |
-| AUTH-068 | AC-AUTH-016 |
-| USER-001 | AC-USER-001 |
-| USER-002 | AC-USER-001 |
-| USER-021 | AC-USER-001 |
-| USER-006 | AC-USER-002 |
-| USER-007 | AC-USER-002 |
-| USER-009 | AC-USER-002 |
-| USER-011 | AC-USER-002 |
-| USER-012 | AC-USER-003 |
-| USER-013 | AC-USER-003 |
-| USER-015 | AC-USER-003 |
-| USER-016 | AC-USER-003 |
-| APP-001 | AC-APP-001 |
-| APP-002 | AC-APP-001 |
-| APP-003 | AC-APP-001 |
-| APP-005 | AC-APP-001 |
-| APP-006 | AC-APP-002 |
-| APP-007 | AC-APP-002 |
-| APP-009 | AC-APP-002 |
-| PROV-001 | AC-PROV-001 |
-| PROV-002 | AC-PROV-001 |
-| FE-001 | AC-FE-018 |
-| FE-004 | AC-FE-018 |
-| FE-006 | AC-FE-018 |
-| FE-010 | AC-FE-018 |
+**验证锚点**：`python3 scripts/check-ui-wiring.py && python3 scripts/check-frontend-coverage.py && python3 scripts/check-http-methods.py`；目标页面组件测试与关键旅程浏览器 E2E。
+
+### AC-COV-008 用户 Excel 批量导入导出
+
+**Given** 管理员具备用户导入/导出权限，文件大小、行数、列映射和租户范围已确定。
+
+**When** 导入合法、重复、部分非法、跨租户角色/组及公式注入样本，并导出筛选后的用户。
+
+**Then** 导入逐行报告成功/失败，部分成功不得返回全量成功；重复标识按唯一性和幂等规则处理，非法行不写入，角色/组必须同租户且不能提权。导出只含授权字段并脱敏，公式型单元格按安全文本处理，大数据量分页或任务化且不越出租户；重复上传不产生重复用户，导入导出及结果计数审计。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：USER-003、USER-004
+
+**验证锚点**：`go test ./internal/app/users -run "Import|Export|Excel" -count=1`；合成 Excel 的 HTTP 上传、错误报告与导出内容检查。
+
+### AC-COV-009 Impersonate 授权、时限与退出
+
+**Given** 平台管理员或获批 scope 主体拟模拟目标用户，理由、时限及 step-up/scope 要求明确。
+
+**When** 开始、使用模拟会话、退出、过期/撤销后继续使用及跨租户目标尝试。
+
+**Then** 仅 AC-PERM-005 的有效平台 scope 和显式授权可铸发模拟会话；会话带 impersonation 标记、主体/目标/理由和到期时间，权限不超过目标用户，不执行未批准的高风险操作。退出恢复原管理员会话，过期、撤销和跨租户目标 fail-close；开始、退出、拒绝及关键操作审计。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：USER-005
+
+**验证锚点**：`go test ./internal/app/users ./internal/app/auth -run "Impersonate" -count=1`；真实 HTTP 同/跨租户、退出和过期测试。
+
+### AC-COV-010 自定义 Scope 定义与运行期校验
+
+**Given** 应用管理员具备 scope 管理权限，scope 名称、描述和保留词规则已登记。
+
+**When** 创建、修改、删除自定义 scope，并在 authorize/token/consent 中使用合法、未知、冲突或已删除值。
+
+**Then** 自定义 scope 在约定租户/应用范围内唯一，保留词和非法名称被拒；未知或未授权 scope 返回 `invalid_scope`，不得静默授予。修改/删除对既有授权和新令牌按版本与撤销策略生效，重复提交不产生重复定义；跨租户读写 404，变更审计并同步 discovery/consent 可见范围。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：APP-008
+
+**验证锚点**：`go test ./internal/app/applications ./internal/app/auth -run "Scope|Consent" -count=1`；授权与 token 端点 HTTP 矩阵。
+
+### AC-COV-011 应用登录主题与自定义入口 URL
+
+**Given** 应用具有品牌 CSS、登录页 URL 和公开投影配置，匿名登录入口可访问。
+
+**When** 保存合法/非法 CSS、脚本注入串、外部/开放重定向 URL，并从组织/应用链接进入及提交找回密码。
+
+**Then** 主题仅允许安全 CSS/品牌字段，`CustomJs` 已废弃且不得恢复执行任意租户脚本；自定义登录 URL 只按登记协议、主机和回跳规则使用，不形成开放重定向或泄露其他租户配置。变更和发布审计，公开投影不含 secret。signinUrl 等字段若只有存储而无运行期消费不得宣称生效，差距关联 OPEN-FE-10。
+
+**状态说明**：目标验收，未执行。
+
+**需求映射**：APP-011、APP-012
+
+**验证锚点**：`go test ./internal/app/applications ./internal/transport/http/api/v1/applications -run "Theme|Custom|URL|Projection|Resolve" -count=1`；浏览器品牌、跳转和安全回归，OPEN-FE-10。

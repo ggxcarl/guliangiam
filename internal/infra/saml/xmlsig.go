@@ -66,6 +66,16 @@ func VerifySAMLResponseElement(responseXML, idpCertPEM string) (signedElement *e
 
 // parseSAMLResponseDocument parses a SAML Response document and returns its root.
 func parseSAMLResponseDocument(responseXML string) (*etree.Document, *etree.Element, error) {
+	// Defense in depth: SAML 2.0 Response/Assertion documents never carry an
+	// internal DTD (XML-DSig canonicalization is defined over DTD-less
+	// documents). Go's encoding/xml already refuses custom/internal entities
+	// ("invalid character entity"), so billion-laughs/XXE expansion fails at
+	// parse time; reject the DOCTYPE declaration explicitly too, giving a
+	// stable fail-closed boundary independent of stdlib parser evolution and
+	// avoiding any DTD processing before the parser reaches that error.
+	if strings.Contains(strings.ToUpper(responseXML), "<!DOCTYPE") {
+		return nil, nil, apperrors.NewUnauthorized("SAML response must not contain a DTD")
+	}
 	doc := etree.NewDocument()
 	if err := doc.ReadFromString(responseXML); err != nil {
 		return nil, nil, apperrors.WrapInternalf(err, "parse SAML response XML")

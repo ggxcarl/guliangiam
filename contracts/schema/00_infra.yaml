@@ -75,6 +75,33 @@ functions:
           RETURN NEW;
       END;
 
+  # user_profiles.organization_id is a derived tenant anchor used by the
+  # per-organization email unique index. It must never be caller-controlled or
+  # drift from users.organization_id. The INSERT branch also keeps immutable
+  # legacy seed/SCIM INSERT statements (which name no organization_id) valid.
+  - name: guliangiam.sync_user_profile_organization
+    phase: post
+    signature: "() RETURNS trigger"
+    language: plpgsql
+    volatility: VOLATILE
+    body: |
+      DECLARE
+          resolved_org uuid;
+      BEGIN
+          SELECT u.organization_id INTO resolved_org
+          FROM guliangiam.users u WHERE u.id = NEW.user_id;
+          IF resolved_org IS NULL THEN
+              RAISE EXCEPTION 'user_profiles requires an existing user'
+                  USING ERRCODE = '23503';
+          END IF;
+          IF TG_OP = 'UPDATE' AND NEW.organization_id IS DISTINCT FROM resolved_org THEN
+              RAISE EXCEPTION 'user_profiles.organization_id cannot change independently of users'
+                  USING ERRCODE = '23514';
+          END IF;
+          NEW.organization_id := resolved_org;
+          RETURN NEW;
+      END;
+
 triggers:
   - name: trg_users_sync_is_deleted
     table: guliangiam.users
@@ -82,6 +109,12 @@ triggers:
     events: [INSERT, UPDATE]
     for_each: ROW
     function: guliangiam.sync_users_is_deleted
+  - name: trg_user_profiles_sync_organization
+    table: guliangiam.user_profiles
+    timing: BEFORE
+    events: [INSERT, UPDATE]
+    for_each: ROW
+    function: guliangiam.sync_user_profile_organization
 
 # ------------------------------------------------------------
 # 角色与权限（RLS 强制隔离的配套）

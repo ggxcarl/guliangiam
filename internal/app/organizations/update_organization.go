@@ -66,7 +66,18 @@ func (s *Service) PatchOrganization(ctx context.Context, command PatchOrganizati
 }
 
 func (s *Service) patchOrganizationTx(ctx context.Context, tx appuow.UnitOfWork, command PatchOrganizationCommand) error {
-	organization, err := tx.Organizations().GetByID(ctx, command.ID)
+	organizations := tx.Organizations()
+	if command.ParentID != nil {
+		// Lock whenever the request carries parentId, before reading the
+		// current parent. A pre-read optimization that skips the lock when the
+		// value looks unchanged is TOCTOU: another transaction may move this
+		// node or its ancestors between that read and the locked validation.
+		if err := lockOrganizationTreeForMutation(ctx, organizations); err != nil {
+			return err
+		}
+	}
+
+	organization, err := organizations.GetByID(ctx, command.ID)
 	if err != nil {
 		return err
 	}
@@ -78,10 +89,13 @@ func (s *Service) patchOrganizationTx(ctx context.Context, tx appuow.UnitOfWork,
 		organization.RegionCode = *command.RegionCode
 	}
 	if command.ParentID != nil {
-		if err := validateOrganizationParentChain(ctx, tx.Organizations(), organization.ID, *command.ParentID); err != nil {
-			return err
+		requestedParentID := canonicalOrganizationID(*command.ParentID)
+		if requestedParentID != canonicalOrganizationID(organization.ParentID) {
+			if err := s.validateParentMove(ctx, organizations, organization, requestedParentID); err != nil {
+				return err
+			}
 		}
-		organization.ParentID = *command.ParentID
+		organization.ParentID = requestedParentID
 	}
 
 	if command.DisplayName != nil {

@@ -70,6 +70,33 @@ func TestSetActiveDeactivateRevokesSessionsAndInvalidatesCache(t *testing.T) {
 
 // BE-A-06：硬删除平台管理员必须同事务吊销其全部会话并失效 principal 缓存，
 // 与 SetActive(false) 一致，避免被删管理员的既有会话继续以 platform_admin 通过 Gate。
+func TestSelfDeactivationAndDeletionAreForbiddenBeforeWrite(t *testing.T) {
+	for _, action := range []string{"deactivate", "delete"} {
+		t.Run(action, func(t *testing.T) {
+			ctrl := gomock.NewController(t)
+			mockUow := appuowmock.NewAuditUnitOfWork(ctrl)
+			adminRepo := &stubPlatformAdminRepo{admin: &platformadmins.PlatformAdmin{ID: "pa-1", UserID: "user-1", IsActive: true}}
+			mockUow.EXPECT().WithinTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
+				func(ctx context.Context, fn func(context.Context, appuow.UnitOfWork) error) error {
+					return fn(ctx, mockUow)
+				})
+			mockUow.EXPECT().PlatformAdmins().Return(adminRepo).AnyTimes()
+			mockUow.EXPECT().Sessions().Times(0)
+			svc := NewService(clock.SystemClock{}, nil, mockUow, nil)
+
+			var err error
+			if action == "deactivate" {
+				err = svc.SetActive(context.Background(), SetActiveCommand{ID: "pa-1", Active: false, ActorUserID: "user-1"})
+			} else {
+				err = svc.DeletePlatformAdmin(context.Background(), DeletePlatformAdminCommand{ID: "pa-1", ActorUserID: "user-1"})
+			}
+			require.Error(t, err)
+			require.Contains(t, err.Error(), "own admin identity")
+			require.Empty(t, adminRepo.setCalls)
+		})
+	}
+}
+
 func TestDeleteRevokesSessionsAndInvalidatesCache(t *testing.T) {
 	ctrl := gomock.NewController(t)
 	mockUow := appuowmock.NewAuditUnitOfWork(ctrl)

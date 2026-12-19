@@ -10,14 +10,24 @@ gen_schema.py 的单元测试 — 验证新增列等可加性变更支持
 from __future__ import annotations
 
 import copy
+import importlib.util
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from scripts import gen_schema  # noqa: E402
+
+_SCHEMA_DB_SPEC = importlib.util.spec_from_file_location(
+    "check_schema_vs_db", Path(__file__).with_name("check-schema-vs-db.py")
+)
+assert _SCHEMA_DB_SPEC is not None and _SCHEMA_DB_SPEC.loader is not None
+check_schema_vs_db = importlib.util.module_from_spec(_SCHEMA_DB_SPEC)
+sys.modules[_SCHEMA_DB_SPEC.name] = check_schema_vs_db
+_SCHEMA_DB_SPEC.loader.exec_module(check_schema_vs_db)
 
 
 class RollbackSafetyTests(unittest.TestCase):
@@ -377,6 +387,48 @@ class AdditiveMigrationRenderingTests(unittest.TestCase):
         down_positions = [down.index(fragment) for fragment in down_fragments]
         self.assertEqual(sorted(down_positions), down_positions)
 
+    def test_organization_trigger_is_dropped_before_added_column_on_rollback(self) -> None:
+        previous = [{
+            "table_name": "guliangiam.user_profiles",
+            "pk": "user_id",
+            "columns": [{"name": "user_id", "type": "UUID", "nullable": False}],
+        }]
+        current = copy.deepcopy(previous)
+        current[0]["columns"].append({"name": "organization_id", "type": "UUID", "nullable": False})
+        current[0]["postgresql_organization_trigger"] = True
+
+        diff = gen_schema.diff_schemas(previous, current)
+        down = gen_schema.render_migration_down(diff, 31, 30, None)
+        trigger_drop = "DROP TRIGGER IF EXISTS trg_user_profiles_sync_organization ON guliangiam.user_profiles;"
+        function_drop = "DROP FUNCTION IF EXISTS guliangiam.sync_user_profile_organization();"
+        column_drop = "ALTER TABLE guliangiam.user_profiles DROP COLUMN IF EXISTS organization_id;"
+        self.assertIn(trigger_drop, down)
+        self.assertIn(function_drop, down)
+        self.assertLess(down.index(trigger_drop), down.index(column_drop))
+        self.assertLess(down.index(function_drop), down.index(column_drop))
+
+    def test_version_limited_migration_dml_renders_in_up_and_down(self) -> None:
+        previous = [{
+            "table_name": "guliangiam.casbin_rules",
+            "pk": "id",
+            "columns": [{"name": "id", "type": "UUID", "nullable": False}],
+        }]
+        current = copy.deepcopy(previous)
+        current[0]["migration_dml"] = {
+            "versions": [32],
+            "postgresql": {
+                "up": "INSERT INTO guliangiam.casbin_rules SELECT 1 ON CONFLICT DO NOTHING;",
+                "down": "DELETE FROM guliangiam.casbin_rules WHERE v3 = 'admin';",
+            },
+        }
+        diff = gen_schema.diff_schemas(previous, current)
+        up = gen_schema.render_migration_up(diff, 32, 31, current, {}, None)
+        down = gen_schema.render_migration_down(diff, 32, 31, None, current)
+        self.assertIn("INSERT INTO guliangiam.casbin_rules", up)
+        self.assertIn("ON CONFLICT DO NOTHING", up)
+        self.assertIn("DELETE FROM guliangiam.casbin_rules", down)
+        self.assertNotIn("INSERT INTO guliangiam.casbin_rules", down)
+
     def test_longtext_logical_type_renders_pg_text_in_increment(self) -> None:
         # A-6.3A 在声明层新增 LONGTEXT 列。增量渲染器必须把逻辑类型别名成
         # PostgreSQL 的 TEXT，否则 V13 会在 ADD COLUMN / ALTER TYPE 路径上
@@ -582,7 +634,51 @@ class MysqlDefaultAndCheckRenderingTests(unittest.TestCase):
             "name": "expires_at", "type": "TIMESTAMPTZ", "nullable": False,
             "default": "now() + INTERVAL '24 hours'",
         })
-        self.assertIn("DEFAULT ((CURRENT_TIMESTAMP + INTERVAL 24 HOUR))", rendered)
+        self.assertIn("TIMESTAMP(6)", rendered)
+        self.assertIn("DEFAULT ((CURRENT_TIMESTAMP(6) + INTERVAL 24 HOUR))", rendered)
+
+    def test_timestamp_defaults_match_microsecond_precision(self) -> None:
+        rendered = gen_schema.render_column_mysql({
+            "name": "created_at", "type": "TIMESTAMPTZ", "nullable": False,
+            "default": "now()",
+        })
+        self.assertIn("TIMESTAMP(6)", rendered)
+        self.assertIn("DEFAULT CURRENT_TIMESTAMP(6)", rendered)
+
+    def test_runtime_mysql_audit_detects_timestamp_precision_and_nullability(self) -> None:
+        yaml_tables = {
+            "audit_records": {
+                "rls": False,
+                "cols": {"created_at"},
+                "columns": {
+                    "created_at": {
+                        "name": "created_at", "type": "TIMESTAMPTZ", "nullable": False,
+                    },
+                },
+            },
+        }
+        db_tables = {"audit_records": {"rls": False, "frls": False}}
+        db_cols = {"audit_records": {"created_at"}}
+        valid = {
+            ("audit_records", "created_at"): {
+                "type": "timestamp(6)", "nullable": False,
+            },
+        }
+        issues, _, _, _, _ = check_schema_vs_db.audit(
+            yaml_tables, db_tables, db_cols, "mysql", valid,
+        )
+        self.assertEqual([], issues)
+
+        drifted = {
+            ("audit_records", "created_at"): {
+                "type": "timestamp", "nullable": True,
+            },
+        }
+        issues, _, _, _, _ = check_schema_vs_db.audit(
+            yaml_tables, db_tables, db_cols, "mysql", drifted,
+        )
+        self.assertTrue(any("类型 [audit_records.created_at]" in item for item in issues))
+        self.assertTrue(any("可空性 [audit_records.created_at]" in item for item in issues))
 
     def test_unsupported_timestamp_expression_is_rejected(self) -> None:
         with self.assertRaises(gen_schema.SchemaError):

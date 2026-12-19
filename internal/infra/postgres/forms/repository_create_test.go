@@ -44,7 +44,7 @@ func TestRepository_Update_Success(t *testing.T) {
 		},
 	}
 	repo := NewRepository(mockDB)
-	entity := &domain.Form{}
+	entity := &domain.Form{Revision: 2}
 	err := repo.Update(context.Background(), entity)
 	require.NoError(t, err)
 }
@@ -56,7 +56,7 @@ func TestRepository_Update_Error(t *testing.T) {
 		},
 	}
 	repo := NewRepository(mockDB)
-	entity := &domain.Form{}
+	entity := &domain.Form{Revision: 2}
 	err := repo.Update(context.Background(), entity)
 	require.Error(t, err)
 }

@@ -14,6 +14,31 @@ import (
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
+const (
+	oktaTokenResponseLimit int64 = 1 << 20 // 1 MiB
+	oktaPageResponseLimit  int64 = 8 << 20 // 8 MiB: up to 200 users/groups per page
+	oktaErrorResponseLimit int64 = 8 << 10 // 8 KiB is enough for provider error diagnostics
+)
+
+// oktaHTTPClient is replaceable in tests; production keeps SSRF/dial/redirect
+// protection and timeouts from ssrf.SafeHTTPClient.
+var oktaHTTPClient = func(timeout time.Duration) *http.Client {
+	return ssrf.SafeHTTPClient(timeout)
+}
+
+// readOktaResponse reads at most limit bytes and rejects overflow instead of
+// truncating JSON or accepting an unbounded upstream stream.
+func readOktaResponse(resp *http.Response, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) > limit {
+		return nil, apperrors.NewUnavailablef("okta response body exceeds %d bytes", limit)
+	}
+	return body, nil
+}
+
 // OktaSyncer syncs users and groups from Okta.
 type OktaSyncer struct{}
 
@@ -76,14 +101,14 @@ func (s *OktaSyncer) getOktaAccessToken(ctx context.Context, config *SyncerConfi
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.SetBasicAuth(config.ClientID, config.ClientSecret)
 
-	client := ssrf.SafeHTTPClient(10 * time.Second)
+	client := oktaHTTPClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", apperrors.WrapInternalf(err, "okta syncer get token")
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readOktaResponse(resp, oktaTokenResponseLimit)
 	if err != nil {
 		return "", apperrors.WrapInternalf(err, "okta syncer read token response")
 	}
@@ -249,7 +274,7 @@ func (s *OktaSyncer) TestConnection(ctx context.Context, config *SyncerConfig) e
 	req.Header.Set("Authorization", "SSWS "+token)
 	req.Header.Set("Content-Type", "application/json")
 
-	client := ssrf.SafeHTTPClient(10 * time.Second)
+	client := oktaHTTPClient(10 * time.Second)
 	resp, err := client.Do(req)
 	if err != nil {
 		return apperrors.WrapInternalf(err, "okta test connection request")
@@ -257,7 +282,7 @@ func (s *OktaSyncer) TestConnection(ctx context.Context, config *SyncerConfig) e
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := readOktaResponse(resp, oktaErrorResponseLimit)
 		return apperrors.NewInternalf("okta test connection HTTP error: status=%d, body=%s", resp.StatusCode, string(body))
 	}
 
@@ -320,14 +345,18 @@ func fetchOktaPages[T any](ctx context.Context, token, nextURL, kind string) (it
 		req.Header.Set("Authorization", "SSWS "+token)
 		req.Header.Set("Content-Type", "application/json")
 
-		client := ssrf.SafeHTTPClient(30 * time.Second)
+		client := oktaHTTPClient(30 * time.Second)
 		resp, err := client.Do(req)
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("okta %s list request: %v", kind, err))
 			break
 		}
 
-		body, err := io.ReadAll(resp.Body)
+		limit := int64(oktaPageResponseLimit)
+		if resp.StatusCode != http.StatusOK {
+			limit = oktaErrorResponseLimit
+		}
+		body, err := readOktaResponse(resp, limit)
 		resp.Body.Close()
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("okta read %s list response: %v", kind, err))

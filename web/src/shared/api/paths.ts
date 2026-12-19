@@ -57,6 +57,8 @@ export const AUTH_SAML_ACS = "/api/v1/auth/saml/acs";
 export const AUTH_SAML_SP_ACS = (orgSlug: string, providerId: string) =>
   `/api/v1/auth/saml/acs/${encodeURIComponent(orgSlug)}/${encodeURIComponent(providerId)}`;
 export const AUTH_SSO_LOGOUT = "/api/v1/auth/sso-logout";
+export const AUTH_STEP_UP_BEGIN = "/api/v1/auth/step-up/begin";
+export const AUTH_STEP_UP_FINISH = "/api/v1/auth/step-up/finish";
 export const AUTH_TOKENS_EXCHANGE = "/api/v1/auth/tokens/exchange";
 export const AUTH_VERIFY_CODE = "/api/v1/auth/verify-code";
 export const AUTH_WEBAUTHN_REGISTRATION_BEGIN = "/api/v1/auth/webauthn/registration/begin";
@@ -112,6 +114,8 @@ export const USER_PREFERRED_MFA = (id: string) =>
   `/api/v1/users/${encodeURIComponent(id)}/preferred-mfa`;
 export const USER_MFA_SETUP_INITIATE = (id: string) =>
   `/api/v1/users/${encodeURIComponent(id)}/mfa-setup/initiate`;
+export const USER_MFA_SETUP_SEND_CODE = (id: string) =>
+  `/api/v1/users/${encodeURIComponent(id)}/mfa-setup/send-code`;
 export const USER_MFA_SETUP_VERIFY = (id: string) =>
   `/api/v1/users/${encodeURIComponent(id)}/mfa-setup/verify`;
 export const USER_MFA_SETUP_ENABLE = (id: string) =>
@@ -211,6 +215,10 @@ export const PAY_CALLBACK_RECEIPTS = "/api/v1/pay-callback-receipts";
 export const ORGANIZATIONS = "/api/v1/organizations";
 export const ORGANIZATIONS_NAMES = "/api/v1/organizations/names";
 export const ORGANIZATION_BY_ID = (id: string) => `/api/v1/organizations/${encodeURIComponent(id)}`;
+export const ORGANIZATION_PARENT_MOVE_CONSTRAINTS = (id: string) =>
+  `/api/v1/organizations/${encodeURIComponent(id)}/parent-move-constraints`;
+export const ORGANIZATION_POLICY_INHERITANCE_PREVIEW = (id: string) =>
+  `/api/v1/organizations/${encodeURIComponent(id)}/policy-inheritance/preview`;
 export const ORGANIZATION_BY_SLUG = (slug: string) =>
   `/api/v1/organizations/by-slug/${encodeURIComponent(slug)}`;
 export const ORGANIZATION_SECURITY_POLICY = (id: string) =>

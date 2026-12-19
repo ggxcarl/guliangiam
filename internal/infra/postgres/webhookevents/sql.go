@@ -16,6 +16,9 @@ const (
 	QueryInsert                 = `INSERT INTO "guliangiam".webhook_events (id, webhook_id, event_type, payload, response_code, response_body, status, retry_count, next_retry_at, idempotency_key, created_at, updated_at, revision) VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`
 	// QueryListExistingIDs — 参数：ids(1)。扇出批量幂等检查，替代逐订阅者 GetByID。
 	QueryListExistingIDs = `SELECT id::text FROM "guliangiam".webhook_events WHERE id = ANY($1::uuid[])`
-	QueryUpdate          = `UPDATE "guliangiam".webhook_events SET response_code=$1, response_body=$2, status=$3, retry_count=$4, next_retry_at=$5, idempotency_key=$6, updated_at=$7, revision=$8 WHERE id=$9::uuid`
-	QueryDelete          = `DELETE FROM "guliangiam".webhook_events WHERE id=$1::uuid`
+	// QueryUpdate uses the revision read by the caller as a compare-and-swap
+	// guard and increments atomically. $8 is the expected old revision.
+	QueryUpdate         = `UPDATE "guliangiam".webhook_events SET response_code=$1, response_body=$2, status=$3, retry_count=$4, next_retry_at=$5, idempotency_key=$6, updated_at=$7, revision=revision+1 WHERE id=$9::uuid AND revision=$8 RETURNING revision`
+	querySelectRevision = `SELECT revision FROM "guliangiam".webhook_events WHERE id=$1::uuid`
+	QueryDelete         = `DELETE FROM "guliangiam".webhook_events WHERE id=$1::uuid`
 )

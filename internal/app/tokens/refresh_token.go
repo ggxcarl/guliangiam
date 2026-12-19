@@ -96,9 +96,21 @@ func (s *Service) RefreshAccessToken(ctx context.Context, command RefreshAccessT
 		if err != nil {
 			return err
 		}
+		if !user.CanLogin() {
+			// Disabling/locking/deleting a user must invalidate the refresh
+			// grant even when a revocation worker failed or the state came from
+			// SCIM/directory sync. Return the same invalid-grant shape as a
+			// revoked token and do not rotate a new pair.
+			return apperrors.NewInvalidArgument("refresh token is invalid or expired")
+		}
 		application, err := tx.Applications().GetByID(ctx, currentAccessToken.ApplicationID)
 		if err != nil {
 			return err
+		}
+		if application == nil || !application.TokensAllowed() {
+			// Disabling sign-in or marking the application inactive must also
+			// stop already-issued refresh grants before any token is rotated.
+			return apperrors.NewInvalidArgument("refresh token is invalid or expired")
 		}
 
 		// Rotation is the reuse-detection gate. GetRefreshByTokenHash locked the

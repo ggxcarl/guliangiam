@@ -7,6 +7,7 @@ import (
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 
 	"cloud.google.com/go/storage"
 	"google.golang.org/api/iterator"
@@ -61,8 +62,8 @@ func (s *GCSStorage) Get(ctx context.Context, key string) ([]byte, error) {
 	}
 	defer r.Close()
 
-	data := make([]byte, r.Attrs.Size)
-	if _, err := io.ReadFull(r, data); err != nil {
+	data, err := httpbody.ReadLimited(r, objectGetBodyLimit())
+	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "read GCS object")
 	}
 	return data, nil

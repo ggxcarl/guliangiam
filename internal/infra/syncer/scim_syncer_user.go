@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 
@@ -77,7 +76,7 @@ func (s *SCIMSyncer) TestConnection(ctx context.Context, config *SyncerConfig) e
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := readSyncerBody(resp.Body)
 		return apperrors.NewInternalf("scim test connection HTTP error: status=%d, body=%s", resp.StatusCode, string(body))
 	}
 
@@ -110,12 +109,17 @@ func (s *SCIMSyncer) CreateUser(ctx context.Context, config *SyncerConfig, user 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusCreated {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := readSyncerBody(resp.Body)
 		return nil, apperrors.NewInternalf("scim create user HTTP error: status=%d, body=%s", resp.StatusCode, string(respBody))
 	}
 
+	rawBody, err := readSyncerBody(resp.Body)
+	if err != nil {
+		return nil, apperrors.Wrapf(apperrors.CodeUnavailable, err, "scim: read response body")
+	}
+
 	var created scimUser
-	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
+	if err := json.Unmarshal(rawBody, &created); err != nil {
 		return nil, apperrors.WrapInternalf(err, "scim decode created user")
 	}
 
@@ -146,12 +150,17 @@ func (s *SCIMSyncer) ReplaceUser(ctx context.Context, config *SyncerConfig, user
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := readSyncerBody(resp.Body)
 		return nil, apperrors.NewInternalf("scim replace user HTTP error: status=%d, body=%s", resp.StatusCode, string(respBody))
 	}
 
+	rawBody, err := readSyncerBody(resp.Body)
+	if err != nil {
+		return nil, apperrors.Wrapf(apperrors.CodeUnavailable, err, "scim: read response body")
+	}
+
 	var updated scimUser
-	if err := json.NewDecoder(resp.Body).Decode(&updated); err != nil {
+	if err := json.Unmarshal(rawBody, &updated); err != nil {
 		return nil, apperrors.WrapInternalf(err, "scim decode updated user")
 	}
 
@@ -186,7 +195,7 @@ func (s *SCIMSyncer) PatchUser(ctx context.Context, config *SyncerConfig, userID
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		respBody, _ := io.ReadAll(resp.Body)
+		respBody, _ := readSyncerBody(resp.Body)
 		return apperrors.NewInternalf("scim patch user HTTP error: status=%d, body=%s", resp.StatusCode, string(respBody))
 	}
 

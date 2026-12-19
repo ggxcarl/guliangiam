@@ -205,7 +205,7 @@ func TestRepository_Update(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta(queryUpdateRA)).
 		WithArgs(
 			int64(3600), int64(2048000), int64(4096000), int64(2000), int64(4000),
-			int64(6), &sessionStop, fixedNow8, fixedNow8, int64(2), testRAID, testOrgID8,
+			int64(6), &sessionStop, fixedNow8, fixedNow8, int64(2), testRAID, testOrgID8, int64(1),
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
@@ -225,6 +225,71 @@ func TestRepository_Update(t *testing.T) {
 		Revision:           int64(2),
 	})
 	assert.NoError(t, err)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_Update_ZeroRowsStaleRevisionIsPreconditionFailed(t *testing.T) {
+	db, mock := newRAMockDB(t)
+	defer db.Close()
+
+	mock.ExpectExec(regexp.QuoteMeta(queryUpdateRA)).
+		WithArgs(
+			int64(3600), int64(2048000), int64(4096000), int64(2000), int64(4000),
+			int64(6), &sessionStop, fixedNow8, fixedNow8, int64(2), testRAID, testOrgID8, int64(1),
+		).
+		WillReturnResult(sqlmock.NewResult(1, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectRevision)).
+		WithArgs(testRAID, testOrgID8).
+		WillReturnRows(sqlmock.NewRows([]string{"revision"}).AddRow(int64(7)))
+
+	err := NewRepository(db).Update(context.Background(), &domain.RadiusAccounting{
+		ID: testRAID, OrganizationID: testOrgID8, AcctSessionTime: 3600,
+		AcctInputTotal: 2048000, AcctOutputTotal: 4096000,
+		AcctInputPackets: 2000, AcctOutputPackets: 4000,
+		AcctTerminateCause: 6, AcctStopTime: &sessionStop, LastUpdate: fixedNow8,
+		UpdatedAt: fixedNow8, Revision: 2,
+	})
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, apperrors.CodePreconditionFailed, appErr.Code)
+	assert.Equal(t, 412, appErr.HTTPStatus())
+	assert.Equal(t, int64(7), appErr.Meta["revision"])
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_Update_ZeroRowsIsNotFound(t *testing.T) {
+	db, mock := newRAMockDB(t)
+	defer db.Close()
+
+	mock.ExpectExec(regexp.QuoteMeta(queryUpdateRA)).
+		WillReturnResult(sqlmock.NewResult(1, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectRevision)).
+		WithArgs(testRAID, testOrgID8).
+		WillReturnError(sql.ErrNoRows)
+
+	err := NewRepository(db).Update(context.Background(), &domain.RadiusAccounting{
+		ID: testRAID, OrganizationID: testOrgID8, Revision: 2,
+	})
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, apperrors.CodeNotFound, appErr.Code)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_Update_ZeroRowsSameRevisionIsNoOpSuccess(t *testing.T) {
+	db, mock := newRAMockDB(t)
+	defer db.Close()
+
+	mock.ExpectExec(regexp.QuoteMeta(queryUpdateRA)).
+		WillReturnResult(sqlmock.NewResult(1, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectRevision)).
+		WithArgs(testRAID, testOrgID8).
+		WillReturnRows(sqlmock.NewRows([]string{"revision"}).AddRow(int64(1)))
+
+	err := NewRepository(db).Update(context.Background(), &domain.RadiusAccounting{
+		ID: testRAID, OrganizationID: testOrgID8, Revision: 2,
+	})
+	require.NoError(t, err)
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 

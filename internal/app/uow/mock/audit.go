@@ -36,6 +36,10 @@ func (s *auditSink) setError(err error) {
 	s.err = err
 }
 
+// SetErrorForTest makes subsequent writes fail. It is intended for fixtures
+// that exercise audit/outbox failure propagation.
+func (s *auditSink) SetErrorForTest(err error) { s.setError(err) }
+
 type RecordingRecords struct {
 	auditSink
 	domainrecords.Repository

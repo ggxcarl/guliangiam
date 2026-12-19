@@ -2,13 +2,16 @@ package auth
 
 import (
 	"context"
+	"crypto/x509"
 	"strings"
 	"time"
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	applicationdomain "github.com/guliangiam/guliangiam/internal/domain/applications"
 	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	platformcrypto "github.com/guliangiam/guliangiam/internal/platform/crypto"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
 
 const (
@@ -51,17 +54,25 @@ func newInvalidTargetError(detail string) error {
 
 // GetTokenExchangeCommand contains parameters for the OAuth 2.0 Token Exchange grant (RFC 8693).
 type GetTokenExchangeCommand struct {
-	GrantType          string // Must be "urn:ietf:params:oauth:grant-type:token-exchange"
-	SubjectToken       string // The token to exchange
-	SubjectTokenType   string // Type of the subject token
-	ActorToken         string // Optional actor token for delegation
-	ActorTokenType     string // Type of the actor token
-	Resource           string // Optional resource indicator
-	Audience           string // Optional audience
-	Scope              string // Optional requested scope
-	ClientID           string // Client identifier
-	ClientSecret       string // Client secret for confidential clients
-	RequestedTokenType string // Optional requested token type for the response
+	GrantType        string // Must be "urn:ietf:params:oauth:grant-type:token-exchange"
+	SubjectToken     string // The token to exchange
+	SubjectTokenType string // Type of the subject token
+	ActorToken       string // Optional actor token for delegation
+	ActorTokenType   string // Type of the actor token
+	Resource         string // Optional resource indicator
+	Audience         string // Optional audience
+	Scope            string // Optional requested scope
+	ClientID         string // Client identifier
+	ClientSecret     string // Client secret for client_secret_basic/post
+	// ClientAuthMethod is the credential shape observed by the transport:
+	// client_secret_basic / client_secret_post / private_key_jwt. Empty for
+	// JSON callers and for mTLS, whose certificate chain is supplied below.
+	ClientAuthMethod    string
+	ClientAssertion     string
+	ClientAssertionType string
+	PeerCertificates    []*x509.Certificate
+	TokenEndpointURL    string
+	RequestedTokenType  string // Optional requested token type for the response
 }
 
 // TokenExchangeResponse represents the response from a token exchange per RFC 8693.
@@ -104,8 +115,25 @@ func (s *Service) GetTokenExchangeToken(ctx context.Context, command GetTokenExc
 		return nil, apperrors.NewInvalidArgument("requested_token_type is not supported")
 	}
 
+	// The calling client is authenticated before the subject token is trusted
+	// and before either exchange branch runs: RFC 8693 §2.1 and OpenID Connect
+	// Native SSO both require the token endpoint's registered client
+	// authentication. Deriving the caller from the subject token instead let
+	// anyone holding a token exchange it without authenticating at all.
+	caller, err := s.resolveTokenExchangeCaller(ctx, command)
+	if err != nil {
+		return nil, err
+	}
+	// Client discovery/authentication is the only System-scoped phase. Subject
+	// token lookup, actor validation, policy gate and issuance must be pinned to
+	// the authenticated application's own tenant rather than leaving the
+	// anonymous request without an RLS organization context.
+	ctx = tenantctx.WithTenantScope(ctx, caller.OrganizationID, caller.ApplicationSlug, tenantctx.TenantFilterStrict)
+
 	// --- Native SSO Branch ---
-	// If actor_token_type is device-secret, route to the Native SSO exchange path.
+	// If actor_token_type is device-secret, route to the Native SSO exchange
+	// path. The caller is already authenticated above; the legacy
+	// "cross-organization only needs any non-empty secret" shortcut is gone.
 	if strings.TrimSpace(command.ActorTokenType) == ActorTokenTypeDeviceSecret {
 		result, err := s.ExchangeNativeSsoToken(
 			ctx,
@@ -116,6 +144,7 @@ func (s *Service) GetTokenExchangeToken(ctx context.Context, command GetTokenExc
 			command.Scope,
 			command.ClientID,
 			command.ClientSecret,
+			caller.IsConfidential,
 		)
 		if err != nil {
 			return nil, err
@@ -127,17 +156,6 @@ func (s *Service) GetTokenExchangeToken(ctx context.Context, command GetTokenExc
 			Scope:           result.Scope,
 			IssuedTokenType: SubjectTokenTypeAccessToken,
 		}, nil
-	}
-
-	// The calling client is authenticated before the subject token is trusted:
-	// the ownership predicate below is judged against this caller, and RFC 8693
-	// §2.1 requires client authentication on the token endpoint regardless of
-	// grant type. Deriving the caller from the subject token instead (which is
-	// what the previous flow did when client_id was absent) let anyone holding a
-	// subject token exchange it without authenticating at all.
-	caller, err := s.resolveTokenExchangeCaller(ctx, command)
-	if err != nil {
-		return nil, err
 	}
 
 	// Resolve the subject token based on its type.
@@ -161,16 +179,20 @@ func (s *Service) GetTokenExchangeToken(ctx context.Context, command GetTokenExc
 	if !subjectToken.ExpiresAt.After(s.Clock.Now().UTC()) {
 		return nil, apperrors.NewUnauthorized("subject token has expired")
 	}
-
 	// Ownership predicate (设计报告 14.24.2). Without this check any
 	// authenticated client could present another client's subject token and walk
 	// away with a token for that user — a horizontal privilege escalation that
 	// needed no exploit beyond knowing one token value.
 	// Federated subjects are exempt: a synthetic federation token is anchored by
 	// external JWT verification against an active FederationTrust, not by local
-	// application binding (it carries no local ApplicationID).
+	// application binding (it carries no local ApplicationID). Run this before
+	// the account lookup so cross-client presentation keeps its 403 contract and
+	// does not disclose whether the token's user is still active.
 	if !isFederatedSubject(subjectToken) && subjectToken.ApplicationID != caller.ApplicationID {
 		return nil, apperrors.NewForbidden("subject token does not belong to the requesting client")
+	}
+	if !isFederatedSubject(subjectToken) && !s.introspectionUserActive(ctx, s.UOW, subjectToken.OrganizationID, subjectToken.UserID) {
+		return nil, apperrors.NewUnauthorized("subject token user is inactive")
 	}
 
 	// The actor token, when supplied, is a credential too: validating it is the
@@ -379,36 +401,66 @@ type tokenExchangeCaller struct {
 func (s *Service) resolveTokenExchangeCaller(ctx context.Context, command GetTokenExchangeCommand) (*tokenExchangeCaller, error) {
 	clientID := strings.TrimSpace(command.ClientID)
 	if clientID == "" {
-		return nil, apperrors.NewUnauthorized("client authentication failed")
+		return nil, invalidClientCredentials()
 	}
 
-	application, err := s.UOW.Applications().GetByClientID(ctx, clientID)
+	material := clientAuthMaterial{
+		ClientSecret:        command.ClientSecret,
+		ClientAssertion:     command.ClientAssertion,
+		ClientAssertionType: command.ClientAssertionType,
+		ClientAuthMethod:    command.ClientAuthMethod,
+		PeerCertificates:    command.PeerCertificates,
+	}
+
+	// Anonymous requests have no trusted tenant scope, so the client lookup is
+	// a narrowly scoped system read. Authentication itself runs in the same
+	// transaction because private_key_jwt verification reads registered keys
+	// and mTLS verification reads certificate bindings. All later token work
+	// stays anchored to the application's organization explicitly.
+	var caller *tokenExchangeCaller
+	err := s.UOW.WithinTransaction(tenantctx.System(ctx), func(ctx context.Context, tx appuow.UnitOfWork) error {
+		application, lookupErr := tx.Applications().GetByClientID(ctx, clientID)
+		if lookupErr != nil || application == nil {
+			platformcrypto.BurnClientSecretVerification(command.ClientSecret)
+			return invalidClientCredentials()
+		}
+		if material.ClientAuthMethod == "" {
+			// Non-form/JSON callers do not carry a derived HTTP auth method.
+			// Infer it only from the credential shape actually present, never
+			// from client input. This preserves legacy JSON secret/assertion
+			// compatibility while the shared validator still rejects a shape
+			// that does not match the registered method. mTLS leaves the method
+			// empty and is accepted by its registered branch.
+			switch {
+			case strings.TrimSpace(material.ClientSecret) != "":
+				switch application.EffectiveTokenEndpointAuthMethod() {
+				case applicationdomain.TokenEndpointAuthMethodClientSecretBasic,
+					applicationdomain.TokenEndpointAuthMethodClientSecretPost:
+					material.ClientAuthMethod = application.EffectiveTokenEndpointAuthMethod()
+				}
+			case strings.TrimSpace(material.ClientAssertion) != "":
+				material.ClientAuthMethod = applicationdomain.TokenEndpointAuthMethodPrivateKeyJWT
+			}
+		}
+		if authErr := s.authenticateProtocolClient(ctx, tx, material, application, command.TokenEndpointURL); authErr != nil {
+			return authErr
+		}
+		if !application.TokensAllowed() {
+			return newInvalidGrantError("application is not allowed to exchange tokens")
+		}
+		caller = &tokenExchangeCaller{
+			ApplicationID:   application.ID,
+			ApplicationSlug: application.Slug,
+			OrganizationID:  application.OrganizationID,
+			ClientID:        application.ClientID,
+			IsConfidential:  application.IsConfidential(),
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, apperrors.NewUnauthorized("client authentication failed")
+		return nil, err
 	}
-
-	if application.RequiresClientSecret() {
-		clientSecret := strings.TrimSpace(command.ClientSecret)
-		if clientSecret == "" {
-			return nil, apperrors.NewUnauthorized("client authentication failed")
-		}
-		match, verifyErr := platformcrypto.VerifyClientSecret(clientSecret, application.ClientSecretHash)
-		if verifyErr != nil || !match {
-			return nil, apperrors.NewUnauthorized("client authentication failed")
-		}
-	} else if strings.TrimSpace(command.ClientSecret) != "" {
-		// A public client presenting a secret is a configuration error worth
-		// surfacing rather than ignoring.
-		return nil, apperrors.NewUnauthorized("client authentication failed")
-	}
-
-	return &tokenExchangeCaller{
-		ApplicationID:   application.ID,
-		ApplicationSlug: application.Slug,
-		OrganizationID:  application.OrganizationID,
-		ClientID:        application.ClientID,
-		IsConfidential:  application.RequiresClientSecret(),
-	}, nil
+	return caller, nil
 }
 
 // tokenExchangeActor is the validated actor of a delegated exchange. Its fields
@@ -487,9 +539,13 @@ func (s *Service) resolveTokenExchangeActor(ctx context.Context, command GetToke
 		return nil, apperrors.NewUnauthorized("actor token has expired")
 	}
 	// The actor must be the caller (or a client the caller's token was issued
-	// for, which for access tokens means the same application).
+	// for, which for access tokens means the same application). Check client
+	// ownership before account state, matching the subject-token path.
 	if actor.ApplicationID != caller.ApplicationID {
 		return nil, apperrors.NewForbidden("actor token does not belong to the requesting client")
+	}
+	if !s.introspectionUserActive(ctx, s.UOW, actor.OrganizationID, actor.UserID) {
+		return nil, apperrors.NewUnauthorized("actor token user is inactive")
 	}
 
 	result := &tokenExchangeActor{

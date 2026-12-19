@@ -57,6 +57,23 @@ func upsertPattern(table string) string {
 	return "(?s)" + regexp.QuoteMeta("INSERT INTO `"+table+"`") + ".*" + regexp.QuoteMeta("ON DUPLICATE KEY UPDATE")
 }
 
+func TestApplicationConfigUpserts_MaintainVersionMetadata(t *testing.T) {
+	queries := map[string]string{
+		"oauth":   queryUpsertOAuthConfig,
+		"signin":  queryUpsertSigninConfig,
+		"saml":    queryUpsertSAMLConfig,
+		"form":    queryUpsertFormConfig,
+		"network": queryUpsertNetworkConfig,
+	}
+
+	for name, query := range queries {
+		t.Run(name, func(t *testing.T) {
+			require.Contains(t, query, "updated_at = NOW(6)")
+			require.Contains(t, query, "revision = revision + 1")
+		})
+	}
+}
+
 // makeApplicationRow 按 applicationAggregateSelect 的 119 列顺序构造可扫描行。
 func makeApplicationRow(id, orgID, slug string) []driver.Value {
 	return []driver.Value{
@@ -216,7 +233,7 @@ func assertApplicationAggregate(t *testing.T, app *domain.Application) {
 	assert.Equal(t, []domain.ApplicationCustomScope{{Scope: "profile", DisplayName: "Profile", Description: "Profile scope"}}, app.CustomScopes)
 	assert.Equal(t, []string{"tag-a", "tag-b"}, app.Tags)
 	assert.Equal(t, []domain.SignupItem{{Name: "email", Visible: true, Required: true}}, app.SignupItems)
-	assert.Equal(t, []domain.ProviderItem{{Provider: "prov-1", CanSignUp: true, CanSignIn: true}}, app.ProviderItems)
+	assert.Equal(t, []domain.ProviderItem{{Provider: "prov-1", CanSignUp: true, CanSignIn: true, CanSignInSet: true}}, app.ProviderItems)
 	assert.Equal(t, "https://app.example/saml/acs", app.SamlReplyUrl)
 	assert.Equal(t, `[{"claim":"sub"}]`, app.TokenFields)
 	assert.Equal(t, []domain.TokenAttribute{{Name: "department", SourceField: "department"}}, app.TokenAttributes)
@@ -231,6 +248,30 @@ func assertApplicationAggregate(t *testing.T, app *domain.Application) {
 	assert.Equal(t, fixedNow, app.CreatedAt)
 	assert.Equal(t, fixedNow, app.UpdatedAt)
 	assert.Equal(t, int64(7), app.Revision)
+}
+
+func TestToApplication_PreservesProviderCanSignInPresence(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		raw     []byte
+		wantSet bool
+	}{
+		{name: "explicit false", raw: []byte(`[{"provider":"p1","canSignIn":false}]`), wantSet: true},
+		{name: "legacy omitted", raw: []byte(`[{"provider":"p1","canSignUp":true}]`), wantSet: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app, err := toApplication(applicationRow{
+				ID: "app-1", ProviderItems: tc.raw,
+				CustomScopes: []byte("[]"), RedirectURIs: []byte("[]"), GrantTypes: []byte("[]"),
+				Tags: []byte("[]"), OtherDomains: []byte("[]"), SignupItems: []byte("[]"),
+				TokenAttributes: []byte("[]"), SamlAttributes: []byte("[]"),
+				SigninMethods: []byte("[]"), SigninItems: []byte("[]"), CorsAllowedOrigins: []byte("[]"),
+			})
+			require.NoError(t, err)
+			require.Len(t, app.ProviderItems, 1)
+			assert.Equal(t, tc.wantSet, app.ProviderItems[0].CanSignInSet)
+		})
+	}
 }
 
 func testApplication() *domain.Application {
@@ -255,7 +296,7 @@ func testApplication() *domain.Application {
 		ExpireInHours:                     24,
 		RefreshTokenExpireInHours:         168,
 		TokenSigningMethod:                "RS256",
-		ProviderItems:                     []domain.ProviderItem{{Provider: "prov-1", CanSignUp: true, CanSignIn: true}},
+		ProviderItems:                     []domain.ProviderItem{{Provider: "prov-1", CanSignUp: true, CanSignIn: true, CanSignInSet: true}},
 		TokenFields:                       `[{"claim":"sub"}]`,
 		TokenAttributes:                   []domain.TokenAttribute{{Name: "department", SourceField: "department"}},
 		SamlAttributes:                    []domain.SamlAttribute{{Name: "mail", Value: "email"}},

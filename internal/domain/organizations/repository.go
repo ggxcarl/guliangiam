@@ -7,6 +7,11 @@ type ListQuery struct {
 	PageSize int
 	Keyword  string
 	Status   string
+	// OrganizationID is the trusted tenant boundary. Empty means all tenants
+	// and is reserved for explicit all-scope/platform or system callers; MySQL
+	// has no row-level security and must receive this predicate for ordinary
+	// and cross-tenant sessions.
+	OrganizationID string
 }
 
 // SessionPolicyReader is the optional narrow read used on the authentication
@@ -22,6 +27,13 @@ type SessionPolicyReader interface {
 	// GetSessionPolicy returns the organization's session_policy JSON object.
 	// A missing policy row is not an error and yields an empty map.
 	GetSessionPolicy(ctx context.Context, organizationID string) (map[string]any, error)
+}
+
+// TreeMutationLocker is the transaction-local serialization capability used
+// before validating parent changes. It is intentionally optional on lightweight
+// test doubles; both production dialect repositories implement it.
+type TreeMutationLocker interface {
+	LockOrganizationTreeForMutation(ctx context.Context) error
 }
 
 type Repository interface {

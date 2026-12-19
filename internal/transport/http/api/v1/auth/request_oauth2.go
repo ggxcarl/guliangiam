@@ -140,16 +140,21 @@ type JwtBearerTokenRequest struct {
 }
 
 type TokenExchangeRequest struct {
-	GrantType          string `json:"grant_type"`
-	SubjectToken       string `json:"subject_token"`
-	SubjectTokenType   string `json:"subject_token_type"`
-	ActorToken         string `json:"actor_token,omitempty"`
-	ActorTokenType     string `json:"actor_token_type,omitempty"`
-	Resource           string `json:"resource,omitempty"`
-	Audience           string `json:"audience,omitempty"`
-	Scope              string `json:"scope,omitempty"`
-	ClientID           string `json:"client_id,omitempty"`
-	ClientSecret       string `json:"client_secret,omitempty"`
+	GrantType           string `json:"grant_type"`
+	SubjectToken        string `json:"subject_token"`
+	SubjectTokenType    string `json:"subject_token_type"`
+	ActorToken          string `json:"actor_token,omitempty"`
+	ActorTokenType      string `json:"actor_token_type,omitempty"`
+	Resource            string `json:"resource,omitempty"`
+	Audience            string `json:"audience,omitempty"`
+	Scope               string `json:"scope,omitempty"`
+	ClientID            string `json:"client_id,omitempty"`
+	ClientSecret        string `json:"client_secret,omitempty"`
+	ClientAssertion     string `json:"client_assertion,omitempty"`
+	ClientAssertionType string `json:"client_assertion_type,omitempty"`
+	// ClientAuthMethod is derived from the actual request credentials and the
+	// Authorization header, never accepted from JSON.
+	ClientAuthMethod   string `json:"-"`
 	RequestedTokenType string `json:"requested_token_type,omitempty"`
 }
 
@@ -209,6 +214,10 @@ func (r ExchangeAuthorizationCodeRequest) toCommand(httpRequest *http.Request) a
 		ClientAuthMethod:    r.ClientAuthMethod,
 		ClientAssertion:     r.ClientAssertion,
 		ClientAssertionType: r.ClientAssertionType,
+		// RFC 9449: the proof travels in the DPoP request header for every grant
+		// that supports sender-constrained tokens. Reading it only in the
+		// standalone /dpop/validate endpoint left this command field empty.
+		DPoPProof: strings.TrimSpace(httpRequest.Header.Get("DPoP")),
 		// The DPoP proof's `htu` must be the URL the client POSTed to, so the
 		// server derives the same absolute URL here rather than letting the
 		// service compare against an empty string.
@@ -304,20 +313,81 @@ func (r JwtBearerTokenRequest) toCommand(httpRequest *http.Request) appauth.GetJ
 	}
 }
 
-func (r TokenExchangeRequest) toCommand() appauth.GetTokenExchangeCommand {
+func (r TokenExchangeRequest) toCommand(httpRequest *http.Request) appauth.GetTokenExchangeCommand {
 	return appauth.GetTokenExchangeCommand{
-		GrantType:          r.GrantType,
-		SubjectToken:       r.SubjectToken,
-		SubjectTokenType:   r.SubjectTokenType,
-		ActorToken:         r.ActorToken,
-		ActorTokenType:     r.ActorTokenType,
-		Resource:           r.Resource,
-		Audience:           r.Audience,
-		Scope:              r.Scope,
-		ClientID:           r.ClientID,
-		ClientSecret:       r.ClientSecret,
-		RequestedTokenType: r.RequestedTokenType,
+		GrantType:           r.GrantType,
+		SubjectToken:        r.SubjectToken,
+		SubjectTokenType:    r.SubjectTokenType,
+		ActorToken:          r.ActorToken,
+		ActorTokenType:      r.ActorTokenType,
+		Resource:            r.Resource,
+		Audience:            r.Audience,
+		Scope:               r.Scope,
+		ClientID:            r.ClientID,
+		ClientSecret:        r.ClientSecret,
+		ClientAuthMethod:    r.ClientAuthMethod,
+		ClientAssertion:     r.ClientAssertion,
+		ClientAssertionType: r.ClientAssertionType,
+		PeerCertificates:    platformmtls.PeerCertificatesFromRequest(httpRequest),
+		TokenEndpointURL:    platformconfig.AbsoluteRequestURL(httpRequest),
+		RequestedTokenType:  r.RequestedTokenType,
 	}
+}
+
+// decodeTokenExchangeRequest accepts the RFC 8693 form encoding and the
+// project's JSON convenience surface. It derives the observed client auth
+// method from Basic/body/assertion credentials; callers cannot claim a
+// different method by sending a JSON field.
+func decodeTokenExchangeRequest(r *http.Request) (TokenExchangeRequest, error) {
+	var request TokenExchangeRequest
+	contentType := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	// Preserve the original JSON convenience behavior for absent/non-form
+	// content types. Only the two standard form encodings use ParseForm; an
+	// empty header must not turn a JSON body into an empty request.
+	if strings.HasPrefix(contentType, "application/x-www-form-urlencoded") ||
+		strings.HasPrefix(contentType, "multipart/form-data") {
+		if err := r.ParseForm(); err != nil {
+			return TokenExchangeRequest{}, apperrors.NewInvalidArgument(err.Error())
+		}
+		request = TokenExchangeRequest{
+			GrantType:           strings.TrimSpace(r.Form.Get("grant_type")),
+			SubjectToken:        strings.TrimSpace(r.Form.Get("subject_token")),
+			SubjectTokenType:    strings.TrimSpace(r.Form.Get("subject_token_type")),
+			ActorToken:          strings.TrimSpace(r.Form.Get("actor_token")),
+			ActorTokenType:      strings.TrimSpace(r.Form.Get("actor_token_type")),
+			Resource:            strings.TrimSpace(r.Form.Get("resource")),
+			Audience:            strings.TrimSpace(r.Form.Get("audience")),
+			Scope:               strings.TrimSpace(r.Form.Get("scope")),
+			ClientID:            strings.TrimSpace(r.Form.Get("client_id")),
+			ClientSecret:        strings.TrimSpace(r.Form.Get("client_secret")),
+			ClientAssertion:     strings.TrimSpace(r.Form.Get("client_assertion")),
+			ClientAssertionType: strings.TrimSpace(r.Form.Get("client_assertion_type")),
+			RequestedTokenType:  strings.TrimSpace(r.Form.Get("requested_token_type")),
+		}
+	} else if err := route.DecodeJSON(r, &request); err != nil {
+		return TokenExchangeRequest{}, err
+	}
+
+	basicClientID, basicClientSecret, hasBasic, basicErr := parseBasicClientCredentials(r)
+	if basicErr != nil {
+		return TokenExchangeRequest{}, basicErr
+	}
+	bodySecret := strings.TrimSpace(request.ClientSecret)
+	if hasBasic && bodySecret != "" {
+		return TokenExchangeRequest{}, appauth.NewInvalidClientError("a client must not use more than one client authentication method")
+	}
+	if strings.TrimSpace(request.ClientAssertion) != "" && (hasBasic || bodySecret != "") {
+		return TokenExchangeRequest{}, appauth.NewInvalidClientError("a client assertion cannot be combined with another client authentication method")
+	}
+	if hasBasic {
+		if bodyClientID := strings.TrimSpace(request.ClientID); bodyClientID != "" && bodyClientID != basicClientID {
+			return TokenExchangeRequest{}, appauth.NewInvalidClientError("client_id does not match the Authorization header")
+		}
+		request.ClientID = basicClientID
+		request.ClientSecret = basicClientSecret
+	}
+	request.ClientAuthMethod = protocolClientAuthMethod(hasBasic, request.ClientSecret, request.ClientAssertion)
+	return request, nil
 }
 
 func (r TokenIntrospectionRequest) toCommand() appauth.IntrospectTokenCommand {

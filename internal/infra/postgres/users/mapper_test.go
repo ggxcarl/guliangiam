@@ -247,6 +247,15 @@ func TestApplyProfile(t *testing.T) {
 	})
 }
 
+func TestCredentialScanTargetsMatchQueryShape(t *testing.T) {
+	row := &userCredentialsRow{}
+	targets := credentialScanTargets(row)
+	require.Len(t, targets, 10, "queryGetUserCredentialsByUserID selects 10 columns")
+	for i, target := range targets {
+		require.NotNil(t, target, "scan target %d must not be nil", i)
+	}
+}
+
 func TestApplyCredentials(t *testing.T) {
 	now := time.Now()
 

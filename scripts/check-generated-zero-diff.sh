@@ -154,6 +154,7 @@ run_generator_check "前端错误码 TS" "$ROOT/scripts/gen_error_codes.py"
 run_generator_check "前端契约 TS" "$ROOT/scripts/gen_api_contracts.py"
 run_generator_check ".env.example" "$ROOT/scripts/gen_env_vars.py"
 run_generator_check "追溯矩阵" "$ROOT/scripts/gen_traceability.py"
+run_generator_check "数据库设计字典" "$ROOT/scripts/gen_database_dictionary.py"
 # 此前这两个生成器不在门禁内：删除契约注册表/改样式令牌后门禁仍 PASS（假绿）。
 run_generator_check "强制改密豁免路由集（Go）" "$ROOT/scripts/gen_password_change_exempt.py"
 run_generator_check "品牌色板镜像（antd 主题 TS）" "$ROOT/scripts/gen_brand_palette.py"

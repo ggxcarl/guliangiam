@@ -11,6 +11,7 @@ import (
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	platformadmins "github.com/guliangiam/guliangiam/internal/domain/platform_admins"
 	"github.com/guliangiam/guliangiam/internal/platform/scopeauthorizer"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
 
 func seedListedOrganizations(t *testing.T, repo *testOrganizationRepository) (targetID, otherID string) {
@@ -132,6 +133,7 @@ func TestListOrganizations_SeedAllScopeResolvesToFullList(t *testing.T) {
 	require.Equal(t, scopeauthorizer.AdminScopeClassAll, resolved.Class)
 
 	ctx := scopeauthorizer.WithAdminScope(context.Background(), resolved)
+	ctx = tenantctx.WithTenantScope(ctx, "", "", tenantctx.TenantFilterSuperAdmin)
 	items, total, err := svc.ListOrganizations(ctx, ListOrganizationsQuery{Page: 1, PageSize: 10})
 	require.NoError(t, err)
 	require.Len(t, items, 2)
@@ -165,12 +167,131 @@ func TestListOrganizations_AllScopeReturnsEverything(t *testing.T) {
 	svc, repo := newTestService()
 	seedListedOrganizations(t, repo)
 
-	ctx := scopeauthorizer.WithAdminScope(context.Background(), scopeauthorizer.AdminScope{
-		Class: scopeauthorizer.AdminScopeClassAll,
-	})
+	ctx := tenantctx.WithTenantScope(
+		scopeauthorizer.WithAdminScope(context.Background(), scopeauthorizer.AdminScope{
+			Class: scopeauthorizer.AdminScopeClassAll,
+		}),
+		"", "", tenantctx.TenantFilterSuperAdmin,
+	)
 
 	items, total, err := svc.ListOrganizations(ctx, ListOrganizationsQuery{Page: 1, PageSize: 10})
 	require.NoError(t, err)
 	require.Len(t, items, 2)
 	require.EqualValues(t, 2, total)
+}
+
+func TestListOrganizations_OrdinaryAndCrossScopesPinOrganization(t *testing.T) {
+	svc, repo := newTestService()
+	targetID, otherID := seedListedOrganizations(t, repo)
+
+	ordinaryCtx := tenantctx.WithTenantScope(context.Background(), targetID, "target-org", tenantctx.TenantFilterOptional)
+	items, total, err := svc.ListOrganizations(ordinaryCtx, ListOrganizationsQuery{Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, targetID, items[0].ID)
+	require.EqualValues(t, 1, total)
+
+	names, err := svc.GetOrganizationNames(ordinaryCtx)
+	require.NoError(t, err)
+	require.Len(t, names, 1)
+	require.Equal(t, targetID, names[0].ID)
+
+	crossCtx := tenantctx.WithTenantScope(context.Background(), otherID, "other-org", tenantctx.TenantFilterCross)
+	items, total, err = svc.ListOrganizations(crossCtx, ListOrganizationsQuery{Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, otherID, items[0].ID)
+	require.EqualValues(t, 1, total)
+
+	for _, query := range repo.listQueries {
+		require.NotEmpty(t, query.OrganizationID)
+	}
+	require.Equal(t, targetID, repo.listQueries[0].OrganizationID)
+	require.Equal(t, targetID, repo.listQueries[1].OrganizationID)
+	require.Equal(t, otherID, repo.listQueries[2].OrganizationID)
+}
+
+func TestListOrganizations_AllScopeWithExplicitCrossTargetStaysPinned(t *testing.T) {
+	svc, repo := newTestService()
+	targetID, _ := seedListedOrganizations(t, repo)
+
+	ctx := scopeauthorizer.WithAdminScope(context.Background(), scopeauthorizer.AdminScope{Class: scopeauthorizer.AdminScopeClassAll})
+	ctx = tenantctx.WithTenantScope(ctx, targetID, "target-org", tenantctx.TenantFilterCross)
+	items, total, err := svc.ListOrganizations(ctx, ListOrganizationsQuery{Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.EqualValues(t, 1, total)
+	require.Equal(t, targetID, repo.listQueries[0].OrganizationID)
+}
+
+func TestListOrganizations_LegacySlugBoundaryAndLookupFailure(t *testing.T) {
+	svc, repo := newTestService()
+	targetID, _ := seedListedOrganizations(t, repo)
+
+	slugCtx := tenantctx.WithTenantScope(context.Background(), "target-org", "target-org", tenantctx.TenantFilterOptional)
+	items, total, err := svc.ListOrganizations(slugCtx, ListOrganizationsQuery{Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.Equal(t, targetID, items[0].ID)
+	require.EqualValues(t, 1, total)
+	require.Equal(t, targetID, repo.listQueries[0].OrganizationID)
+
+	unknownCtx := tenantctx.WithTenantScope(context.Background(), "missing-org", "missing-org", tenantctx.TenantFilterOptional)
+	_, _, err = svc.ListOrganizations(unknownCtx, ListOrganizationsQuery{Page: 1, PageSize: 10})
+	require.Error(t, err)
+	require.Len(t, repo.listQueries, 1, "slug lookup failure must not reach List")
+
+	repo.slugs["nil-org"] = "nil-org"
+	nilCtx := tenantctx.WithTenantScope(context.Background(), "nil-org", "nil-org", tenantctx.TenantFilterOptional)
+	_, _, err = svc.ListOrganizations(nilCtx, ListOrganizationsQuery{Page: 1, PageSize: 10})
+	require.Error(t, err)
+	require.Len(t, repo.listQueries, 1)
+}
+
+func TestListOrganizations_AllScopeAnnotationWithoutBypassDoesNotWiden(t *testing.T) {
+	svc, repo := newTestService()
+	targetID, _ := seedListedOrganizations(t, repo)
+
+	ctx := scopeauthorizer.WithAdminScope(context.Background(), scopeauthorizer.AdminScope{
+		Class: scopeauthorizer.AdminScopeClassAll,
+	})
+	_, _, err := svc.ListOrganizations(ctx, ListOrganizationsQuery{Page: 1, PageSize: 10})
+	require.Error(t, err)
+	require.Empty(t, repo.listQueries)
+
+	ctx = tenantctx.WithTenantScope(ctx, targetID, "target-org", tenantctx.TenantFilterOptional)
+	items, total, err := svc.ListOrganizations(ctx, ListOrganizationsQuery{Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.EqualValues(t, 1, total)
+	require.Equal(t, targetID, repo.listQueries[0].OrganizationID)
+}
+
+func TestListOrganizations_HomeScopeSlugFallbackDoesNotApplyToCrossTarget(t *testing.T) {
+	svc, repo := newTestService()
+	targetID, _ := seedListedOrganizations(t, repo)
+
+	homeCtx := tenantctx.WithTenantScope(context.Background(), "org-synthetic", "target-org", tenantctx.TenantFilterStrict)
+	items, total, err := svc.ListOrganizations(homeCtx, ListOrganizationsQuery{Page: 1, PageSize: 10})
+	require.NoError(t, err)
+	require.Len(t, items, 1)
+	require.EqualValues(t, 1, total)
+	require.Equal(t, targetID, repo.listQueries[0].OrganizationID)
+
+	before := len(repo.listQueries)
+	crossCtx := tenantctx.WithTenantScope(context.Background(), "missing-target", "target-org", tenantctx.TenantFilterCross)
+	_, _, err = svc.ListOrganizations(crossCtx, ListOrganizationsQuery{Page: 1, PageSize: 10})
+	require.Error(t, err)
+	require.Len(t, repo.listQueries, before, "cross target failure must not fall back to the source slug")
+}
+
+func TestListOrganizations_MissingTenantBoundaryFailsClosed(t *testing.T) {
+	svc, repo := newTestService()
+	seedListedOrganizations(t, repo)
+
+	_, _, err := svc.ListOrganizations(context.Background(), ListOrganizationsQuery{Page: 1, PageSize: 10})
+	require.Error(t, err)
+	_, err = svc.GetOrganizationNames(context.Background())
+	require.Error(t, err)
+	require.Empty(t, repo.listQueries, "missing tenant context must not reach the collection query")
 }

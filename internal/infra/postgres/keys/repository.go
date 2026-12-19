@@ -64,12 +64,13 @@ func (r Repository) Update(ctx context.Context, k *domain.Key) error {
 	if err != nil {
 		return err
 	}
-	tag, err := r.db.Exec(ctx, QueryUpdate, k.DisplayName, k.PublicKey, privateKey, k.Algorithm, k.ExpiresAt, k.IsEnabled, k.UpdatedAt, k.Revision, k.ID, k.OrganizationID)
+	expectedRevision := k.Revision - 1
+	tag, err := r.db.Exec(ctx, QueryUpdate, k.DisplayName, k.PublicKey, privateKey, k.Algorithm, k.ExpiresAt, k.IsEnabled, k.UpdatedAt, k.Revision, k.ID, k.OrganizationID, expectedRevision)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return apperrors.NewNotFound("key not found")
+		return shared.ClassifyRevisionZeroRows(ctx, r.db, querySelectRevision, "key", "key not found", expectedRevision, k.ID, k.OrganizationID)
 	}
 	return nil
 }

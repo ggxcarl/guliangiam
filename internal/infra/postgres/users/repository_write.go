@@ -3,8 +3,12 @@ package users
 import (
 	"context"
 	"errors"
+	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	domain "github.com/guliangiam/guliangiam/internal/domain/users"
+	"github.com/guliangiam/guliangiam/internal/infra/postgres/pgerror"
 	"github.com/guliangiam/guliangiam/internal/infra/postgres/shared"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/jackc/pgx/v5"
@@ -57,10 +61,20 @@ func (r Repository) Create(ctx context.Context, user *domain.User) error {
 			return err
 		}
 
+		// Serialize same-organization creates before inserting the core row.
+		// The pre-read in CreateUser cannot close a concurrent duplicate; taking
+		// the shared organization lock first also avoids competing unique-key
+		// inserts before the contact mutation critical section.
+		if strings.TrimSpace(user.OrganizationID) != "" {
+			if err := r.lockContactMutationsDBTX(ctx, tx, user.OrganizationID); err != nil {
+				return err
+			}
+		}
+
 		if _, err = tx.Exec(ctx, queryInsertUserCore,
 			user.ID, user.OrganizationID, user.Username, nullableString(user.ExternalID), user.UserType, user.Status, user.IsAdmin, user.IsForbidden, user.IsVerified, user.IsOnline, user.CreatedIp, nullableString(user.SignupApplicationID), user.RegisterType, nullableString(user.RegisterSource), user.Tag, user.Score, user.IsDeleted, user.IpWhitelist,
 			user.CreatedAt, user.UpdatedAt, user.DeletedAt, user.Revision); err != nil {
-			return err
+			return mapUserWriteConflict(err)
 		}
 
 		if err := r.upsertUserSubtables(ctx, tx, user, recoveryCodeHashes, addresses, managedAccounts, faceIds, cart, mfaItems, mfaAccounts, applicationScopes); err != nil {
@@ -75,6 +89,17 @@ func (r Repository) Create(ctx context.Context, user *domain.User) error {
 		// Create credentials within the same transaction
 		if err := r.createCredentialsTx(ctx, tx, &user.Credentials); err != nil {
 			return err
+		}
+		// Provisioning aggregates carry their external identities. Writing them
+		// here prevents a committed social/LDAP user with no provider link when
+		// a later standalone CreateIdentity fails.
+		for i := range user.Identities {
+			if user.Identities[i].UserID == "" {
+				user.Identities[i].UserID = user.ID
+			}
+			if err := r.createIdentityTx(ctx, tx, &user.Identities[i]); err != nil {
+				return err
+			}
 		}
 
 		return nil
@@ -112,7 +137,7 @@ func (r Repository) updateCore(ctx context.Context, user *domain.User, updateQue
 			revisionArgs = append(revisionArgs, organizationID)
 			tag, err := tx.Exec(ctx, updateQuery, args...)
 			if err != nil {
-				return err
+				return mapUserWriteConflict(err)
 			}
 			if tag.RowsAffected() == 0 {
 				// The scoped probe repeats the organization and soft-delete
@@ -142,7 +167,7 @@ func (r Repository) updateCore(ctx context.Context, user *domain.User, updateQue
 					return readErr
 				}
 			} else if err != nil {
-				return err
+				return mapUserWriteConflict(err)
 			}
 			user.Revision = newRevision
 		}
@@ -205,16 +230,26 @@ func marshalUserCollectionsJSON(collections domain.UserCollections) (addresses, 
 	return addresses, managedAccounts, faceIds, cart, mfaItems, mfaAccounts, applicationScopes, nil
 }
 
-// SetContactVerifiedForOrganization flips contact verification flags without
-// touching any other profile field. The tenant predicate lives in SQL so a
-// cross-tenant id is indistinguishable from a missing profile.
-func (r Repository) SetContactVerifiedForOrganization(ctx context.Context, userID, organizationID string, emailVerified, phoneVerified bool) error {
-	tag, err := r.db.Exec(ctx, queryUpdateUserContactVerified, userID, organizationID, emailVerified, phoneVerified)
-	if err != nil {
-		return err
+// MarkContactVerifiedForOrganization flips exactly one contact channel without
+// touching the other flag or profile fields. The recipient predicate is part
+// of the UPDATE so a verification code consumed for an old address cannot mark
+// a concurrently replaced address as verified. The tenant predicate lives in
+// SQL so a cross-tenant id and a changed recipient both collapse to NotFound.
+func (r Repository) MarkContactVerifiedForOrganization(ctx context.Context, userID, organizationID, channel, recipient string) error {
+	query := queryMarkEmailContactVerified
+	switch channel {
+	case "email":
+	case "phone":
+		query = queryMarkPhoneContactVerified
+	default:
+		return apperrors.NewInvalidArgument("unsupported contact channel")
 	}
-	if tag.RowsAffected() == 0 {
-		return apperrors.NewNotFound("user profile not found")
+	var verified bool
+	if err := r.db.QueryRow(ctx, query, userID, organizationID, recipient).Scan(&verified); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperrors.NewNotFound("user profile or contact no longer matches verification")
+		}
+		return err
 	}
 	return nil
 }
@@ -277,21 +312,21 @@ func (r Repository) upsertUserSubtables(ctx context.Context, tx shared.DBTX, use
 }
 
 func (r Repository) UpdateProfile(ctx context.Context, profile *domain.UserProfile) error {
-	properties, err := shared.MarshalJSON(profile.Properties)
-	if err != nil {
-		return err
-	}
-	idCardSealed, passportNoSealed, driverLicenseNoSealed, err := sealProfileDocuments(profile.UserID, profile)
-	if err != nil {
-		return err
-	}
-
-	_, err = r.db.Exec(ctx, queryUpsertUserProfile, profile.UserID, profile.DisplayName, profile.FirstName, profile.LastName, profile.AvatarURL, nullableString(profile.Email), profile.EmailVerified, nullableString(profile.Phone), profile.PhoneVerified, profile.CountryCode, profile.Region, profile.Location, nullableString(profile.Birthday), profile.Gender, profile.Bio, profile.RealName, profile.IDCardType, profile.IDCard, nullableString(profile.PassportNo), nullableString(profile.DriverLicenseNo), nullableString(profile.IDCardExpiry), nullableString(profile.IssueCountry), nullableString(profile.IssuingAuthority), nullableString(profile.PassportPhotoURL), nullableString(profile.DriverLicenseFrontURL), nullableString(profile.DriverLicenseBackURL), properties, idCardSealed, passportNoSealed, driverLicenseNoSealed)
-	return err
+	return r.withinTransaction(ctx, func(ctx context.Context, tx shared.DBTX) error {
+		if err := r.lockContactMutationForUserTx(ctx, tx, profile.UserID); err != nil {
+			return err
+		}
+		return r.updateProfileTx(ctx, tx, profile)
+	})
 }
 
 // createProfileTx creates a user profile within an existing transaction.
 func (r Repository) createProfileTx(ctx context.Context, tx shared.DBTX, profile *domain.UserProfile) error {
+	return r.updateProfileTx(ctx, tx, profile)
+}
+
+func (r Repository) updateProfileTx(ctx context.Context, tx shared.DBTX, profile *domain.UserProfile) error {
+	profile.Email = domain.NormalizeEmail(profile.Email)
 	properties, err := shared.MarshalJSON(profile.Properties)
 	if err != nil {
 		return err
@@ -302,7 +337,37 @@ func (r Repository) createProfileTx(ctx context.Context, tx shared.DBTX, profile
 	}
 
 	_, err = tx.Exec(ctx, queryUpsertUserProfile, profile.UserID, profile.DisplayName, profile.FirstName, profile.LastName, profile.AvatarURL, nullableString(profile.Email), profile.EmailVerified, nullableString(profile.Phone), profile.PhoneVerified, profile.CountryCode, profile.Region, profile.Location, nullableString(profile.Birthday), profile.Gender, profile.Bio, profile.RealName, profile.IDCardType, profile.IDCard, nullableString(profile.PassportNo), nullableString(profile.DriverLicenseNo), nullableString(profile.IDCardExpiry), nullableString(profile.IssueCountry), nullableString(profile.IssuingAuthority), nullableString(profile.PassportPhotoURL), nullableString(profile.DriverLicenseFrontURL), nullableString(profile.DriverLicenseBackURL), properties, idCardSealed, passportNoSealed, driverLicenseNoSealed)
-	return err
+	return mapUserWriteConflict(err)
+}
+
+// mapUserWriteConflict translates the unique guards that concurrent
+// provisioning cannot prevent with a pre-read. Only stable reason/field pairs
+// reach clients; driver detail remains in the error cause.
+func mapUserWriteConflict(err error) error {
+	mapped := pgerror.Map(err,
+		"uq_users_org_username_active",
+		"uq_user_profiles_email_active",
+		"uq_identity_provider_subject",
+	)
+	if mapped == err {
+		return err
+	}
+	var appErr *apperrors.Error
+	if errors.As(mapped, &appErr) && appErr.Code == apperrors.CodeConflict {
+		constraint, _ := appErr.Meta["constraint"].(string)
+		switch constraint {
+		case "uq_users_org_username_active":
+			appErr.Message = "username already exists in this organization"
+			appErr.Meta = map[string]any{"reason": "username_conflict", "field": "username"}
+		case "uq_user_profiles_email_active":
+			appErr.Message = "email already exists in this organization"
+			appErr.Meta = map[string]any{"reason": "email_conflict", "field": "email"}
+		case "uq_identity_provider_subject":
+			appErr.Message = "external identity is already linked to another user"
+			appErr.Meta = map[string]any{"reason": "identity_conflict", "field": "identity"}
+		}
+	}
+	return mapped
 }
 
 func (r Repository) UpdateCredentials(ctx context.Context, credentials *domain.UserCredentials) error {
@@ -344,7 +409,7 @@ func (r Repository) ReplaceIdentities(ctx context.Context, userID string, identi
 			}
 
 			if _, err := tx.Exec(ctx, queryInsertUserIdentity, identity.ID, userID, identity.ProviderID, identity.IdentityType, identity.Subject, identity.ProviderAccount, profileSnapshot, identity.LinkedAt); err != nil {
-				return err
+				return mapUserWriteConflict(err)
 			}
 		}
 
@@ -352,13 +417,51 @@ func (r Repository) ReplaceIdentities(ctx context.Context, userID string, identi
 	})
 }
 
-func (r Repository) CreateIdentity(ctx context.Context, identity *domain.UserIdentity) error {
+func (r Repository) UpdateIdentity(ctx context.Context, identity *domain.UserIdentity) error {
+	if identity == nil || identity.ID == "" || identity.UserID == "" || identity.ProviderID == "" {
+		return apperrors.NewInternal("identity id, user id and provider id are required")
+	}
 	profileSnapshot, err := shared.MarshalJSON(identity.ProfileSnapshot)
 	if err != nil {
 		return err
 	}
-	_, err = r.db.Exec(ctx, queryInsertUserIdentity, identity.ID, identity.UserID, identity.ProviderID, identity.IdentityType, identity.Subject, identity.ProviderAccount, profileSnapshot, identity.LinkedAt)
-	return err
+	tag, err := r.db.Exec(ctx, queryUpdateUserIdentity, identity.ID, identity.UserID, identity.ProviderID, identity.ProviderAccount, profileSnapshot)
+	if err != nil {
+		return mapUserWriteConflict(err)
+	}
+	if tag.RowsAffected() == 0 {
+		return apperrors.NewNotFound("user identity not found")
+	}
+	return nil
+}
+
+func (r Repository) CreateIdentity(ctx context.Context, identity *domain.UserIdentity) error {
+	return r.createIdentityTx(ctx, r.db, identity)
+}
+
+func (r Repository) createIdentityTx(ctx context.Context, tx shared.DBTX, identity *domain.UserIdentity) error {
+	if identity == nil {
+		return apperrors.NewInternal("user identity is required")
+	}
+	if identity.ID == "" {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return apperrors.WrapInternal(err, "generate user identity id")
+		}
+		identity.ID = id.String()
+	}
+	if identity.UserID == "" {
+		return apperrors.NewInternal("user identity user id is required")
+	}
+	if identity.LinkedAt.IsZero() {
+		identity.LinkedAt = time.Now().UTC()
+	}
+	profileSnapshot, err := shared.MarshalJSON(identity.ProfileSnapshot)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, queryInsertUserIdentity, identity.ID, identity.UserID, identity.ProviderID, identity.IdentityType, identity.Subject, identity.ProviderAccount, profileSnapshot, identity.LinkedAt)
+	return mapUserWriteConflict(err)
 }
 
 func (r Repository) DeleteIdentity(ctx context.Context, userID, identityID string) error {
@@ -386,12 +489,15 @@ func (r Repository) ReplaceMfaMethods(ctx context.Context, userID string, method
 func (r Repository) ReplaceRoleBindings(ctx context.Context, userID string, bindings []domain.UserRoleBinding) error {
 	// DELETE + INSERT must be atomic to prevent data loss under concurrent access.
 	return r.withinTransaction(ctx, func(ctx context.Context, tx shared.DBTX) error {
-		if _, err := tx.Exec(ctx, queryDeleteUserRoleBindings, userID); err != nil {
+		// Ordinary role replacement owns administrator/provisioning rows only.
+		// IGA JIT rows carry source/lifecycle expiry and must survive a role
+		// editor save until their access lifecycle reclaims them.
+		if _, err := tx.Exec(ctx, queryDeleteOrdinaryUserRoleBindings, userID); err != nil {
 			return err
 		}
 
 		for _, binding := range bindings {
-			if _, err := tx.Exec(ctx, queryInsertUserRoleBinding, userID, binding.RoleID); err != nil {
+			if _, err := tx.Exec(ctx, queryInsertOrdinaryUserRoleBinding, userID, binding.RoleID); err != nil {
 				return err
 			}
 		}

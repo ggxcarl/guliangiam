@@ -267,6 +267,41 @@ func TestRepository_DeleteByDeviceCode(t *testing.T) {
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestRepository_ConsumeVerifiedByDeviceCode(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		affected int64
+		changed  bool
+	}{
+		{name: "one row consumed", affected: 1, changed: true},
+		{name: "concurrent loser or stale state consumes zero", affected: 0, changed: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newMockDB(t)
+			defer db.Close()
+			mock.ExpectExec(regexp.QuoteMeta(queryConsumeVerifiedByDeviceCode)).
+				WithArgs(deviceCode, testAppID, fixedNow).
+				WillReturnResult(sqlmock.NewResult(0, tc.affected))
+			changed, err := NewRepository(db).ConsumeVerifiedByDeviceCode(context.Background(), deviceCode, testAppID, fixedNow)
+			require.NoError(t, err)
+			assert.Equal(t, tc.changed, changed)
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestRepository_ConsumeVerifiedByDeviceCode_Error(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+	mock.ExpectExec(regexp.QuoteMeta(queryConsumeVerifiedByDeviceCode)).
+		WithArgs(deviceCode, testAppID, fixedNow).
+		WillReturnError(assert.AnError)
+	changed, err := NewRepository(db).ConsumeVerifiedByDeviceCode(context.Background(), deviceCode, testAppID, fixedNow)
+	assert.ErrorIs(t, err, assert.AnError)
+	assert.False(t, changed)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
 func TestRepository_DeleteByUserCode(t *testing.T) {
 	db, mock := newMockDB(t)
 	defer db.Close()

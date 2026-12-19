@@ -3,15 +3,21 @@ package auth
 import (
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"encoding/base64"
 	"strings"
 	"time"
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	applicationdomain "github.com/guliangiam/guliangiam/internal/domain/applications"
 	deviceauthdomain "github.com/guliangiam/guliangiam/internal/domain/deviceauthcodes"
 	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
+	platformcrypto "github.com/guliangiam/guliangiam/internal/platform/crypto"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
+
+const deviceCodeGrantType = "urn:ietf:params:oauth:grant-type:device_code"
 
 const (
 	deviceCodeLength         = 32
@@ -24,10 +30,17 @@ const (
 
 // DeviceAuthorizeCommand contains parameters for the device authorization endpoint.
 type DeviceAuthorizeCommand struct {
-	ClientID string
-	Scope    string
+	ClientID     string
+	ClientSecret string
+	Scope        string
 	// IssuerURL resolves the absolute verification URI (RFC 8628 §3.3.1).
 	IssuerURL string
+
+	ClientAuthMethod    string
+	ClientAssertion     string
+	ClientAssertionType string
+	PeerCertificates    []*x509.Certificate
+	TokenEndpointURL    string
 }
 
 // DeviceAuthorizeResult contains the device_code and user_code.
@@ -45,6 +58,12 @@ type DeviceTokenCommand struct {
 	ClientID     string
 	ClientSecret string
 	DeviceCode   string
+
+	ClientAuthMethod    string
+	ClientAssertion     string
+	ClientAssertionType string
+	PeerCertificates    []*x509.Certificate
+	TokenEndpointURL    string
 }
 
 // DeviceVerifyCommand contains parameters for user verification of a device code.
@@ -57,8 +76,9 @@ type DeviceVerifyCommand struct {
 
 // DeviceCancelCommand contains parameters for cancelling a device authorization.
 type DeviceCancelCommand struct {
-	DeviceCode string
-	ClientID   string
+	DeviceCode     string
+	ClientID       string
+	OrganizationID string
 }
 
 // DeviceAuthorize handles the device authorization request (RFC 8628 §3.1).
@@ -66,6 +86,22 @@ func (s *Service) DeviceAuthorize(ctx context.Context, command DeviceAuthorizeCo
 	if strings.TrimSpace(command.ClientID) == "" {
 		return nil, apperrors.NewInvalidArgument("client_id is required")
 	}
+	application, authErr := s.authenticateDeviceClient(ctx, command.ClientID, clientAuthMaterial{
+		ClientSecret: command.ClientSecret, ClientAssertion: command.ClientAssertion,
+		ClientAssertionType: command.ClientAssertionType, ClientAuthMethod: command.ClientAuthMethod,
+		PeerCertificates: command.PeerCertificates,
+	}, command.TokenEndpointURL)
+	if authErr != nil {
+		s.persistClientAuthMismatchAudit(ctx, authErr)
+		return nil, authErr
+	}
+	if !application.SigninAllowed() {
+		return nil, newDeviceProtocolError(deviceErrorAccessDenied, "application sign-in is disabled")
+	}
+	if !containsString(application.GrantTypes, deviceCodeGrantType) {
+		return nil, newDeviceProtocolError(deviceErrorAccessDenied, "device_code grant is not enabled for this client")
+	}
+	ctx = applicationTenantScope(ctx, application)
 
 	deviceCode, err := generateDeviceCode()
 	if err != nil {
@@ -87,16 +123,22 @@ func (s *Service) DeviceAuthorize(ctx context.Context, command DeviceAuthorizeCo
 		ID:              codeID,
 		DeviceCode:      deviceCode,
 		UserCode:        userCode,
-		ClientID:        strings.TrimSpace(command.ClientID),
+		ClientID:        application.ClientID,
 		Scope:           strings.TrimSpace(command.Scope),
 		ExpiresAt:       now.Add(deviceCodeTTL),
 		PollIntervalSec: int(deviceCodePollInterval / time.Second),
-		CreatedAt:       now,
-		UpdatedAt:       now,
-		Revision:        1,
+		// Bind at authorization time: the table's PG RLS policy requires a
+		// non-NULL organization_id for the non-superuser application role.
+		// The user remains unbound until the session-backed verification step.
+		OrganizationID: application.OrganizationID,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		Revision:       1,
 	}
 
-	if err := s.UOW.DeviceAuthCodes().Create(ctx, entry); err != nil {
+	if err := s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
+		return tx.DeviceAuthCodes().Create(ctx, entry)
+	}); err != nil {
 		return nil, apperrors.WrapInternal(err, "create device authorization code")
 	}
 
@@ -118,55 +160,86 @@ func (s *Service) DeviceToken(ctx context.Context, command DeviceTokenCommand) (
 	if strings.TrimSpace(command.DeviceCode) == "" {
 		return nil, apperrors.NewInvalidArgument("device_code is required")
 	}
-
-	entry, err := s.UOW.DeviceAuthCodes().GetByDeviceCode(ctx, command.DeviceCode)
-	if err != nil {
-		// RFC 8628 §3.5: an unknown device_code is `expired_token` (the previous
-		// `invalid_device_code` was a private code clients could not handle).
-		return nil, newDeviceProtocolError(deviceErrorExpiredToken, "device code is invalid or expired")
+	if strings.TrimSpace(command.ClientID) == "" {
+		return nil, invalidClientCredentials()
 	}
+	application, authErr := s.authenticateDeviceClient(ctx, command.ClientID, clientAuthMaterial{
+		ClientSecret: command.ClientSecret, ClientAssertion: command.ClientAssertion,
+		ClientAssertionType: command.ClientAssertionType, ClientAuthMethod: command.ClientAuthMethod,
+		PeerCertificates: command.PeerCertificates,
+	}, command.TokenEndpointURL)
+	if authErr != nil {
+		s.persistClientAuthMismatchAudit(ctx, authErr)
+		return nil, authErr
+	}
+	if !containsString(application.GrantTypes, deviceCodeGrantType) {
+		return nil, newDeviceProtocolError(deviceErrorAccessDenied, "device_code grant is not enabled for this client")
+	}
+	ctx = applicationTenantScope(ctx, application)
 
 	now := s.Clock.Now()
-	if now.After(entry.ExpiresAt) {
-		_ = s.UOW.DeviceAuthCodes().DeleteByDeviceCode(ctx, entry.DeviceCode)
-		return nil, newDeviceProtocolError(deviceErrorExpiredToken, "device code has expired")
-	}
+	var entry *deviceauthdomain.DeviceAuthCode
+	var pollErr error
+	err := s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
+		loaded, getErr := tx.DeviceAuthCodes().GetByDeviceCode(ctx, command.DeviceCode)
+		if getErr != nil {
+			// RFC 8628 §3.5: an unknown device_code is expired_token.
+			pollErr = newDeviceProtocolError(deviceErrorExpiredToken, "device code is invalid or expired")
+			return nil
+		}
+		entry = loaded
+		if entry.OrganizationID != application.OrganizationID || entry.ClientID != application.ClientID {
+			pollErr = newDeviceProtocolError(deviceErrorExpiredToken, "device code is invalid or expired")
+			return nil
+		}
+		if now.After(entry.ExpiresAt) {
+			_ = tx.DeviceAuthCodes().DeleteByDeviceCode(ctx, entry.DeviceCode)
+			pollErr = newDeviceProtocolError(deviceErrorExpiredToken, "device code has expired")
+			return nil
+		}
 
-	if entry.ClientID != strings.TrimSpace(command.ClientID) {
-		return nil, apperrors.NewUnauthorized("invalid_client")
-	}
-
-	// RFC 8628 §3.5 throttle. Polling faster than `interval` earns `slow_down`,
-	// and a client that keeps doing it is terminated: without this, one
-	// attacker-chosen device_code value could be polled in a tight loop for the
-	// life of the grant.
-	if err := s.enforceDevicePollInterval(ctx, entry, now); err != nil {
+		// RFC 8628 §3.5 throttle; counters and termination share this tenant
+		// transaction so PG RLS sees the same organization GUC as the read.
+		if throttleErr := s.enforceDevicePollInterval(ctx, tx, entry, now); throttleErr != nil {
+			pollErr = throttleErr
+			return nil
+		}
+		if !entry.Verified {
+			pollErr = newDeviceProtocolError(deviceErrorAuthorizationPending, "authorization is pending")
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-
-	if !entry.Verified {
-		return nil, newDeviceProtocolError(deviceErrorAuthorizationPending, "authorization is pending")
+	if pollErr != nil {
+		return nil, pollErr
 	}
 
-	// Consume the entry to prevent replay.
-	_ = s.UOW.DeviceAuthCodes().DeleteByDeviceCode(ctx, entry.DeviceCode)
-
 	var response *ExchangeAuthorizationCodeResponse
-	// ADR-029 门禁错误必须保持协议错误类型：外层 WrapInternal 会把
-	// invalid_grant/access_denied 变成 500，因此单独接住、事务后原样返回。
-	var actionsGateErr error
+	// 协议错误必须穿透外层 WrapInternal，避免 access_denied/expired_token
+	// 被统一映射成 500。
+	var protocolErr error
 	err = s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
-		organization, err := tx.Organizations().GetByID(ctx, entry.OrganizationID)
+		if entry.ClientID != application.ClientID || entry.OrganizationID != application.OrganizationID {
+			protocolErr = newDeviceProtocolError(deviceErrorAccessDenied, "device code is not bound to this client")
+			return protocolErr
+		}
+		user, err := tx.Users().GetByIDForOrganization(ctx, entry.UserID, application.OrganizationID)
+		if err != nil {
+			if appErr := apperrors.FromError(err); appErr.Code == apperrors.CodeNotFound {
+				protocolErr = newDeviceProtocolError(deviceErrorAccessDenied, "user is unavailable")
+				return protocolErr
+			}
+			return err
+		}
+		organization, err := tx.Organizations().GetByID(ctx, application.OrganizationID)
 		if err != nil {
 			return err
 		}
-		user, err := tx.Users().GetByID(ctx, entry.UserID)
-		if err != nil {
-			return err
-		}
-		application, err := tx.Applications().GetByClientID(ctx, entry.ClientID)
-		if err != nil {
-			return err
+		if err := checkLoginAdmission(ctx, tx, organization, application, user, now); err != nil {
+			protocolErr = newDeviceProtocolError(deviceErrorAccessDenied, "user cannot sign in")
+			return protocolErr
 		}
 
 		// ── Risk engine evaluation (device_flow channel) ──────────────
@@ -190,7 +263,7 @@ func (s *Service) DeviceToken(ctx context.Context, command DeviceTokenCommand) (
 		// fail-closed policy gate before any token is minted.
 		if gateErr := s.enforceActionsPreLogin(ctx, "device_flow", organization.ID, user.ID, user.Username,
 			application.ID, "", ""); gateErr != nil {
-			actionsGateErr = gateErr
+			protocolErr = gateErr
 			return gateErr
 		}
 
@@ -213,8 +286,23 @@ func (s *Service) DeviceToken(ctx context.Context, command DeviceTokenCommand) (
 		if gateErr := s.enforceActionsPreToken(ctx, organization.ID, user.ID, user.Username, application.ID,
 			"urn:ietf:params:oauth:grant-type:device_code", scopes,
 			newDeviceProtocolError(deviceErrorAccessDenied, "token issuance denied by policy")); gateErr != nil {
-			actionsGateErr = gateErr
+			protocolErr = gateErr
 			return gateErr
+		}
+
+		// Atomically consume the verified code inside the issuance transaction.
+		// The early read is only an authorization-pending filter; this predicated
+		// delete is the one-shot ownership fence against concurrent polls and
+		// delayed verification/expiry changes. A failed token insert or audit
+		// write rolls the deletion back, so a transient failure does not strand
+		// an already verified authorization.
+		consumed, consumeErr := tx.DeviceAuthCodes().ConsumeVerifiedByDeviceCode(ctx, entry.DeviceCode, entry.ClientID, now)
+		if consumeErr != nil {
+			return consumeErr
+		}
+		if !consumed {
+			protocolErr = newDeviceProtocolError(deviceErrorExpiredToken, "device code is no longer valid")
+			return protocolErr
 		}
 
 		accessToken := &tokendomain.Token{
@@ -265,8 +353,8 @@ func (s *Service) DeviceToken(ctx context.Context, command DeviceTokenCommand) (
 		}
 		return nil
 	})
-	if actionsGateErr != nil {
-		return nil, actionsGateErr
+	if protocolErr != nil {
+		return nil, protocolErr
 	}
 	if err != nil {
 		return nil, apperrors.WrapInternal(err, "device token transaction")
@@ -275,37 +363,76 @@ func (s *Service) DeviceToken(ctx context.Context, command DeviceTokenCommand) (
 	return response, nil
 }
 
+// authenticateDeviceClient applies the same registered client-auth policy as
+// the token/introspection endpoints. Public clients registered with `none`
+// need no secret; confidential, assertion and mTLS clients must prove their
+// registered credential before a device code is created or redeemed.
+func (s *Service) authenticateDeviceClient(ctx context.Context, clientID string, material clientAuthMaterial, tokenEndpointURL string) (*applicationdomain.Application, error) {
+	var application *applicationdomain.Application
+	err := s.UOW.WithinTransaction(tenantctx.System(ctx), func(ctx context.Context, tx appuow.UnitOfWork) error {
+		loaded, err := tx.Applications().GetByClientID(ctx, strings.TrimSpace(clientID))
+		if err != nil {
+			platformcrypto.BurnClientSecretVerification(material.ClientSecret)
+			return invalidClientCredentials()
+		}
+		if authErr := s.authenticateProtocolClient(ctx, tx, material, loaded, tokenEndpointURL); authErr != nil {
+			return authErr
+		}
+		application = loaded
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if application == nil {
+		return nil, invalidClientCredentials()
+	}
+	if !application.TokensAllowed() {
+		return nil, newDeviceProtocolError(deviceErrorAccessDenied, "application is inactive")
+	}
+	return application, nil
+}
+
 // DeviceVerify handles user verification of a device code (RFC 8628 §3.3).
 func (s *Service) DeviceVerify(ctx context.Context, command DeviceVerifyCommand) error {
 	if strings.TrimSpace(command.UserCode) == "" {
 		return apperrors.NewInvalidArgument("user_code is required")
 	}
-
-	entry, err := s.UOW.DeviceAuthCodes().GetByUserCode(ctx, command.UserCode)
-	if err != nil {
-		return apperrors.NewInvalidArgument("invalid user_code")
+	// Verification is a session-bound operation. Empty trusted IDs would
+	// otherwise produce a verified code that cannot be bound to a user/tenant,
+	// or be interpreted as a system-scoped authorization downstream.
+	if strings.TrimSpace(command.UserID) == "" || strings.TrimSpace(command.OrganizationID) == "" {
+		return apperrors.NewUnauthorized("authenticated user and organization are required")
 	}
 
-	now := s.Clock.Now()
-	if now.After(entry.ExpiresAt) {
-		return apperrors.NewInvalidArgument("user_code has expired")
-	}
+	ctx = tenantctx.WithTenantScope(ctx, command.OrganizationID, "", tenantctx.TenantFilterStrict)
+	return s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
+		entry, err := tx.DeviceAuthCodes().GetByUserCode(ctx, command.UserCode)
+		if err != nil {
+			return apperrors.NewInvalidArgument("invalid user_code")
+		}
+		if entry.OrganizationID != command.OrganizationID {
+			return apperrors.NewInvalidArgument("invalid user_code")
+		}
 
-	if entry.Verified {
-		return apperrors.NewConflict("user_code already verified")
-	}
+		now := s.Clock.Now()
+		if now.After(entry.ExpiresAt) {
+			return apperrors.NewInvalidArgument("user_code has expired")
+		}
+		if entry.Verified {
+			return apperrors.NewConflict("user_code already verified")
+		}
 
-	entry.Verified = true
-	entry.VerifiedAt = &now
-	entry.UserID = command.UserID
-	entry.Username = command.Username
-	entry.OrganizationID = command.OrganizationID
-	entry.UpdatedAt = now
-
-	if err := s.UOW.DeviceAuthCodes().UpdateVerification(ctx, entry); err != nil {
-		return apperrors.WrapInternal(err, "update device auth verification")
-	}
-	return nil
+		entry.Verified = true
+		entry.VerifiedAt = &now
+		entry.UserID = command.UserID
+		entry.Username = command.Username
+		entry.UpdatedAt = now
+		if err := tx.DeviceAuthCodes().UpdateVerification(ctx, entry); err != nil {
+			return apperrors.WrapInternal(err, "update device auth verification")
+		}
+		return nil
+	})
 }
 
 // CancelDeviceAuthorization cancels a pending device authorization (RFC 8628 extension).
@@ -313,24 +440,27 @@ func (s *Service) CancelDeviceAuthorization(ctx context.Context, command DeviceC
 	if strings.TrimSpace(command.DeviceCode) == "" {
 		return apperrors.NewInvalidArgument("device_code is required")
 	}
-
-	entry, err := s.UOW.DeviceAuthCodes().GetByDeviceCode(ctx, command.DeviceCode)
-	if err != nil {
-		return apperrors.NewNotFound("device_code not found")
+	if strings.TrimSpace(command.OrganizationID) == "" {
+		return apperrors.NewUnauthorized("authenticated organization is required")
 	}
 
-	if entry.ClientID != strings.TrimSpace(command.ClientID) {
-		return apperrors.NewUnauthorized("invalid_client")
-	}
-
-	if entry.Verified {
-		return apperrors.NewConflict("device_code already verified, cannot cancel")
-	}
-
-	if err := s.UOW.DeviceAuthCodes().DeleteByDeviceCode(ctx, command.DeviceCode); err != nil {
-		return apperrors.WrapInternal(err, "cancel device authorization")
-	}
-	return nil
+	ctx = tenantctx.WithTenantScope(ctx, command.OrganizationID, "", tenantctx.TenantFilterStrict)
+	return s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
+		entry, err := tx.DeviceAuthCodes().GetByDeviceCode(ctx, command.DeviceCode)
+		if err != nil {
+			return apperrors.NewNotFound("device_code not found")
+		}
+		if entry.OrganizationID != command.OrganizationID || entry.ClientID != strings.TrimSpace(command.ClientID) {
+			return apperrors.NewUnauthorized("invalid_client")
+		}
+		if entry.Verified {
+			return apperrors.NewConflict("device_code already verified, cannot cancel")
+		}
+		if err := tx.DeviceAuthCodes().DeleteByDeviceCode(ctx, command.DeviceCode); err != nil {
+			return apperrors.WrapInternal(err, "cancel device authorization")
+		}
+		return nil
+	})
 }
 
 func generateDeviceCode() (string, error) {

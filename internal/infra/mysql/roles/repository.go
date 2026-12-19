@@ -126,6 +126,45 @@ func (r Repository) List(ctx context.Context, query domain.ListQuery) ([]*domain
 	return items, total, nil
 }
 
+// ListAllForOrganization loads the complete tenant role graph, including
+// disabled nodes, for inheritance validation and closure expansion.
+func (r Repository) ListAllForOrganization(ctx context.Context, organizationID string) ([]*domain.Role, error) {
+	rows, err := r.db.QueryContext(ctx, queryListAllRolesForOrganization, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]*domain.Role, 0)
+	for rows.Next() {
+		row, err := scanRoleRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		role, err := toRole(row)
+		if err != nil {
+			return nil, apperrors.NewInternal("decode role")
+		}
+		items = append(items, role)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// LockRoleGraphForOrganization takes the shared organization lock that
+// serializes graph reads with role create/update/delete.
+func (r Repository) LockRoleGraphForOrganization(ctx context.Context, organizationID string) error {
+	var id string
+	if err := r.db.QueryRowContext(ctx, queryLockRoleGraphForOrganization, organizationID).Scan(&id); err != nil {
+		if err == sql.ErrNoRows {
+			return apperrors.NewNotFound("organization not found")
+		}
+		return err
+	}
+	return nil
+}
+
 // Create 插入 role。
 func (r Repository) Create(ctx context.Context, role *domain.Role) error {
 	users, err := mysqlshared.MarshalJSON(role.Users)
@@ -206,6 +245,49 @@ func (r Repository) Update(ctx context.Context, role *domain.Role) error {
 		return err
 	}
 	role.Revision = newRevision
+	return nil
+}
+
+// LockOrganizationForRoleMutations serializes role creation/deletion with the
+// outbox name-reuse check until the surrounding transaction commits.
+func (r Repository) LockOrganizationForRoleMutations(ctx context.Context, organizationID string) error {
+	var id string
+	if err := r.db.QueryRowContext(ctx, queryLockOrganizationForRoleMutations, organizationID).Scan(&id); err != nil {
+		if err == sql.ErrNoRows {
+			return apperrors.NewNotFound("organization not found")
+		}
+		return err
+	}
+	return nil
+}
+
+// DeleteStaleRoleNameGroupings removes old user→name g rows in the creating
+// transaction, preventing a recreated role from inheriting stale subjects.
+func (r Repository) DeleteStaleRoleNameGroupings(ctx context.Context, organizationID, roleName string) error {
+	_, err := r.db.ExecContext(ctx, queryDeleteStaleRoleNameGroupings, organizationID, roleName)
+	return err
+}
+
+// ExistsByNameForOrganization detects reuse of a deleted role name before an
+// asynchronous cleanup removes user→name grouping edges.
+func (r Repository) ExistsByNameForOrganization(ctx context.Context, organizationID, name string) (bool, error) {
+	var exists bool
+	if err := r.db.QueryRowContext(ctx, queryRoleExistsByName, organizationID, name).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
+// LockByIDForOrganization takes the exclusive role lock used to serialize
+// deletion with user-role projections.
+func (r Repository) LockByIDForOrganization(ctx context.Context, id, organizationID string) error {
+	var lockedID string
+	if err := r.db.QueryRowContext(ctx, queryLockRoleByIDForOrganization, id, organizationID).Scan(&lockedID); err != nil {
+		if err == sql.ErrNoRows {
+			return apperrors.NewNotFound("role not found")
+		}
+		return err
+	}
 	return nil
 }
 

@@ -1,6 +1,7 @@
 package verifications
 
 import (
+	"strings"
 	"sync"
 	"time"
 
@@ -35,13 +36,35 @@ type ipRecord struct {
 	expiresAt time.Time
 }
 
-// RateLimiter provides in-memory rate limiting for verification code operations.
+// SharedCounter is implemented by the optional Redis-backed failure budget.
+// The boolean result reports whether shared state was available; callers fall
+// back to the local counter when it is false. Implementations must fail open
+// only in the availability sense: a transport error cannot be treated as a
+// successful authorization decision.
+type SharedCounter interface {
+	Allow(key string, limit int, window time.Duration) (allowed, available bool)
+	Incr(key string, window time.Duration) (available bool)
+	Delete(key string) (available bool)
+}
+
+// RateLimiter provides verification-code failure limiting. The local maps are
+// always maintained as a fallback; a healthy SharedCounter makes the same
+// recipient/IP budget visible across backend instances.
 type RateLimiter struct {
 	mu       sync.RWMutex
 	attempts map[string]*attemptRecord // key: "type:recipient"
 	ips      map[string]*ipRecord      // key: IP address
 	stopCh   chan struct{}
 	clock    func() time.Time
+	shared   SharedCounter
+}
+
+// EnableSharedCounter attaches the production Redis budget. Nil keeps the
+// single-process behavior for tests and embedded deployments.
+func (r *RateLimiter) EnableSharedCounter(counter SharedCounter) {
+	if r != nil {
+		r.shared = counter
+	}
 }
 
 // NewRateLimiter creates a new verification rate limiter and starts background cleanup.
@@ -58,8 +81,26 @@ func NewRateLimiter() *RateLimiter {
 
 // CheckAttempt checks whether a verification attempt is allowed for the given recipient.
 // Returns false if the recipient has exceeded the maximum number of failed attempts.
+func verificationAttemptKey(organizationID, verificationType, recipient string) string {
+	if organizationID = strings.TrimSpace(organizationID); organizationID != "" {
+		return organizationID + "|" + verificationType + ":" + recipient
+	}
+	// Empty organization retains the embedded/legacy single-tenant key.
+	return verificationType + ":" + recipient
+}
+
+// CheckAttempt preserves the legacy organization-agnostic budget.
 func (r *RateLimiter) CheckAttempt(verificationType, recipient string) bool {
-	key := verificationType + ":" + recipient
+	return r.CheckAttemptScoped("", verificationType, recipient)
+}
+
+func (r *RateLimiter) CheckAttemptScoped(organizationID, verificationType, recipient string) bool {
+	key := verificationAttemptKey(organizationID, verificationType, recipient)
+	if r.shared != nil {
+		if allowed, available := r.shared.Allow("attempt:"+key, MaxVerifyAttempts, verificationCodeTimeout); available {
+			return allowed
+		}
+	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
@@ -76,7 +117,14 @@ func (r *RateLimiter) CheckAttempt(verificationType, recipient string) bool {
 // RecordFailedAttempt records a failed verification attempt for the given recipient.
 // If the maximum number of failed attempts is reached, subsequent attempts will be blocked.
 func (r *RateLimiter) RecordFailedAttempt(verificationType, recipient string) {
-	key := verificationType + ":" + recipient
+	r.RecordFailedAttemptScoped("", verificationType, recipient)
+}
+
+func (r *RateLimiter) RecordFailedAttemptScoped(organizationID, verificationType, recipient string) {
+	key := verificationAttemptKey(organizationID, verificationType, recipient)
+	if r.shared != nil {
+		r.shared.Incr("attempt:"+key, verificationCodeTimeout)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -94,7 +142,14 @@ func (r *RateLimiter) RecordFailedAttempt(verificationType, recipient string) {
 
 // ResetAttempts clears the failed attempt counter for a recipient after a successful verification.
 func (r *RateLimiter) ResetAttempts(verificationType, recipient string) {
-	key := verificationType + ":" + recipient
+	r.ResetAttemptsScoped("", verificationType, recipient)
+}
+
+func (r *RateLimiter) ResetAttemptsScoped(organizationID, verificationType, recipient string) {
+	key := verificationAttemptKey(organizationID, verificationType, recipient)
+	if r.shared != nil {
+		r.shared.Delete("attempt:" + key)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	delete(r.attempts, key)
@@ -105,6 +160,11 @@ func (r *RateLimiter) ResetAttempts(verificationType, recipient string) {
 func (r *RateLimiter) CheckIP(ip string) bool {
 	if ip == "" {
 		return true
+	}
+	if r.shared != nil {
+		if allowed, available := r.shared.Allow("ip:"+ip, MaxIPVerifyAttempts, ipRateLimitWindow); available {
+			return allowed
+		}
 	}
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -123,6 +183,9 @@ func (r *RateLimiter) CheckIP(ip string) bool {
 func (r *RateLimiter) RecordIPAttempt(ip string) {
 	if ip == "" {
 		return
+	}
+	if r.shared != nil {
+		r.shared.Incr("ip:"+ip, ipRateLimitWindow)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()

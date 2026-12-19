@@ -307,12 +307,27 @@ func normalizeGothType(s string) string {
 	return s
 }
 
-// SetHTTPClient sets a custom HTTP client on the Goth provider via reflection.
-func (p *GothProvider) SetHTTPClient(client *http.Client) {
-	idpClient := reflect.ValueOf(p.gothProv).Elem().FieldByName("HTTPClient")
-	if idpClient.IsValid() {
-		idpClient.Set(reflect.ValueOf(client))
+// SetHTTPClient sets the SSRF-guarded HTTP client on the Goth provider via
+// reflection. A missing or read-only field must fail closed: silently leaving
+// Goth's http.DefaultClient would bypass destination and redirect policy.
+func (p *GothProvider) SetHTTPClient(client *http.Client) error {
+	if client == nil {
+		return apperrors.NewInternal("goth provider HTTP client is required")
 	}
+	if typed, ok := p.gothProv.(*tiktok.Provider); ok {
+		typed.Client = client
+		return nil
+	}
+	providerValue := reflect.ValueOf(p.gothProv)
+	if !providerValue.IsValid() || providerValue.Kind() != reflect.Ptr || providerValue.IsNil() {
+		return apperrors.NewInternal("goth provider must be a non-nil pointer")
+	}
+	idpClient := providerValue.Elem().FieldByName("HTTPClient")
+	if !idpClient.IsValid() || !idpClient.CanSet() || idpClient.Type() != reflect.TypeOf((*http.Client)(nil)) {
+		return apperrors.NewInternalf("goth provider %T does not expose a settable HTTPClient", p.gothProv)
+	}
+	idpClient.Set(reflect.ValueOf(client))
+	return nil
 }
 
 // ensure GothProvider implements Provider interface at compile time

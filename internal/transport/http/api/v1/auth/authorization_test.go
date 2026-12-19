@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	apprebac "github.com/guliangiam/guliangiam/internal/app/rebac"
@@ -169,6 +170,8 @@ func TestIsTrulyPublicEndpoint(t *testing.T) {
 		{"invitation_verify", "/api/v1/invitations/verify", true},
 		{"system_health", "/api/v1/system/health", true},
 		{"payment_notify", "/api/v1/payments/notify/wechat", true},
+		{"payment_notify_route_pattern", "/api/v1/payments/notify/{providerType}", true},
+		{"payment_notify_deep_path_not_public", "/api/v1/payments/notify/stripe/extra", false},
 		// Auth 会话端点 — **不是** truly public，走 isAuthRequiringSession
 		{"auth_account_not_public", "/api/v1/auth/account", false},
 		{"auth_logout_not_public", "/api/v1/auth/logout", false},
@@ -599,6 +602,71 @@ func TestRequirePermission_PrivilegedSessionUsesPrivilegedPDP(t *testing.T) {
 	assert.Equal(t, 1, pdp.privilegedCalls)
 	assert.Zero(t, pdp.enforceCalls)
 	assert.Equal(t, []interface{}{"alice", "acme", "orders", "read"}, pdp.gotRvals)
+}
+
+type uploadTagPDP struct {
+	allowedObject string
+	gotObject     string
+}
+
+func (p *uploadTagPDP) ResolveEnforcerUUID(context.Context, string) (string, error) {
+	return "enforcer-1", nil
+}
+
+func (p *uploadTagPDP) Enforce(_ context.Context, _ string, _ string, rvals ...interface{}) (bool, error) {
+	if len(rvals) >= 4 {
+		p.gotObject, _ = rvals[2].(string)
+	}
+	return p.gotObject == p.allowedObject, nil
+}
+
+func TestAPIAuthorizationMiddlewareUploadTagSelectsBusinessPermission(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		tag           string
+		allowedObject string
+		wantStatus    int
+	}{
+		{name: "ticket editor allowed", tag: "ticket", allowedObject: "tickets", wantStatus: http.StatusNoContent},
+		{name: "generic resource grant does not cover ticket", tag: "ticket", allowedObject: "resources", wantStatus: http.StatusForbidden},
+		{name: "user editor allowed", tag: "id-card-front", allowedObject: "users", wantStatus: http.StatusNoContent},
+		{name: "unknown tag stays resources", tag: "other", allowedObject: "resources", wantStatus: http.StatusNoContent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pdp := &uploadTagPDP{allowedObject: tc.allowedObject}
+			handler := APIAuthorizationMiddleware(pdp, apprebac.NewEngine(nil), fixedNamespaceResolver(""))(
+				http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }),
+			)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/upload-resource?tag="+url.QueryEscape(tc.tag), nil)
+			req = req.WithContext(WithSessionContext(req.Context(), SessionContext{
+				UserID: "user-1", Username: "alice", OrganizationID: "org-1", OrganizationSlug: "acme",
+				AccessToken: "valid-test-token", Source: "header",
+			}))
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("status = %d, want %d, object=%s body=%s", rec.Code, tc.wantStatus, pdp.gotObject, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestUploadResourcePermissionUsesOwningBusiness(t *testing.T) {
+	for tag, want := range map[string][2]string{
+		"ticket":               {"tickets", "write"},
+		"id-card-front":        {"users", "write"},
+		"passport-photo":       {"users", "write"},
+		"driver-license-back":  {"users", "write"},
+		"product":              {"products", "write"},
+		"logo":                 {"resources", "write"},
+		"unknown-attacker-tag": {"resources", "write"},
+		"":                     {"resources", "write"},
+	} {
+		object, action := uploadResourcePermission(tag)
+		if object != want[0] || action != want[1] {
+			t.Fatalf("tag %q => %s:%s, want %s:%s", tag, object, action, want[0], want[1])
+		}
+	}
 }
 
 // OPEN-API-72：路由 Permission 必须归一化成 Casbin 策略使用的 (resource, CRUD act)，

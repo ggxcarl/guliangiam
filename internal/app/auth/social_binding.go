@@ -14,6 +14,7 @@ import (
 	providerdomain "github.com/guliangiam/guliangiam/internal/domain/providers"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/phonefmt"
 )
 
 // ensureProviderUsable applies the row-level kill switches: the enabled flag
@@ -66,6 +67,13 @@ func providerItemForApplication(application *applicationdomain.Application, prov
 	return nil
 }
 
+// providerItemSigninAllowed enforces an explicit application-level kill switch.
+// A missing item or a historical item without canSignIn keeps the legacy
+// behavior; only an explicit false denies the provider login.
+func providerItemSigninAllowed(item *applicationdomain.ProviderItem) bool {
+	return item == nil || !item.CanSignInSet || item.CanSignIn
+}
+
 // socialBindingRules returns the account-matching rules for a provider item.
 // A nil item or nil rule list keeps the historical email-only behaviour; an
 // explicitly empty list disables automatic account binding, as Casdoor does.
@@ -84,9 +92,10 @@ func socialBindingRules(item *applicationdomain.ProviderItem) []string {
 }
 
 // matchExistingSocialUser applies the provider item's binding rules in order.
-// Email is the historical default; Phone and Name are opt-in. The IdP adapters
-// do not expose verification flags today, so a match only requires the value to
-// be present — the same trust level the email binding already had.
+// Email is the historical default; Phone and Name are opt-in. An explicit
+// false verification claim skips that contact rule instead of linking to a
+// local account merely because the identifier matches. Unknown claims retain
+// the legacy trust level pending a separate security-default decision.
 func (s *Service) matchExistingSocialUser(ctx context.Context, tx appuow.UnitOfWork, organizationID string, userInfo *SocialUserInfo, item *applicationdomain.ProviderItem) (*userdomain.User, error) {
 	for _, rule := range socialBindingRules(item) {
 		var (
@@ -95,12 +104,12 @@ func (s *Service) matchExistingSocialUser(ctx context.Context, tx appuow.UnitOfW
 		)
 		switch rule {
 		case "email":
-			if strings.TrimSpace(userInfo.Email) == "" {
+			if strings.TrimSpace(userInfo.Email) == "" || !socialContactCanAutoLink(userInfo.EmailVerified) {
 				continue
 			}
 			user, err = s.matchUserByEmail(ctx, tx, organizationID, userInfo.Email)
 		case "phone":
-			if strings.TrimSpace(userInfo.Phone) == "" {
+			if strings.TrimSpace(userInfo.Phone) == "" || !socialContactCanAutoLink(userInfo.PhoneVerified) {
 				continue
 			}
 			user, err = s.matchUserByPhone(ctx, tx, organizationID, userInfo.Phone)
@@ -123,17 +132,46 @@ func (s *Service) matchExistingSocialUser(ctx context.Context, tx appuow.UnitOfW
 }
 
 func (s *Service) matchUserByPhone(ctx context.Context, tx appuow.UnitOfWork, organizationID, phone string) (*userdomain.User, error) {
-	users, _, err := tx.Users().List(ctx, userdomain.ListQuery{
-		OrganizationID: organizationID,
-		PageSize:       100,
-	})
+	phone = strings.TrimSpace(phone)
+	if phone == "" {
+		return nil, apperrors.NewInvalidArgument("empty phone")
+	}
+	usersRepo := tx.Users()
+	if locker, ok := usersRepo.(userdomain.ContactMutationLocker); ok {
+		if err := locker.LockContactMutations(ctx, organizationID); err != nil {
+			return nil, err
+		}
+	}
+	candidates := []string{phone}
+	if normalized, err := phonefmt.ToE164(phone, ""); err == nil && normalized != phone {
+		candidates = append(candidates, normalized)
+	}
+	count, err := usersRepo.CountLoginPhoneUsers(ctx, organizationID, candidates)
 	if err != nil {
 		return nil, err
 	}
-	phone = strings.TrimSpace(phone)
-	for _, user := range users {
-		if strings.TrimSpace(user.Profile.Phone) == phone {
-			return user, nil
+	if count > 1 {
+		return nil, apperrors.NewUnauthorized("social phone identity is ambiguous")
+	}
+	if count != 1 {
+		return nil, apperrors.NewNotFound("user not found by phone")
+	}
+
+	for _, candidate := range candidates {
+		users, _, listErr := usersRepo.List(ctx, userdomain.ListQuery{
+			OrganizationID: organizationID,
+			Page:           1,
+			PageSize:       2,
+			SearchField:    "phone",
+			SearchValue:    candidate,
+		})
+		if listErr != nil {
+			return nil, listErr
+		}
+		for _, user := range users {
+			if strings.TrimSpace(user.Profile.Phone) == candidate {
+				return user, nil
+			}
 		}
 	}
 	return nil, apperrors.NewNotFound("user not found by phone")

@@ -2,13 +2,16 @@ package auth
 
 import (
 	"context"
+	"crypto/x509"
 	"testing"
 	"time"
 
 	applicationdomain "github.com/guliangiam/guliangiam/internal/domain/applications"
 	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	platformcrypto "github.com/guliangiam/guliangiam/internal/platform/crypto"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/stretchr/testify/require"
 )
 
 // These tests pin 设计报告 14.24 (RFC 8693) as implemented for. The
@@ -69,6 +72,9 @@ func exchangeTestService(t *testing.T) (Service, *testTokenRepository) {
 				apps:       map[string]*applicationdomain.Application{caller.ID: caller, other.ID: other},
 				byClientID: map[string]*applicationdomain.Application{caller.ClientID: caller, other.ClientID: other},
 			},
+			userRepo: &loginTestUserRepository{users: map[string]*userdomain.User{
+				"user-1": {ID: "user-1", OrganizationID: "org-1", Username: "jane", Status: "active"},
+			}},
 		},
 		tokenRepo: tokenRepo,
 	}
@@ -104,6 +110,18 @@ func TestTokenExchange_RejectsForeignSubjectToken(t *testing.T) {
 	}
 }
 
+func TestTokenExchange_InactiveCallerIsRejectedBeforeSubjectValidation(t *testing.T) {
+	service, _ := exchangeTestService(t)
+	uow := service.UOW.(*serviceTestUnitOfWork)
+	uow.loginTestUnitOfWork.appRepo.byClientID[exchangeCallerClientID].Status = "inactive"
+
+	_, err := service.GetTokenExchangeToken(context.Background(), exchangeCommand(nil))
+	require.Error(t, err)
+	var protocolErr interface{ ProtocolCode() string }
+	require.ErrorAs(t, err, &protocolErr)
+	require.Equal(t, "invalid_grant", protocolErr.ProtocolCode())
+}
+
 func TestTokenExchange_RequiresClientAuthentication(t *testing.T) {
 	service, _ := exchangeTestService(t)
 
@@ -112,26 +130,108 @@ func TestTokenExchange_RequiresClientAuthentication(t *testing.T) {
 		"missing secret":          func(c *GetTokenExchangeCommand) { c.ClientSecret = "" },
 		"wrong secret":            func(c *GetTokenExchangeCommand) { c.ClientSecret = "nope" },
 		"unknown client_id":       func(c *GetTokenExchangeCommand) { c.ClientID = "no-such-client" },
-		"secret on public client": func(c *GetTokenExchangeCommand) { c.ClientSecret = "extra" },
+		"secret on public client": func(c *GetTokenExchangeCommand) { c.ClientID = exchangeOtherClientID; c.ClientSecret = "extra" },
 	}
 
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
 			command := exchangeCommand(mutate)
-			if name == "secret on public client" {
-				// Point at the confidential caller so "public" does not apply.
-				command.ClientID = exchangeCallerClientID
-			}
 			_, err := service.GetTokenExchangeToken(context.Background(), command)
-			if err == nil {
-				t.Fatal("expected the exchange to be refused")
-			}
-			appErr, ok := err.(*apperrors.Error)
-			if !ok || appErr.Code != apperrors.CodeUnauthorized {
-				t.Fatalf("error = %v, want unauthorized", err)
-			}
+			requireInvalidClient(t, err)
 		})
 	}
+}
+
+func TestTokenExchange_PrivateKeyJWTRequiresAndVerifiesAssertion(t *testing.T) {
+	service, tokenRepo := exchangeTestService(t)
+	key := testAssertionRSAKey(t)
+	const clientID = "private-key-client"
+	app := &applicationdomain.Application{
+		ID:                      "app-private-key",
+		OrganizationID:          "org-1",
+		Slug:                    "private-key",
+		ClientID:                clientID,
+		TokenEndpointAuthMethod: applicationdomain.TokenEndpointAuthMethodPrivateKeyJWT,
+	}
+	service.Clock = fakeClock{fixedTime: time.Date(2026, 10, 27, 8, 0, 0, 0, time.UTC)}
+	for _, token := range tokenRepo.tokensByHash {
+		token.ExpiresAt = service.Clock.Now().Add(time.Hour)
+	}
+	uow := service.UOW.(*serviceTestUnitOfWork)
+	uow.loginTestUnitOfWork.appRepo.apps[app.ID] = app
+	uow.loginTestUnitOfWork.appRepo.byClientID[clientID] = app
+	require.NoError(t, uow.loginTestUnitOfWork.appRepo.ReplaceClientJWKs(context.Background(), "org-1", app.ID,
+		[]*applicationdomain.ClientJWK{{
+			ID: "jwk-exchange", ApplicationID: app.ID, OrganizationID: "org-1",
+			Kid: testAppJWKKid, Alg: "RS256",
+			JWK: rsaPublicJWKJSON(t, key, testAppJWKKid, "RS256"),
+		}}, service.Clock.Now()))
+	service.ClientAssertionReplayStore = newMemoryAssertionReplayStore()
+
+	// Missing assertion: the old RequiresClientSecret gate let this through.
+	_, err := service.GetTokenExchangeToken(context.Background(), exchangeCommand(func(c *GetTokenExchangeCommand) {
+		c.ClientID = clientID
+		c.ClientSecret = ""
+		c.ClientAuthMethod = ""
+	}))
+	requireInvalidClient(t, err)
+
+	now := service.Clock.Now().UTC()
+	assertion := signClientAssertion(t, "RS256", testAppJWKKid,
+		assertionClaims(clientID, now.Add(2*time.Minute), map[string]any{"aud": "https://iam.example.com/api/v1/auth/tokens/token-exchange"}), key)
+	command := exchangeCommand(func(c *GetTokenExchangeCommand) {
+		c.ClientID = clientID
+		c.ClientSecret = ""
+		c.ClientAssertion = assertion
+		c.ClientAssertionType = ClientAssertionTypeJWT
+		c.TokenEndpointURL = "https://iam.example.com/api/v1/auth/tokens/token-exchange"
+	})
+	// Authentication must pass; the foreign subject is rejected later by the
+	// ownership predicate (403), proving the assertion gate did not swallow it.
+	_, err = service.GetTokenExchangeToken(context.Background(), command)
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, apperrors.CodeForbidden, appErr.Code)
+}
+
+func TestTokenExchange_MTLSRequiresCertificate(t *testing.T) {
+	service, tokenRepo := exchangeTestService(t)
+	service.Clock = fakeClock{fixedTime: time.Date(2026, 10, 27, 8, 0, 0, 0, time.UTC)}
+	for _, token := range tokenRepo.tokensByHash {
+		token.ExpiresAt = service.Clock.Now().Add(time.Hour)
+	}
+	pki := newMTLSTestPKI(t)
+	app := &applicationdomain.Application{
+		ID:                      "app-mtls-exchange",
+		OrganizationID:          "org-1",
+		Slug:                    "mtls-exchange",
+		ClientID:                "mtls-exchange-client",
+		TokenEndpointAuthMethod: applicationdomain.TokenEndpointAuthMethodTLSClientAuth,
+	}
+	uow := service.UOW.(*serviceTestUnitOfWork)
+	uow.loginTestUnitOfWork.appRepo.apps[app.ID] = app
+	uow.loginTestUnitOfWork.appRepo.byClientID[app.ClientID] = app
+	fakeAppClientCertificates = map[string][]*applicationdomain.ClientCertificate{}
+	fakeAppClientCertificates[fakeAppClientSecretKey(app.OrganizationID, app.ID)] = []*applicationdomain.ClientCertificate{
+		registeredCertificate(app.OrganizationID, applicationdomain.TokenEndpointAuthMethodTLSClientAuth, mustThumbprint(t, pki.leaf)),
+	}
+	service.TLSClientCAs = pki.roots
+
+	_, err := service.GetTokenExchangeToken(context.Background(), exchangeCommand(func(c *GetTokenExchangeCommand) {
+		c.ClientID = app.ClientID
+		c.ClientSecret = ""
+	}))
+	requireInvalidClient(t, err)
+
+	_, err = service.GetTokenExchangeToken(context.Background(), exchangeCommand(func(c *GetTokenExchangeCommand) {
+		c.ClientID = app.ClientID
+		c.ClientSecret = ""
+		c.PeerCertificates = []*x509.Certificate{pki.leaf}
+	}))
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, apperrors.CodeForbidden, appErr.Code,
+		"valid mTLS authentication must reach the subject ownership check")
 }
 
 func TestTokenExchange_RejectsUnvalidatedActorToken(t *testing.T) {

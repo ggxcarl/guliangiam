@@ -25,6 +25,7 @@ type UpdateUserCredentialsCommand struct {
 type UpdateUserCredentialsResult struct {
 	RotatedAccessKey    string
 	RotatedAccessSecret string
+	Revision            int64
 }
 
 // loadUserForCredentials keeps the request-tenant lookup when a tenant is
@@ -126,6 +127,7 @@ func (s *Service) UpdateUserCredentials(ctx context.Context, command UpdateUserC
 		user.Credentials = credentials
 		user.UpdatedAt = now
 		user.Revision++
+		returnResult.Revision = user.Revision
 
 		if err := persistUserForCredentials(ctx, tx, user, scopedOrganizationID); err != nil {
 			return err

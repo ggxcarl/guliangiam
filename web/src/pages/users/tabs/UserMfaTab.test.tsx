@@ -18,6 +18,23 @@ vi.mock("@/shared/api/iam/user", () => ({
 }));
 vi.mock("./WebAuthnCredentialsTab", () => ({ default: () => null }));
 
+// Step-up 弹窗内部会发起 begin/finish 网络请求；这里替换成可控的确认按钮，
+// 只验证 UserMfaTab 的编排：破坏性操作 → 弹窗 → 携带 challengeId 回调。
+vi.mock("@/shared/ui/StepUpConfirmModal", () => ({
+  StepUpConfirmModal: ({
+    open,
+    onConfirmed,
+  }: {
+    open: boolean;
+    onConfirmed: (challengeId: string) => void;
+  }) =>
+    open ? (
+      <button type="button" onClick={() => onConfirmed("challenge-test")}>
+        step-up-confirm
+      </button>
+    ) : null,
+}));
+
 function addMethodSpy() {
   return vi.fn<NonNullable<TabProps["onAddMfaMethod"]>>();
 }
@@ -133,14 +150,60 @@ describe("UserMfaTab 删除验证方式", () => {
 
     const setup = userEvent.setup();
     await setup.click(screen.getByRole("button", { name: "resource:user.deleteMfaMethod totp" }));
-    // 停用只是关开关；删除必须二次确认，避免误点把已绑定因子连同密钥一起摘掉。
+    // 停用只是关开关；删除必须先经过 Popconfirm 二次确认，再经过 step-up 重新认证。
     expect(updates).not.toHaveBeenCalled();
     const confirmButton = document.querySelector(
       ".ant-popconfirm-buttons .ant-btn-primary",
     ) as HTMLElement;
     await setup.click(confirmButton);
 
-    expect(updates).toHaveBeenCalledWith([
+    // Popconfirm 确认后只打开 step-up 弹窗，尚未提交替换。
+    expect(updates).not.toHaveBeenCalled();
+    await setup.click(await screen.findByRole("button", { name: "step-up-confirm" }));
+
+    // 一次性 challengeId 必须随替换请求回传，由后端在同一事务消费。
+    expect(updates).toHaveBeenCalledWith(
+      [{ methodType: "sms", enabled: true, displayName: undefined }],
+      "challenge-test",
+    );
+  });
+
+  it("gates disabling a verified factor behind step-up but allows re-enable directly", async () => {
+    const updates = vi.fn<TabProps["onUpdateMfaMethods"]>();
+    const user = userWithMethods([
+      { id: "m1", methodType: "totp", enabled: true, verified: true },
+      { id: "m2", methodType: "sms", enabled: false, verified: true },
+    ]);
+    render(
+      <UserMfaTab
+        user={user}
+        organizationMethods={[]}
+        onUpdateMfaMethods={updates}
+        onSetPreferredMfa={vi.fn<TabProps["onSetPreferredMfa"]>()}
+      />,
+      { wrapper: createTestWrapper() },
+    );
+
+    const setup = userEvent.setup();
+    const switches = screen.getAllByRole("switch");
+    expect(switches).toHaveLength(2);
+    // 第一行 TOTP 为开启状态：关闭已验证因子属于破坏性变更，必须 step-up。
+    await setup.click(switches[0]);
+    expect(updates).not.toHaveBeenCalled();
+    await setup.click(await screen.findByRole("button", { name: "step-up-confirm" }));
+    // 全量替换语义：未操作的 SMS 行保留其原始 enabled=false。
+    expect(updates).toHaveBeenLastCalledWith(
+      [
+        { methodType: "totp", enabled: false, displayName: undefined },
+        { methodType: "sms", enabled: false, displayName: undefined },
+      ],
+      "challenge-test",
+    );
+
+    // 第二行 SMS 当前关闭：重新启用不是破坏性变更，直接提交且不带 challenge。
+    await setup.click(switches[1]);
+    expect(updates).toHaveBeenLastCalledWith([
+      { methodType: "totp", enabled: true, displayName: undefined },
       { methodType: "sms", enabled: true, displayName: undefined },
     ]);
   });

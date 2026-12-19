@@ -193,8 +193,7 @@ func (s *Service) createUserWriteBack(orgID string) domain.UserWriteBackFunc {
 		}
 		if err == nil && existing != nil {
 			existing.Profile.DisplayName = displayName
-			existing.Profile.Email = email
-			existing.Profile.Phone = phone
+			existing.Profile.ApplyProvisionedContacts(email, phone)
 			existing.Profile.FirstName = firstName
 			existing.Profile.LastName = lastName
 			if err := s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
@@ -242,8 +241,7 @@ func (s *Service) createUserWriteBack(orgID string) domain.UserWriteBackFunc {
 			}
 			if err == nil && existing != nil {
 				existing.Profile.DisplayName = displayName
-				existing.Profile.Email = email
-				existing.Profile.Phone = phone
+				existing.Profile.ApplyProvisionedContacts(email, phone)
 				existing.Profile.FirstName = firstName
 				existing.Profile.LastName = lastName
 				if err := s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {

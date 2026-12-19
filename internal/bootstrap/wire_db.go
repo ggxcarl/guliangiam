@@ -24,10 +24,9 @@ import (
 func wireDeps(pool *pgxpool.Pool, mysqlDB *sql.DB, driver, dialectHint string, sessionCache cache.SessionCache) (appuow.UnitOfWork, error) {
 	// ── DB Driver selection ────────────────────────────────────────────────────
 	// DB_DRIVER env 选择存储后端。默认 "pgx"（PostgreSQL via pgxpool）。
-	// "mysql" 使用 MySQL 8.4+ (go-sql-driver/mysql) — 目前仅 ReBAC 模块支持，
-	// 其他模块会在构造 unitOfWork 时 panic（严格失败，不静默降级）。
-	//
-	// 未来：逐个模块补 MySQL 存储层 → mysqluow.New(mysqlDB) 完整替代。
+	// "mysql" 使用 MySQL 8.4+ (go-sql-driver/mysql) 与 mysqluow 镜像实现。
+	// 未实现的平台管理/跨租户能力返回明确 unavailable；各业务链路是否达到
+	// 可部署标准以 ADR-023、OPEN-API-105/106 和真实 MySQL 验证证据为准。
 	slog.Info("db driver selected",
 		"requested", config.DBdriver(),
 		"active", driver,

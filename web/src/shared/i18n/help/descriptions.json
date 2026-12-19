@@ -755,9 +755,9 @@
     "zh-TW": "帳號目前生命週期狀態。停用、鎖定或待驗證狀態可能限制登入；可執行的狀態遷移取決於認證流程和組織政策。"
   },
   "users.isAdmin": {
-    "en": "Grant organization administrator privileges. Administrators can manage users and configuration and may bypass ordinary role checks; enable only for trusted identities.",
-    "zh-CN": "是否授予组织管理员权限。管理员可管理用户和配置，并可能绕过常规角色权限检查；仅应对可信身份开启。",
-    "zh-TW": "是否授予組織管理員權限。管理員可管理使用者和設定，並可能繞過一般角色權限檢查；僅應對可信身分開啟。"
+    "en": "Legacy organization administrator flag. It expands the console permission projection and some compatibility flows, but API authorization still follows trusted tenant scope and effective policies. Changing it requires users:admin; self-revocation and removal of the last active administrator are rejected.",
+    "zh-CN": "历史兼容的组织管理员标志。它会扩大控制台权限投影并影响部分兼容流程，但 API 授权仍以可信租户范围和有效策略为准。修改该标志需要 users:admin；禁止自我降权，也不能移除最后一个活跃管理员。",
+    "zh-TW": "歷史相容的組織管理員標誌。它會擴大主控台權限投影並影響部分相容流程，但 API 授權仍以可信租戶範圍和有效政策為準。修改該標誌需要 users:admin；禁止自我降權，也不能移除最後一個活躍管理員。"
   },
   "users.organizationId": {
     "en": "Organization that owns this user and defines the tenant boundary. The available organizations and whether ownership can be changed depend on your administrator scope and the current page.",

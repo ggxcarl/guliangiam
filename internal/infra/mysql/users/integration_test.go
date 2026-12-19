@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -54,6 +55,220 @@ func cleanupIntegrationOrg(t *testing.T, db *sql.DB, orgID string) {
 	require.NoError(t, err)
 	_, err = db.Exec("DELETE FROM `organizations` WHERE id = ?", orgID)
 	require.NoError(t, err)
+}
+
+func TestCreateUserPersistsIdentitiesAtomically_RealMySQL(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx := context.Background()
+	var database string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database))
+	if database == "guliangiam" || (!strings.Contains(database, "verify") && !strings.Contains(database, "integration")) {
+		t.Fatalf("refusing non-isolated database %q; use a dedicated *_verify or *_integration database", database)
+	}
+
+	orgID := uuid.NewString()
+	_, err := db.ExecContext(ctx, `INSERT INTO organizations (id, slug, display_name, status) VALUES (?, ?, 'Identity Atomicity Verify', 'active')`, orgID, "identity-"+orgID[:8])
+	require.NoError(t, err)
+	t.Cleanup(func() { cleanupIntegrationOrg(t, db, orgID) })
+
+	providerID := uuid.NewString()
+	subject := "external-" + uuid.NewString()[:12]
+	firstUserID := uuid.NewString()
+	now := time.Now().UTC()
+	repo := NewRepository(db)
+	first := &domain.User{
+		ID: firstUserID, OrganizationID: orgID, Username: "identity-" + firstUserID[:8],
+		UserType: "normal", Status: "active", CreatedAt: now, UpdatedAt: now, Revision: 1,
+		Profile: domain.UserProfile{UserID: firstUserID, Email: "first-" + firstUserID[:8] + "@example.test", Properties: map[string]any{}},
+		Identities: []domain.UserIdentity{{
+			ProviderID: providerID, IdentityType: "social", Subject: subject,
+			ProfileSnapshot: map[string]any{},
+		}},
+	}
+	require.NoError(t, repo.Create(ctx, first))
+	require.Equal(t, firstUserID, first.Identities[0].UserID)
+	require.NotEmpty(t, first.Identities[0].ID)
+	require.False(t, first.Identities[0].LinkedAt.IsZero())
+	var identityCount int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_identities WHERE user_id = ?`, firstUserID).Scan(&identityCount))
+	require.Equal(t, 1, identityCount)
+
+	secondUserID := uuid.NewString()
+	second := &domain.User{
+		ID: secondUserID, OrganizationID: orgID, Username: "identity-" + secondUserID[:8],
+		UserType: "normal", Status: "active", CreatedAt: now, UpdatedAt: now, Revision: 1,
+		Profile: domain.UserProfile{UserID: secondUserID, Email: "second-" + secondUserID[:8] + "@example.test", Properties: map[string]any{}},
+		Identities: []domain.UserIdentity{{
+			ProviderID: providerID, IdentityType: "social", Subject: subject,
+			ProfileSnapshot: map[string]any{},
+		}},
+	}
+	err = repo.Create(ctx, second)
+	require.Error(t, err, "duplicate provider subject must reject the whole aggregate")
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, apperrors.CodeConflict, appErr.Code)
+	require.Equal(t, "identity_conflict", appErr.Meta["reason"])
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM users WHERE id = ?`, secondUserID).Scan(&identityCount))
+	require.Zero(t, identityCount, "user row must roll back when its identity insert fails")
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT COUNT(*) FROM user_profiles WHERE user_id = ?`, secondUserID).Scan(&identityCount))
+	require.Zero(t, identityCount, "profile row must roll back with the failed identity")
+
+	duplicateUsernameID := uuid.NewString()
+	err = repo.Create(ctx, &domain.User{
+		ID: duplicateUsernameID, OrganizationID: orgID, Username: first.Username,
+		UserType: "normal", Status: "active", CreatedAt: now, UpdatedAt: now, Revision: 1,
+		Profile: domain.UserProfile{UserID: duplicateUsernameID, Email: "third-" + duplicateUsernameID[:8] + "@example.test", Properties: map[string]any{}},
+	})
+	require.Error(t, err)
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, apperrors.CodeConflict, appErr.Code)
+	require.Equal(t, "username_conflict", appErr.Meta["reason"])
+	require.NotContains(t, appErr.Message, "uq_users_org_username_active")
+}
+
+func TestCreateSoftDeletedUserPersistsDeletedAt_RealMySQL(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx := context.Background()
+	var database string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database))
+	require.Contains(t, database, "verify", "refusing non-isolated database %q", database)
+	orgID := insertIntegrationOrg(t, db)
+	t.Cleanup(func() { cleanupIntegrationOrg(t, db, orgID) })
+
+	userID := uuid.NewString()
+	now := time.Now().UTC()
+	repo := NewRepository(db)
+	require.NoError(t, repo.Create(ctx, &domain.User{
+		ID: userID, OrganizationID: orgID, Username: "deleted-" + userID[:8],
+		UserType: "normal", Status: "active", IsDeleted: true, IsForbidden: true,
+		DeletedAt: &now, CreatedAt: now, UpdatedAt: now, Revision: 1,
+		Profile: domain.UserProfile{UserID: userID, Properties: map[string]any{}},
+	}))
+	var deletedAt *time.Time
+	var isDeleted bool
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT deleted_at, is_deleted FROM users WHERE id = ?`, userID).Scan(&deletedAt, &isDeleted))
+	require.NotNil(t, deletedAt)
+	require.True(t, isDeleted)
+	_, err := repo.GetByIDForOrganization(ctx, userID, orgID)
+	require.Error(t, err)
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, apperrors.CodeNotFound, appErr.Code)
+}
+
+func TestIntegration_LegacyProfileValuesRoundTrip(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx := context.Background()
+	var database string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database))
+	if database == "guliangiam" || (!strings.Contains(database, "verify") && !strings.Contains(database, "integration")) {
+		t.Fatalf("refusing non-isolated database %q; use a dedicated *_verify or *_integration database", database)
+	}
+
+	orgID := insertIntegrationOrg(t, db)
+	t.Cleanup(func() { cleanupIntegrationOrg(t, db, orgID) })
+	userID := uuid.NewString()
+	_, err := db.ExecContext(ctx,
+		"INSERT INTO `users` (id, organization_id, username) VALUES (?, ?, ?)",
+		userID, orgID, "legacy-"+userID[:8])
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, `INSERT INTO user_profiles
+		(user_id, display_name, country_code, birthday, bio, properties)
+		VALUES (?, 'Legacy User', '+86', '1988-02-29', 'before', JSON_OBJECT())`, userID)
+	require.NoError(t, err)
+
+	repo := NewRepository(db)
+	before, err := repo.GetByIDForOrganization(ctx, userID, orgID)
+	require.NoError(t, err)
+	require.Equal(t, "+86", before.Profile.CountryCode)
+	require.Equal(t, "1988-02-29", before.Profile.Birthday)
+
+	before.Profile.Bio = "after unrelated edit"
+	require.NoError(t, repo.UpdateProfile(ctx, &before.Profile))
+	after, err := repo.GetByIDForOrganization(ctx, userID, orgID)
+	require.NoError(t, err)
+	require.Equal(t, "+86", after.Profile.CountryCode, "unchanged legacy country must survive a full profile update")
+	require.Equal(t, "1988-02-29", after.Profile.Birthday, "valid historical DATE must round-trip exactly")
+	require.Equal(t, "after unrelated edit", after.Profile.Bio)
+}
+
+func TestIntegration_ContactVerificationGuardsCurrentRecipient(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx := context.Background()
+	var database string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database))
+	if database == "guliangiam" || (!strings.Contains(database, "verify") && !strings.Contains(database, "integration")) {
+		t.Fatalf("refusing non-isolated database %q; use a dedicated *_verify or *_integration database", database)
+	}
+
+	orgID, userID := uuid.NewString(), uuid.NewString()
+	email := "Contact-" + userID[:8] + "@Example.test"
+	phone := "+86139" + userID[:8]
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, "INSERT INTO `organizations` (id, slug, display_name, status) VALUES (?, ?, ?, 'active')", orgID, "contact-"+userID[:8], "Contact Verify")
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, "INSERT INTO `users` (id, organization_id, username) VALUES (?, ?, ?)", userID, orgID, "contact-"+userID[:8])
+	require.NoError(t, err)
+	_, err = tx.ExecContext(ctx, "INSERT INTO `user_profiles` (user_id, email, email_verified, phone, phone_verified) VALUES (?, ?, FALSE, ?, TRUE)", userID, email, phone)
+	require.NoError(t, err)
+
+	repo := NewRepository(tx)
+	require.NoError(t, repo.MarkContactVerifiedForOrganization(ctx, userID, orgID, "email", strings.ToLower(email)))
+	var emailVerified, phoneVerified bool
+	require.NoError(t, tx.QueryRowContext(ctx, "SELECT email_verified, phone_verified FROM `user_profiles` WHERE user_id = ?", userID).Scan(&emailVerified, &phoneVerified))
+	require.True(t, emailVerified)
+	require.True(t, phoneVerified)
+
+	// Repeating the same already-verified update affects zero rows in MySQL;
+	// the guarded lookup must still treat it as success.
+	require.NoError(t, repo.MarkContactVerifiedForOrganization(ctx, userID, orgID, "email", strings.ToLower(email)))
+
+	err = repo.MarkContactVerifiedForOrganization(ctx, userID, orgID, "email", "stale-"+email)
+	var appErr *apperrors.Error
+	require.True(t, errors.As(err, &appErr))
+	require.Equal(t, apperrors.CodeNotFound, appErr.Code)
+	err = repo.MarkContactVerifiedForOrganization(ctx, userID, uuid.NewString(), "email", email)
+	require.True(t, errors.As(err, &appErr))
+	require.Equal(t, apperrors.CodeNotFound, appErr.Code)
+}
+
+func TestIntegration_ListOrganizationFilterIsExact(t *testing.T) {
+	db := openIntegrationDB(t)
+	ctx := context.Background()
+	var database string
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&database))
+	if database == "guliangiam" || (!strings.Contains(database, "verify") && !strings.Contains(database, "integration")) {
+		t.Fatalf("refusing non-isolated database %q; use a dedicated *_verify or *_integration database", database)
+	}
+
+	orgA := insertIntegrationOrg(t, db)
+	t.Cleanup(func() { cleanupIntegrationOrg(t, db, orgA) })
+	orgB := insertIntegrationOrg(t, db)
+	t.Cleanup(func() { cleanupIntegrationOrg(t, db, orgB) })
+	for i, orgID := range []string{orgA, orgA, orgB} {
+		userID := uuid.NewString()
+		_, err := db.ExecContext(ctx,
+			"INSERT INTO `users` (id, organization_id, username) VALUES (?, ?, ?)",
+			userID, orgID, "scope-"+userID[:8]+"-"+string(rune('a'+i)))
+		require.NoError(t, err)
+	}
+
+	repo := NewRepository(db)
+	listA, totalA, err := repo.List(ctx, domain.ListQuery{OrganizationID: orgA, Page: 1, PageSize: 50})
+	require.NoError(t, err)
+	require.Equal(t, int64(2), totalA)
+	require.Len(t, listA, 2)
+	for _, user := range listA {
+		require.Equal(t, orgA, user.OrganizationID)
+	}
+	listB, totalB, err := repo.List(ctx, domain.ListQuery{OrganizationID: orgB, Page: 1, PageSize: 50})
+	require.NoError(t, err)
+	require.Equal(t, int64(1), totalB)
+	require.Len(t, listB, 1)
+	require.Equal(t, orgB, listB[0].OrganizationID)
 }
 
 func TestIntegration_UsersAggregateRoundTrip(t *testing.T) {
@@ -185,6 +400,18 @@ func TestIntegration_UsersAggregateRoundTrip(t *testing.T) {
 
 	require.NoError(t, Preflight(ctx, db))
 	require.NoError(t, PreflightWrite(ctx, db, userID))
+
+	live, err := repo.GetLivenessByIDForOrganization(ctx, userID, orgID)
+	require.NoError(t, err)
+	require.True(t, live.CanLogin())
+	_, err = db.Exec("UPDATE `users` SET status = 'locked' WHERE id = ?", userID)
+	require.NoError(t, err)
+	live, err = repo.GetLivenessByIDForOrganization(ctx, userID, orgID)
+	require.NoError(t, err)
+	require.Equal(t, "locked", live.Status)
+	require.False(t, live.CanLogin())
+	_, err = repo.GetLivenessByIDForOrganization(ctx, userID, uuid.NewString())
+	require.Error(t, err)
 
 	require.NoError(t, repo.Delete(ctx, userID, orgID))
 	_, err = repo.GetByID(ctx, userID)

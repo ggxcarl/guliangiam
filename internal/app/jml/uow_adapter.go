@@ -90,7 +90,7 @@ func SafeUserPayload(u *usersdomain.User) []byte {
 		"username":        u.Username,
 		"organization_id": u.OrganizationID,
 		"external_id":     u.ExternalID,
-		"active":          !u.IsForbidden,
+		"active":          u.CanLogin(),
 	})
 	if err != nil {
 		return nil
@@ -164,6 +164,31 @@ func (a outboxEnqueueAdapter) Insert(ctx context.Context, item *platformoutbox.O
 		MaxAttempts:    item.MaxAttempts,
 		AvailableAt:    item.AvailableAt,
 	})
+}
+
+// RevokeUserAccessWithoutLeaver is the no-JML fallback for directory and
+// management write paths: every session, refresh token and access token for
+// the user is revoked inside the caller's transaction. Nil repositories mean
+// the composed UoW/test fixture does not expose the capability; production
+// PostgreSQL/MySQL UoWs always wire both. Request-path liveness checks remain
+// the second line of defence for deployments lacking eager revocation.
+func RevokeUserAccessWithoutLeaver(ctx context.Context, tx appuow.UnitOfWork, userID string, now time.Time) error {
+	sessions := tx.Sessions()
+	if sessions != nil {
+		if _, err := sessions.RevokeByUserExcept(ctx, userID, "", now); err != nil {
+			return err
+		}
+	}
+	tokens := tx.Tokens()
+	if tokens != nil {
+		if _, err := tokens.RevokeRefreshByUser(ctx, userID, now); err != nil {
+			return err
+		}
+		if _, err := tokens.RevokeByQuery(ctx, tokensdomain.RevokeQuery{UserID: userID}, now); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 type sessionRevokerAdapter struct {

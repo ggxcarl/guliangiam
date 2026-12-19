@@ -295,8 +295,14 @@ func TestVerifyLoginMfaWithEmailPasscode(t *testing.T) {
 	}()
 
 	called := false
-	verifyEmailCode = func(ctx context.Context, dest string, passcode string) error {
+	verifyEmailCode = func(ctx context.Context, organizationID, dest, passcode, purpose, applicationID string) error {
 		called = true
+		if purpose != verificationsdomain.PurposeMFA {
+			t.Fatalf("verifyEmailCode purpose = %q, want mfa", purpose)
+		}
+		if organizationID != "" {
+			t.Fatalf("verifyEmailCode organizationID = %q, want empty without organization", organizationID)
+		}
 		if dest != "jane@example.com" {
 			t.Fatalf("verifyEmailCode dest = %q, want %q", dest, "jane@example.com")
 		}
@@ -318,7 +324,8 @@ func TestVerifyLoginMfaWithEmailPasscode(t *testing.T) {
 
 	command := LoginCommand{MfaType: "email", Passcode: "123456"}
 	now := time.Date(2026, 3, 25, 12, 0, 0, 0, time.UTC)
-	result, err := verifyLoginMfa(context.Background(), nil, command, nil, user, nil, enabledVerifiedMfaMethods(user), now, nil)
+	tx := newTestUow(newTestOrg(), user, newTestApp())
+	result, err := verifyLoginMfa(context.Background(), tx, command, nil, user, nil, enabledVerifiedMfaMethods(user), now, nil)
 	if err != nil {
 		t.Fatalf("verifyLoginMfa() error = %v", err)
 	}
@@ -340,8 +347,14 @@ func TestVerifyLoginMfaWithSmsPasscode(t *testing.T) {
 	}()
 
 	called := false
-	verifySmsCode = func(ctx context.Context, phone string, countryCode string, passcode string) error {
+	verifySmsCode = func(ctx context.Context, organizationID, phone, countryCode, passcode, purpose, applicationID string) error {
 		called = true
+		if purpose != verificationsdomain.PurposeMFA {
+			t.Fatalf("verifySmsCode purpose = %q, want mfa", purpose)
+		}
+		if organizationID != "" {
+			t.Fatalf("verifySmsCode organizationID = %q, want empty without organization", organizationID)
+		}
 		if phone != "13800138000" {
 			t.Fatalf("verifySmsCode phone = %q, want %q", phone, "13800138000")
 		}
@@ -366,7 +379,8 @@ func TestVerifyLoginMfaWithSmsPasscode(t *testing.T) {
 
 	command := LoginCommand{MfaType: "sms", Passcode: "654321"}
 	now := time.Date(2026, 3, 25, 12, 0, 0, 0, time.UTC)
-	result, err := verifyLoginMfa(context.Background(), nil, command, nil, user, nil, enabledVerifiedMfaMethods(user), now, nil)
+	tx := newTestUow(newTestOrg(), user, newTestApp())
+	result, err := verifyLoginMfa(context.Background(), tx, command, nil, user, nil, enabledVerifiedMfaMethods(user), now, nil)
 	if err != nil {
 		t.Fatalf("verifyLoginMfa() error = %v", err)
 	}
@@ -411,7 +425,8 @@ func TestVerifyLoginMfaRequiresRadiusProof(t *testing.T) {
 
 	command := LoginCommand{MfaType: "radius", Passcode: "radius-pass"}
 	now := time.Date(2026, 3, 25, 12, 0, 0, 0, time.UTC)
-	result, err := verifyLoginMfa(context.Background(), nil, command, nil, user, nil, enabledVerifiedMfaMethods(user), now, nil)
+	tx := newTestUow(newTestOrg(), user, newTestApp())
+	result, err := verifyLoginMfa(context.Background(), tx, command, nil, user, nil, enabledVerifiedMfaMethods(user), now, nil)
 	if err == nil || apperrors.FromError(err).Code != apperrors.CodeUnauthorized {
 		t.Fatalf("verifyLoginMfa() error = %v, want unauthorized missing proof", err)
 	}

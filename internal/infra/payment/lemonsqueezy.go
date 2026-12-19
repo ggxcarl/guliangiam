@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"time"
@@ -13,6 +12,7 @@ import (
 	ssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 // LemonSqueezyGateway implements PaymentGateway for LemonSqueezy.
@@ -113,7 +113,7 @@ func (g *LemonSqueezyGateway) CreatePayment(ctx context.Context, orderID string,
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxPaymentResponseBodyBytes)
 	if err != nil {
 		return nil, newTransportErrorf(err, "lemonsqueezy: read response")
 	}
@@ -153,7 +153,7 @@ func (g *LemonSqueezyGateway) QueryPayment(ctx context.Context, outTradeNo strin
 		return &PaymentStatusResult{TradeNo: outTradeNo, Status: statusPending}, nil
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxPaymentResponseBodyBytes)
 	if err != nil {
 		return nil, newTransportErrorf(err, "lemonsqueezy: read response")
 	}

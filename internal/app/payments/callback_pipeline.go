@@ -144,6 +144,7 @@ func (p *CallbackPipeline) Process(ctx context.Context, channel string, payload 
 	}
 
 	// 状态机推进
+	fromState := payment.State
 	advanced, advanceErr := advancePaymentFromEvent(payment, event)
 	if advanceErr != nil {
 		p.markFailed(ctx, receipt, fmt.Sprintf("advance payment: %v", advanceErr))
@@ -152,15 +153,23 @@ func (p *CallbackPipeline) Process(ctx context.Context, channel string, payload 
 
 	if advanced {
 		// BE-C-08: the state advance must be persisted, not just mutated in
-		// memory — an Accepted receipt over a still-`created` payment row is a
-		// lost settlement. The payment write lands before the receipt flips to
-		// accepted; a retry of the same payload is a no-op on the payment and
-		// converges the receipt, so the ordering is crash-safe.
+		// memory. The conditional FROM-state predicate prevents a late
+		// callback from overwriting a newer terminal/refund state. A duplicate
+		// callback after another worker won the race converges without a
+		// second payment transition.
 		payment.UpdatedAt = p.Clock.Now()
 		payment.Revision++
-		if err := p.Payments.Update(ctx, payment); err != nil {
+		changed, err := p.Payments.TransitionStateFrom(ctx, payment, fromState)
+		if err != nil {
 			p.markFailed(ctx, receipt, fmt.Sprintf("persist payment advance: %v", err))
 			return receipt.ID, false, apperrors.WrapInternalf(err, "persist payment state advance")
+		}
+		if !changed {
+			if err := receipt.TransitionTo(domain.ReceiptStateDuplicated); err != nil {
+				return receipt.ID, false, apperrors.WrapInternalf(err, "transition duplicate callback receipt")
+			}
+			receipt.UpdatedAt = p.Clock.Now()
+			return receipt.ID, false, p.Receipts.Update(ctx, receipt)
 		}
 		if err := receipt.TransitionTo(domain.ReceiptStateAccepted); err != nil {
 			return receipt.ID, true, apperrors.WrapInternalf(err, "transition receipt to accepted")

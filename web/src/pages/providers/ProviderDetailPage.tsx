@@ -1,15 +1,34 @@
-import { useEffect, useMemo, useState } from "react";
-import { Alert, Button, Form, Input, Popconfirm, Select, Skeleton, Switch } from "antd";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Alert, Button, Form, Input, Popconfirm, Radio, Select, Skeleton, Switch } from "antd";
 import { useTranslation } from "react-i18next";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ResourceFormPage, FORM_ITEM_FULL_WIDTH_CLASS } from "@/shared/ui/ResourceFormPage";
-import { PermissionGuard } from "@/shared/ui/PermissionGuard";
+import { PermissionDeniedResult, PermissionGuard } from "@/shared/ui/PermissionGuard";
 import { NotFoundResult, QueryErrorResult } from "@/shared/ui/QueryErrorResult";
 import { DynamicProviderFields } from "@/shared/ui/ProviderFields";
 import { HttpHeaderTable } from "@/shared/ui/HttpHeaderTable";
 import { FormSection } from "@/shared/ui/FormSection";
 import { TestConnectionButton } from "@/shared/ui/TestConnectionButton";
 import { CaptchaTestModal } from "./CaptchaTestModal";
+import { NotificationProviderChannelFields } from "@/pages/notification-providers/NotificationProviderChannelFields";
+import {
+  FACE_ID_CREATE_TYPES,
+  FaceIdProviderCreateFields,
+} from "@/pages/face-id-providers/FaceIdProviderCreateFields";
+import {
+  buildProviderCategoryReset,
+  providerCreateDraftScope,
+  providerCreateTitleKey,
+} from "./provider-create-state";
+import {
+  canCreateAnyProvider,
+  canCreateProviderCategory,
+  canCreateUnifiedProvider,
+  firstPermittedCreateCategory,
+  resolveProviderCreatePermission,
+} from "./provider-source-access";
+import { usePermissions } from "@/shared/hooks/usePermissions";
+import { notificationProviderTypeOptions } from "@/shared/constants/enums";
 import { UserMappingFields } from "@/shared/ui/UserMappingFields";
 import { ProviderCategoryBadge } from "@/shared/ui/ProviderCategoryBadge";
 import { ProviderIcon } from "@/shared/ui/ProviderIcon";
@@ -18,7 +37,6 @@ import type { SectionNavItem } from "@/features/section-nav/types";
 import {
   isAuthSwitchApplicable,
   isManagedProviderKind,
-  PROVIDER_CONSOLE_REDIRECTS,
   useProviderCategories,
   type ProviderAuthSwitchName,
 } from "@/shared/hooks/useProviderCategories";
@@ -47,56 +65,29 @@ const AUTH_SWITCH_PRESERVED_FIELDS = [
   "cert",
 ] as const;
 
-/**
- * 跨类别共享的配置列。切换 category 时这些列对旧类别可能仍有残值，而新类别
- * 不再渲染对应控件（无 Form.Item），残值会随 getFieldsValue(true) 进入 PATCH，
- * 把上一类别的配置错误地写入新类别。切换时统一清空，实现 category 白名单裁剪。
- */
-const CATEGORY_CONFIG_FIELDS = [
-  "subType",
-  "method",
-  "clientId",
-  "clientSecret",
-  "clientId2",
-  "clientSecret2",
-  "authUrl",
-  "tokenUrl",
-  "userInfoUrl",
-  "callbackUrl",
-  "signingAlg",
-  "idpEntityId",
-  "ssoUrl",
-  "sloUrl",
-  "metadata",
-  "issuerUrl",
-  "region",
-  "host",
-  "databaseType",
-  "template",
-  "customApi",
-  "customHeader",
-  "customBody",
-  "admin",
-  "password",
-  "appId",
-  "agentId",
-  "contentType",
-  "sender",
-  "receiver",
-  "providerUrl",
-  "userMapping",
-  "idvSceneId",
-] as const;
-
 export default function ProviderDetailPage() {
   const { providerId = "new" } = useParams();
   const isNewProvider = providerId === "new";
+  const [searchParams] = useSearchParams();
+  const category = searchParams.get("category");
+  const source = searchParams.get("source");
+  const { hasAction, hasResource, isLoading: permissionsLoading } = usePermissions();
+  const canCreateAny = canCreateAnyProvider({ hasAction, hasResource });
+  const permission = isNewProvider
+    ? resolveProviderCreatePermission(category, source)
+    : { action: "provider:read", resource: "providers" };
 
-  // 新建同样是写操作：只读权限不能创建，否则会出现「列表看不到入口、URL 直连可写」的绕过。
+  // New dedicated rows may only be written through their own source guard.
+  // The content component re-checks after category/source changes as defense
+  // in depth; no mutation or create endpoint is reachable from a denied view.
+  if (isNewProvider && category === null && !permissionsLoading && !canCreateAny) {
+    return <PermissionDeniedResult />;
+  }
+
   return (
     <PermissionGuard
-      action={isNewProvider ? "provider:write" : "provider:read"}
-      resource="providers"
+      action={isNewProvider && category === null ? undefined : permission.action}
+      resource={isNewProvider && category === null ? undefined : permission.resource}
     >
       <ProviderDetailContent />
     </PermissionGuard>
@@ -111,36 +102,130 @@ function ProviderDetailContent() {
   const [searchParams] = useSearchParams();
   const [form] = Form.useForm<ProviderFormValues>();
   const [captchaTestOpen, setCaptchaTestOpen] = useState(false);
+  const { hasAction, hasResource, isLoading: permissionsLoading } = usePermissions();
+  const permissionChecker = useMemo(() => ({ hasAction, hasResource }), [hasAction, hasResource]);
+  const initializedCreateSearch = useRef<string | null>(null);
 
-  const watchedCategory = Form.useWatch("category", form) ?? "OAuth";
+  const watchedCategoryValue = Form.useWatch("category", form) as string | undefined;
+  const watchedCategory = watchedCategoryValue ?? "OAuth";
   const watchedProviderType = Form.useWatch("providerType", form);
+  const watchedNotificationSource =
+    Form.useWatch("notificationSource", form) ??
+    (searchParams.get("source") === "dedicated" ? "dedicated" : "unified");
 
-  const { categoryOptions, providerTypeOptions, credentialFields, showUserMapping } =
-    useProviderCategories({ category: watchedCategory });
+  const {
+    categoryOptions: allCategoryOptions,
+    providerTypeOptions: unifiedTypeOptions,
+    credentialFields,
+    showUserMapping,
+  } = useProviderCategories({ category: watchedCategory });
 
-  const { isNew, detailQuery, orgOptionsQuery, saveMutation, enableMutation, deleteMutation } =
-    useProviderDetail({
-      providerId,
-      form,
-    });
+  const {
+    isNew,
+    detailQuery,
+    orgOptionsQuery,
+    saveMutation,
+    createdConfigPending,
+    createdProviderId,
+    createCommitted,
+    enableMutation,
+    disableMutation,
+    deleteMutation,
+  } = useProviderDetail({
+    providerId,
+    form,
+  });
 
-  // `/providers/new?category=Captcha` 预置类别（验证码专用控制台的「新建」入口
-  // 统一到这里）。声明在 useProviderDetail 之后，effect 同批后置执行，不会被
-  // hook 的默认值填充覆盖。
+  const canUseUnified = canCreateUnifiedProvider(permissionChecker);
+  const canUseCategory = useCallback(
+    (category: string, source?: string | null) =>
+      canCreateProviderCategory(permissionChecker, category, source),
+    [permissionChecker],
+  );
+  const categoryOptions = useMemo(
+    () =>
+      allCategoryOptions.filter((option) => {
+        if (!isNew) return true;
+        if (option.value === "Payment") return false;
+        if (option.value === "FaceId") return canUseCategory("FaceId");
+        if (option.value === "Captcha") return canUseCategory("Captcha");
+        if (option.value === "Notification")
+          return (
+            canCreateAnyProvider(permissionChecker) &&
+            (canUseCategory("Notification") || canUseCategory("Notification", "unified"))
+          );
+        return canUseUnified;
+      }),
+    [allCategoryOptions, isNew, permissionChecker, canUseCategory, canUseUnified],
+  );
+  const providerTypeOptions =
+    isNew && watchedCategory === "Notification" && watchedNotificationSource !== "unified"
+      ? notificationProviderTypeOptions().map((option) => ({ ...option }))
+      : watchedCategory === "FaceId" && isNew
+        ? FACE_ID_CREATE_TYPES
+        : unifiedTypeOptions;
+  const createAllowed =
+    !isNew ||
+    // Before the initialization effect writes the URL preset, the outer
+    // PermissionGuard has already authorized this exact category/source.
+    // Do not treat the temporary empty store as default OAuth and 403 a
+    // dedicated-only operator on the first frame.
+    (!watchedCategoryValue &&
+      canCreateProviderCategory(
+        permissionChecker,
+        searchParams.get("category"),
+        searchParams.get("source"),
+      )) ||
+    (watchedCategory === "Notification"
+      ? canUseCategory("Notification", watchedNotificationSource)
+      : canUseCategory(watchedCategory));
+  const submitPermission = isNew
+    ? resolveProviderCreatePermission(watchedCategory, watchedNotificationSource)
+    : { action: "provider:write", resource: "providers" };
+
+  // `/providers/new?category=Captcha` 等深链预置类别（各专用控制台的「新建」
+  // 入口统一到这里）。写入优先级：URL 显式 category/source > 同入口草稿恢复 >
+  // hook 默认播种。草稿键已按 category/source 隔离（见 providerCreateDraftScope），
+  // 且草稿恢复在 StrictMode 重放下只执行一次，因此这里的预置不会被旧草稿覆盖。
   useEffect(() => {
-    if (!isNew) return;
+    if (!isNew || permissionsLoading) return;
+    // Initialize once per URL entry. Permission refetches and unrelated query
+    // changes must not overwrite a category the operator already selected.
+    const searchKey = searchParams.toString();
+    if (initializedCreateSearch.current === searchKey) return;
     const preset = searchParams.get("category");
-    if (!preset) return;
-    const match = categoryOptions.find((option) => option.value === preset);
-    if (!match) return;
-    // 专用控制台类别（FaceId）：预置即跳转独立创建页，不在统一表单落地。
-    const redirect = PROVIDER_CONSOLE_REDIRECTS[match.value];
-    if (redirect) {
-      navigate(redirect);
-      return;
+    const source = searchParams.get("source");
+    const permitted = preset
+      ? canCreateProviderCategory(permissionChecker, preset, source)
+      : canCreateAnyProvider(permissionChecker);
+    if (!permitted) return;
+    const initial = preset
+      ? { category: preset, source }
+      : firstPermittedCreateCategory(permissionChecker);
+    if (!initial) return;
+    initializedCreateSearch.current = searchKey;
+    // 同入口草稿可能已恢复一个具体类型（如 FaceId 的 tencent）；仅当 store 里
+    // 只有播种的通用类型/空值时才写入类别默认类型（aliyun/default/email）。
+    const currentType = form.getFieldValue("providerType") as string | undefined;
+    const hasSpecificRestoredType = Boolean(currentType) && currentType !== "Custom";
+    let nextType: string | undefined;
+    if (initial.category === "FaceId") {
+      nextType = hasSpecificRestoredType ? currentType : "aliyun";
+    } else if (initial.category === "Captcha") {
+      // 通用播种值 "Custom" 对 Captcha 是非法枚举（提交 422），缺省回落到
+      // UI "Default" → 后端 "default"；旧版本残留的 Custom 草稿也由此自愈。
+      nextType = hasSpecificRestoredType ? currentType : "Default";
+    } else if (initial.category === "Notification" && initial.source !== "unified") {
+      nextType = hasSpecificRestoredType ? currentType : "email";
+    } else if (!preset) {
+      nextType = currentType;
     }
-    form.setFieldsValue({ category: match.value, providerType: undefined });
-  }, [isNew, searchParams, categoryOptions, form, navigate]);
+    form.setFieldsValue({
+      category: initial.category,
+      ...(nextType === undefined ? {} : { providerType: nextType }),
+      notificationSource: initial.source === "unified" ? "unified" : "dedicated",
+    });
+  }, [isNew, permissionsLoading, searchParams, form, permissionChecker]);
 
   // 分区清单固定为 5 项，与详情页的分区定义一一对应。凭据 / 用户映射随
   // category 条件渲染，不适用时导航项保留但禁用，避免清单随类型抖动。
@@ -171,6 +256,10 @@ function ProviderDetailContent() {
     ],
     [tr, showCredentials, showUserMapping],
   );
+
+  if (isNew && !createAllowed) {
+    return <PermissionDeniedResult />;
+  }
 
   if (!isNew && detailQuery.isLoading) {
     return (
@@ -243,14 +332,20 @@ function ProviderDetailContent() {
   return (
     <>
       <ResourceFormPage
-        title={isNew ? tr("provider.newProvider") : (data?.displayName ?? providerId)}
+        title={
+          isNew ? tr(providerCreateTitleKey(watchedCategory)) : (data?.displayName ?? providerId)
+        }
         description={tr("provider.providerDescription")}
         loading={detailQuery.isLoading || orgOptionsQuery.isLoading}
         saving={saveMutation.isPending}
+        submitPermission={{
+          permission: submitPermission.action,
+          resource: submitPermission.resource,
+        }}
         form={form}
         enableDraft
         draftRoute="providers"
-        draftEntityId={isNew ? "new" : providerId}
+        draftEntityId={isNew ? providerCreateDraftScope(searchParams) : providerId}
         fieldAliases={{ kind: "providerType" }}
         fieldLabels={{ kind: t("providerType") }}
         onCancel={() => navigate("/providers")}
@@ -258,6 +353,9 @@ function ProviderDetailContent() {
           // 动态 Provider 字段（Client ID/Secret/Scope/回调等）没有对应的 Form.Item，
           // 由 ProviderFieldBridge 用 setFieldValue 写入 store；validateFields() 只返回
           // 已注册字段，因此这里合并整份 store，否则这些值不会进入提交 payload。
+          if (isNew && !createAllowed) {
+            throw new Error(t("forbidden"));
+          }
           const all = form.getFieldsValue(true) as Partial<ProviderFormValues>;
           // 隐藏的认证开关没有 Form.Item，若 store 中缺值则回填详情里的既有值，
           // 避免 PATCH 省略该键或把它重置成默认值。
@@ -277,7 +375,10 @@ function ProviderDetailContent() {
             throw new Error(`${t("clientId")}: ${t("required")}`);
           }
           // 返回 Promise：ResourceFormPage 会保持提交锁直到请求结束，失败保留输入。
-          await saveMutation.mutateAsync({ ...all, ...values } as ProviderFormValues);
+          await saveMutation.mutateAsync({
+            ...all,
+            ...values,
+          } as ProviderFormValues);
         }}
         extra={
           <>
@@ -299,6 +400,21 @@ function ProviderDetailContent() {
                 </Popconfirm>
               </PermissionGuard>
             ) : null}
+            {!isNew && data && data.status === "active" ? (
+              <PermissionGuard action="provider:write" resource="providers" fallback={null}>
+                <Popconfirm
+                  title={tr("provider.disableConfirm")}
+                  okText={t("action.disable")}
+                  cancelText={t("action.cancel")}
+                  okButtonProps={{ loading: disableMutation.isPending }}
+                  onConfirm={() => {
+                    disableMutation.mutate();
+                  }}
+                >
+                  <Button loading={disableMutation.isPending}>{t("action.disable")}</Button>
+                </Popconfirm>
+              </PermissionGuard>
+            ) : null}
             {!isNew && isCaptchaProvider ? (
               <PermissionGuard action="provider:read" resource="providers" fallback={null}>
                 <Button
@@ -316,7 +432,7 @@ function ProviderDetailContent() {
               />
             ) : null}
             {!isNew ? (
-              <PermissionGuard action="provider:write" resource="providers" fallback={null}>
+              <PermissionGuard action="provider:delete" resource="providers" fallback={null}>
                 <Popconfirm
                   title={t("deleteConfirm")}
                   description={providerId}
@@ -345,6 +461,48 @@ function ProviderDetailContent() {
             )}
           />
         )}
+        {isNew && createdConfigPending && createdProviderId ? (
+          <Alert
+            showIcon
+            type="warning"
+            style={{ marginBottom: 16 }}
+            title={tr("provider.savedButConfigFailed")}
+            description={createdProviderId}
+          />
+        ) : null}
+
+        {isNew && watchedCategory === "Notification" ? (
+          <FormSection title={tr("provider.basicInfo")} columns={1}>
+            <Form.Item
+              label={tr("provider.notificationConsoleLink", "Creation destination")}
+              name="notificationSource"
+              rules={[{ required: true }]}
+            >
+              <Radio.Group
+                disabled={createCommitted}
+                onChange={(event) => {
+                  const source = event.target.value as "dedicated" | "unified";
+                  form.setFieldsValue({
+                    providerType: source === "unified" ? "DingTalk" : "email",
+                  });
+                }}
+                options={[
+                  {
+                    value: "dedicated",
+                    label: tr("notificationProvider.createTitle", "Outbound notification channel"),
+                    disabled: !canUseCategory("Notification", "dedicated"),
+                  },
+                  {
+                    value: "unified",
+                    label: tr("provider.notificationPushNote", "Push MFA provider"),
+                    disabled: !canUseCategory("Notification", "unified"),
+                  },
+                ]}
+              />
+            </Form.Item>
+          </FormSection>
+        ) : null}
+
         {isSMSProvider && (
           <Alert
             showIcon
@@ -392,7 +550,7 @@ function ProviderDetailContent() {
                     rules={[{ required: true, message: t("required") }]}
                   >
                     <Select
-                      disabled={!isNew}
+                      disabled={!isNew || createCommitted}
                       options={orgOptionsQuery.data?.map((item) => ({
                         label: item.displayName || item.slug,
                         value: item.id,
@@ -404,7 +562,7 @@ function ProviderDetailContent() {
                     name="name"
                     rules={[{ required: true, message: t("required") }]}
                   >
-                    <Input disabled={!isNew} />
+                    <Input disabled={!isNew || createCommitted} />
                   </Form.Item>
                   {/* 专用 captcha_providers 表没有 displayName 列：Captcha 类别
                       不渲染无落库列的字段（统一表单创建时分流到专用端点）。 */}
@@ -424,21 +582,14 @@ function ProviderDetailContent() {
                   >
                     <Select
                       options={categoryOptions}
-                      disabled={lockManagedCategory}
+                      disabled={lockManagedCategory || createCommitted}
                       onChange={(value) => {
-                        // 专用控制台类别（FaceId）：选中即跳转独立创建页，统一端点
-                        // 拒绝 managed kind，不在统一表单提交。
-                        const redirect = PROVIDER_CONSOLE_REDIRECTS[value];
-                        if (isNew && redirect) {
-                          navigate(redirect);
-                          return;
-                        }
-                        // 切类别即重置类型与全部跨类别配置列，避免旧类别残值随
-                        // 整份 store 提交（FE-B-06）。名称/组织等身份字段保留。
-                        const reset: Record<string, unknown> = { providerType: undefined };
-                        for (const field of CATEGORY_CONFIG_FIELDS) reset[field] = "";
-                        reset.scopes = [];
-                        reset.port = 0;
+                        if (isNew && !canUseCategory(value)) return;
+                        // 名称/组织等身份字段保留；跨类别凭据与配置全部清空。
+                        const reset = buildProviderCategoryReset(value, {
+                          isNew,
+                          canUseDedicatedNotification: canUseCategory(value, "dedicated"),
+                        });
                         form.setFieldsValue(reset as Partial<ProviderFormValues>);
                       }}
                     />
@@ -453,7 +604,7 @@ function ProviderDetailContent() {
                     <Select
                       showSearch
                       optionFilterProp="value"
-                      disabled={lockManagedCategory}
+                      disabled={lockManagedCategory || createCommitted}
                       options={providerTypeOptions.map((option) => ({
                         value: option.value,
                         label: (
@@ -508,7 +659,15 @@ function ProviderDetailContent() {
                         .join(" · ")}
                     />
                   )}
-                  <DynamicProviderFields category={watchedCategory} form={form} />
+                  {isNew &&
+                  watchedCategory === "Notification" &&
+                  watchedNotificationSource !== "unified" ? (
+                    <NotificationProviderChannelFields />
+                  ) : isNew && watchedCategory === "FaceId" ? (
+                    <FaceIdProviderCreateFields />
+                  ) : (
+                    <DynamicProviderFields category={watchedCategory} form={form} />
+                  )}
                 </FormSection>
               </div>
 

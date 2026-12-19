@@ -30,7 +30,7 @@ func (r Repository) scanVerification(row pgx.Row) (*domain.Verification, error) 
 	var scanned verificationRow
 	err := row.Scan(
 		&scanned.ID, &scanned.OrganizationID, &scanned.Type, &scanned.Recipient, &scanned.Code,
-		&scanned.Status, &scanned.ExpiresAt, &scanned.CreatedAt,
+		&scanned.Status, &scanned.ExpiresAt, &scanned.CreatedAt, &scanned.Purpose, &scanned.UserID,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -56,7 +56,7 @@ func (r Repository) List(ctx context.Context, query domain.ListQuery) ([]*domain
 		var row verificationRow
 		if err := rows.Scan(
 			&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-			&row.Status, &row.ExpiresAt, &row.CreatedAt,
+			&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -79,7 +79,7 @@ func (r Repository) Create(ctx context.Context, verification *domain.Verificatio
 	_, err := r.db.Exec(ctx, queryCreateVerification,
 		verification.ID, verification.OrganizationID, verification.Type,
 		verification.Recipient, verification.Code, verification.Status,
-		verification.ExpiresAt, verification.CreatedAt,
+		verification.ExpiresAt, verification.CreatedAt, verification.Purpose, verification.UserID,
 	)
 	return err
 }
@@ -100,11 +100,11 @@ func (r Repository) UpdateStatus(ctx context.Context, id, status string) error {
 	return nil
 }
 
-func (r Repository) GetActiveByRecipientAndCode(ctx context.Context, recipient, code, verificationType string) (*domain.Verification, error) {
+func (r Repository) GetActiveByRecipientAndCode(ctx context.Context, organizationID, recipient, code, verificationType string) (*domain.Verification, error) {
 	var row verificationRow
-	err := r.db.QueryRow(ctx, queryGetActiveVerificationByRecipientAndCode, recipient, code, verificationType).Scan(
+	err := r.db.QueryRow(ctx, queryGetActiveVerificationByRecipientAndCode, recipient, code, verificationType, organizationID).Scan(
 		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-		&row.Status, &row.ExpiresAt, &row.CreatedAt,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -120,14 +120,56 @@ func (r Repository) GetActiveByRecipientAndCode(ctx context.Context, recipient, 
 // GetActiveByRecipient returns the newest pending verification for a
 // recipient regardless of the stored code. Provider-managed senders keep an
 // empty code because the vendor generated it.
-func (r Repository) GetActiveByRecipient(ctx context.Context, recipient, verificationType string) (*domain.Verification, error) {
+func (r Repository) GetActiveByRecipient(ctx context.Context, organizationID, recipient, verificationType string) (*domain.Verification, error) {
 	var row verificationRow
-	err := r.db.QueryRow(ctx, queryGetActiveVerificationByRecipient, recipient, verificationType).Scan(
+	err := r.db.QueryRow(ctx, queryGetActiveVerificationByRecipient, recipient, verificationType, organizationID).Scan(
 		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-		&row.Status, &row.ExpiresAt, &row.CreatedAt,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
+			return nil, apperrors.NewNotFound("verification not found or expired")
+		}
+		return nil, err
+	}
+	verification := toVerification(row)
+	return &verification, nil
+}
+
+// GetActiveBoundByRecipientAndCode filters subject/application before the
+// LIMIT 1 selection. Empty user/application values preserve anonymous and
+// application-agnostic recovery semantics.
+func (r Repository) GetActiveBoundByRecipientAndCode(ctx context.Context, organizationID, recipient, code, verificationType, purpose, expectedUserID, expectedApplicationID string) (*domain.Verification, error) {
+	var row verificationRow
+	err := r.db.QueryRow(ctx, queryGetActiveBoundVerificationByRecipientAndCode,
+		recipient, code, verificationType, organizationID, domain.NormalizePurpose(purpose), expectedUserID, expectedApplicationID,
+	).Scan(
+		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, apperrors.NewNotFound("verification not found or expired")
+		}
+		return nil, err
+	}
+	verification := toVerification(row)
+	return &verification, nil
+}
+
+// GetActiveByRecipientAndPurpose selects the newest pending code only within
+// one flow. Purpose matching is case-normalized by the application, but the
+// stored closed values are lowercase; normalize here for direct callers too.
+func (r Repository) GetActiveByRecipientAndPurpose(ctx context.Context, organizationID, recipient, verificationType, purpose string) (*domain.Verification, error) {
+	var row verificationRow
+	err := r.db.QueryRow(ctx, queryGetActiveVerificationByRecipientAndPurpose,
+		recipient, verificationType, organizationID, domain.NormalizePurpose(purpose),
+	).Scan(
+		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, apperrors.NewNotFound("verification not found or expired")
 		}
 		return nil, err

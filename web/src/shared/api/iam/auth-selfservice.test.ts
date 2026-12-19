@@ -80,6 +80,21 @@ describe("auth self-service client", () => {
     });
   });
 
+  it("echoes the one-time step-up challenge only when provided", async () => {
+    await replaceOwnMfaMethods(7, [{ methodType: "totp", enabled: false }], "challenge-9");
+    expect(bodyOf(lastCall().options)).toEqual({
+      revision: 7,
+      items: [{ methodType: "totp", enabled: false }],
+      stepUpChallengeId: "challenge-9",
+    });
+
+    await replaceOwnMfaMethods(7, [{ methodType: "totp", enabled: true }], "  ");
+    expect(bodyOf(lastCall().options)).toEqual({
+      revision: 7,
+      items: [{ methodType: "totp", enabled: true }],
+    });
+  });
+
   it("updates preferred MFA type", async () => {
     await updateOwnPreferredMfa({ mfaType: "totp", revision: 3 });
     const { url, options } = lastCall();

@@ -53,8 +53,10 @@ export const getIamCaptchaProvidersPaginated = (params?: IamListParams) =>
   iamListWithPagination<IamCaptchaProviderItem>(CAPTCHA_PROVIDERS, params);
 export const getIamCaptchaProvider = (id: string, organizationId?: string) =>
   iamGet<IamCaptchaProviderDetail>(withOrgQuery(CAPTCHA_PROVIDER_BY_ID(id), organizationId));
-export const createIamCaptchaProvider = (p: IamCreateCaptchaProviderPayload) =>
-  iamCreate(CAPTCHA_PROVIDERS, p);
+export const createIamCaptchaProvider = (
+  p: IamCreateCaptchaProviderPayload,
+  idempotencyKey?: string,
+) => iamCreate(CAPTCHA_PROVIDERS, p, idempotencyKey);
 export const patchIamCaptchaProvider = (
   id: string,
   p: IamPatchCaptchaProviderPayload,

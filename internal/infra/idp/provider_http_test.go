@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"testing"
 	"time"
 
@@ -40,10 +41,151 @@ func TestHeaderInjectorAddsProviderHeaders(t *testing.T) {
 	assert.Empty(t, req.Header.Get("X-Tenant"), "the caller's request must not be mutated")
 }
 
-func TestProviderHTTPClientReturnsNilWithoutOptions(t *testing.T) {
-	assert.Nil(t, providerHTTPClient(&providers.Provider{}))
-	assert.Nil(t, providerHTTPClient(nil))
+func TestProviderHeadersFollowRedirectCredentialPolicy(t *testing.T) {
+	const secret = "provider-secret"
+	newClient := func() *http.Client {
+		client := ssrf.SafeHTTPClientWithAllowlist(5*time.Second, []string{"127.0.0.0/8", "::1/128"})
+		client.Transport = headerInjector{
+			base:    client.Transport,
+			headers: map[string]string{"X-API-Key": secret, "X-Tenant": "acme"},
+		}
+		return withRedirectHeaderPolicy(client)
+	}
+
+	t.Run("same origin retains configured headers", func(t *testing.T) {
+		var redirectedAPIKey string
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/start" {
+				http.Redirect(w, r, "/next", http.StatusFound)
+				return
+			}
+			redirectedAPIKey = r.Header.Get("X-API-Key")
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer server.Close()
+
+		resp, err := newClient().Get(server.URL + "/start")
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		assert.Equal(t, secret, redirectedAPIKey)
+	})
+
+	t.Run("cross origin strips and never reinjects sensitive headers", func(t *testing.T) {
+		type observed struct {
+			apiKey, tenant string
+		}
+		targetSeen := make(chan observed, 2)
+		target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			targetSeen <- observed{r.Header.Get("X-API-Key"), r.Header.Get("X-Tenant")}
+			if r.URL.Path == "/bounce" {
+				http.Redirect(w, r, r.URL.Query().Get("back"), http.StatusFound)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		defer target.Close()
+
+		var sourceFinalKey string
+		var finalURL string
+		source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/start":
+				http.Redirect(w, r, target.URL+"/landed", http.StatusFound)
+			case "/leave":
+				http.Redirect(w, r, target.URL+"/bounce?back="+url.QueryEscape(finalURL), http.StatusFound)
+			default:
+				sourceFinalKey = r.Header.Get("X-API-Key")
+				w.WriteHeader(http.StatusOK)
+			}
+		}))
+		defer source.Close()
+		finalURL = source.URL + "/final"
+
+		client := newClient()
+		resp, err := client.Get(source.URL + "/start")
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		got := <-targetSeen
+		assert.Empty(t, got.apiKey)
+		assert.Equal(t, "acme", got.tenant, "non-sensitive tracing headers may follow the redirect")
+
+		// Cross origin and then back to the original origin: credentials must
+		// remain suppressed for the rest of the chain.
+		resp, err = client.Get(source.URL + "/leave")
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		assert.Empty(t, sourceFinalKey)
+	})
+}
+
+func TestProviderHTTPClientAlwaysHasSSRFGuard(t *testing.T) {
+	for _, provider := range []*providers.Provider{nil, {}} {
+		client := providerHTTPClient(provider)
+		require.NotNil(t, client)
+		require.NotNil(t, client.Transport)
+		assert.NotSame(t, http.DefaultClient, client)
+	}
 	assert.NotNil(t, providerHTTPClient(&providers.Provider{HttpHeaders: map[string]string{"X-Tenant": "acme"}}))
+}
+
+func TestSupportedGothProvidersAcceptSSRFHTTPClient(t *testing.T) {
+	client := ssrf.SafeHTTPClientWithAllowlist(time.Second, []string{"127.0.0.0/8"})
+	for _, providerType := range SupportedGothTypes() {
+		if providerType == "mailru" {
+			continue // native Mailru adapter below; Goth lacks a public client hook
+		}
+		t.Run(providerType, func(t *testing.T) {
+			provider, err := NewGothProvider(providerType, &OAuthConfig{
+				ClientID: "synthetic-client", ClientSecret: "synthetic-secret",
+				RedirectURI: "https://console.example.test/callback", Host: "https://idp.example.test",
+			})
+			require.NoError(t, err)
+			require.NoError(t, provider.SetHTTPClient(client))
+			value := reflect.ValueOf(provider.gothProv).Elem().FieldByName("HTTPClient")
+			if !value.IsValid() {
+				value = reflect.ValueOf(provider.gothProv).Elem().FieldByName("Client")
+			}
+			require.True(t, value.IsValid())
+			assert.Same(t, client, value.Interface())
+		})
+	}
+}
+
+func TestMailruNativeProviderUsesGuardedClientAndVendorUserInfoQuery(t *testing.T) {
+	var tokenExchanged, userInfoCalled bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/token":
+			require.NoError(t, r.ParseForm())
+			assert.Equal(t, "synthetic-code", r.Form.Get("code"))
+			tokenExchanged = true
+			_, _ = w.Write([]byte(`{"access_token":"synthetic-access","token_type":"Bearer"}`))
+		case "/userinfo":
+			assert.Equal(t, "synthetic-access", r.URL.Query().Get("access_token"))
+			userInfoCalled = true
+			_, _ = w.Write([]byte(`{"id":"mailru-1","email":"user@example.test","nickname":"synthetic","first_name":"Test","last_name":"User","image":"https://avatars.example.test/a.png"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	provider := NewMailruProvider(&OAuthConfig{
+		ClientID: "synthetic-client", ClientSecret: "synthetic-secret", RedirectURI: "https://console.example.test/callback",
+		HTTPClient: ssrf.SafeHTTPClientWithAllowlist(time.Second, []string{"127.0.0.0/8"}),
+	})
+	provider.tokenURL = server.URL + "/token"
+	provider.userURL = server.URL + "/userinfo"
+	token, err := provider.ExchangeCode(context.Background(), "synthetic-code")
+	require.NoError(t, err)
+	info, err := provider.GetUserInfo(context.Background(), token)
+	require.NoError(t, err)
+	assert.Equal(t, "mailru-1", info.ID)
+	assert.Equal(t, "user@example.test", info.Email)
+	assert.Equal(t, "Test User", info.DisplayName)
+	assert.True(t, tokenExchanged)
+	assert.True(t, userInfoCalled)
 }
 
 func TestBaseOAuthExchangeCodeSendsPKCEVerifier(t *testing.T) {

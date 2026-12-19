@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"time"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/payments"
 	mysqlshared "github.com/guliangiam/guliangiam/internal/infra/mysql/shared"
@@ -22,7 +23,7 @@ func NewRepository(db mysqlshared.DBTX) Repository {
 
 // GetByID 按 id 查 Payment。
 func (r Repository) GetByID(ctx context.Context, id string) (*domain.Payment, error) {
-	p, err := scanPaymentRow(r.db.QueryRowContext(ctx, queryGetPaymentByID, id))
+	p, err := scanPaymentExtended(r.db.QueryRowContext(ctx, queryGetPaymentByID, id))
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, apperrors.NewNotFound("payment not found")
@@ -35,7 +36,7 @@ func (r Repository) GetByID(ctx context.Context, id string) (*domain.Payment, er
 // GetByIDForOrganization only returns the payment when it belongs to the
 // trusted tenant; MySQL has no RLS, so the predicate is the isolation boundary.
 func (r Repository) GetByIDForOrganization(ctx context.Context, id, organizationID string) (*domain.Payment, error) {
-	p, err := scanPaymentRow(r.db.QueryRowContext(ctx, queryGetPaymentByIDForOrganization, id, organizationID))
+	p, err := scanPaymentExtended(r.db.QueryRowContext(ctx, queryGetPaymentByIDForOrganization, id, organizationID))
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return nil, apperrors.NewNotFound("payment not found")
@@ -125,9 +126,65 @@ func (r Repository) Update(ctx context.Context, p *domain.Payment) error {
 	_, err := r.db.ExecContext(ctx, queryUpdatePayment,
 		p.DisplayName, p.Provider, p.Type, p.State, p.Message,
 		p.PayUrl, p.SuccessUrl, p.OutOrderId, p.InvoiceUrl,
-		idempotencyKey, p.UpdatedAt, p.Revision, p.ID, p.OrganizationID,
+		idempotencyKey, p.UpdatedAt, p.Revision,
+		p.ChannelOrderNo, p.AttemptCount, p.LastErrorCode, p.LastErrorMessage,
+		p.ID, p.OrganizationID,
 	)
 	return err
+}
+
+func (r Repository) UpdateExpectedRevision(ctx context.Context, p *domain.Payment) error {
+	var idempotencyKey sql.NullString
+	if p.IdempotencyKey != "" {
+		idempotencyKey = sql.NullString{String: p.IdempotencyKey, Valid: true}
+	}
+	expectedRevision := p.Revision - 1
+	res, err := r.db.ExecContext(ctx, queryUpdatePaymentExpectedRevision,
+		p.DisplayName, p.Provider, p.Type, p.State, p.Message,
+		p.PayUrl, p.SuccessUrl, p.OutOrderId, p.InvoiceUrl,
+		idempotencyKey, p.UpdatedAt, p.Revision,
+		p.ChannelOrderNo, p.AttemptCount, p.LastErrorCode, p.LastErrorMessage,
+		p.ID, p.OrganizationID, expectedRevision,
+	)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return mysqlshared.ClassifyRevisionZeroRows(
+			ctx, r.db, querySelectPaymentRevision, "payment", "payment not found",
+			expectedRevision, p.ID, p.OrganizationID,
+		)
+	}
+	return nil
+}
+
+func (r Repository) TransitionStateFrom(ctx context.Context, p *domain.Payment, fromState string) (bool, error) {
+	res, err := r.db.ExecContext(ctx, queryTransitionStateFrom,
+		p.State, p.Message, p.OutOrderId, p.ChannelOrderNo, p.LastErrorCode, p.UpdatedAt,
+		p.ID, p.OrganizationID, fromState,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n > 0 {
+		return true, nil
+	}
+	current, err := r.GetByIDForOrganization(ctx, p.ID, p.OrganizationID)
+	if err != nil {
+		return false, err
+	}
+	if current.State == fromState {
+		return false, apperrors.NewRevisionMismatch("payment", current.Revision)
+	}
+	return false, nil
 }
 
 // Delete 删除 Payment；organization_id 谓词让跨租户 id 与不存在一样返回 NotFound。
@@ -151,37 +208,77 @@ type scannable interface {
 	Scan(dest ...any) error
 }
 
-// scanPaymentRow 扫描一行 Payment，处理 products JSON 和 idempotency_key nullable。
-func scanPaymentRow(sc scannable) (*domain.Payment, error) {
-	var p domain.Payment
-	var price domain.Amount
-	var productsStr string
-	var idempotencyKey sql.NullString
-	err := sc.Scan(
-		&p.ID, &p.OrganizationID, &p.Name, &p.DisplayName, &p.Provider, &p.Type,
-		&productsStr, &p.ProductName, &p.ProductDisplayName, &p.Detail,
-		&p.Currency, &price, &p.User, &p.PersonName, &p.PersonIdCard,
-		&p.PersonEmail, &p.PersonPhone, &p.InvoiceType, &p.InvoiceTitle,
-		&p.InvoiceTaxId, &p.InvoiceRemark, &p.InvoiceUrl, &p.Order,
-		&p.OutOrderId, &p.PayUrl, &p.SuccessUrl, &p.State, &p.Message,
-		&idempotencyKey, &p.CreatedAt, &p.UpdatedAt, &p.Revision,
-	)
-	if err != nil {
-		return nil, err
+// paymentRowScan holds the common 29-column payment projection. Optional
+// text/UUID columns are nullable in the generated schema, so they scan into
+// sql.NullString rather than failing an entire list/read on legacy rows.
+type paymentRowScan struct {
+	id, organizationID, name, displayName, state string
+	price                                        domain.Amount
+	provider, paymentType, products              sql.NullString
+	productName, productDisplayName, detail      sql.NullString
+	currency, user                               sql.NullString
+	personName, personIDCard                     sql.NullString
+	personEmail, personPhone                     sql.NullString
+	invoiceType, invoiceTitle, invoiceTaxID      sql.NullString
+	invoiceRemark, invoiceURL, orderID           sql.NullString
+	outOrderID, payURL, successURL, message      sql.NullString
+	idempotencyKey                               sql.NullString
+	attemptCount                                 int
+}
+
+func (b *paymentRowScan) destinations() []any {
+	return []any{
+		&b.id, &b.organizationID, &b.name, &b.displayName, &b.provider, &b.paymentType,
+		&b.products, &b.productName, &b.productDisplayName, &b.detail,
+		&b.currency, &b.price, &b.user, &b.personName, &b.personIDCard,
+		&b.personEmail, &b.personPhone, &b.invoiceType, &b.invoiceTitle,
+		&b.invoiceTaxID, &b.invoiceRemark, &b.invoiceURL, &b.orderID,
+		&b.outOrderID, &b.payURL, &b.successURL, &b.state, &b.message,
+		&b.idempotencyKey,
 	}
-	p.Price = price.Float64()
-	if idempotencyKey.Valid {
-		p.IdempotencyKey = idempotencyKey.String
+}
+
+func (b *paymentRowScan) toDomain() (*domain.Payment, error) {
+	p := &domain.Payment{
+		ID: b.id, OrganizationID: b.organizationID, Name: b.name, DisplayName: b.displayName,
+		State: b.state, Price: b.price.Float64(), AttemptCount: b.attemptCount,
+		Provider: b.provider.String, Type: b.paymentType.String,
+		ProductName: b.productName.String, ProductDisplayName: b.productDisplayName.String, Detail: b.detail.String,
+		Currency: b.currency.String, User: b.user.String,
+		PersonName: b.personName.String, PersonIdCard: b.personIDCard.String,
+		PersonEmail: b.personEmail.String, PersonPhone: b.personPhone.String,
+		InvoiceType: b.invoiceType.String, InvoiceTitle: b.invoiceTitle.String,
+		InvoiceTaxId: b.invoiceTaxID.String, InvoiceRemark: b.invoiceRemark.String, InvoiceUrl: b.invoiceURL.String,
+		Order: b.orderID.String, OutOrderId: b.outOrderID.String,
+		PayUrl: b.payURL.String, SuccessUrl: b.successURL.String, Message: b.message.String,
+		IdempotencyKey: b.idempotencyKey.String,
 	}
-	if productsStr != "" && productsStr != jsonNullLiteral {
-		if err := json.Unmarshal([]byte(productsStr), &p.Products); err != nil {
+	if b.products.Valid && b.products.String != "" && b.products.String != jsonNullLiteral {
+		if err := json.Unmarshal([]byte(b.products.String), &p.Products); err != nil {
 			return nil, apperrors.NewInternal("unmarshal products")
 		}
 	}
 	if p.Products == nil {
 		p.Products = []string{}
 	}
-	return &p, nil
+	return p, nil
+}
+
+// scanPaymentRow scans the narrow list projection.
+func scanPaymentRow(sc scannable) (*domain.Payment, error) {
+	var base paymentRowScan
+	var createdAt, updatedAt time.Time
+	var revision int64
+	destinations := append(base.destinations(), &createdAt, &updatedAt, &revision)
+	if err := sc.Scan(destinations...); err != nil {
+		return nil, err
+	}
+	p, err := base.toDomain()
+	if err != nil {
+		return nil, err
+	}
+	p.CreatedAt, p.UpdatedAt, p.Revision = createdAt, updatedAt, revision
+	return p, nil
 }
 
 // 编译期接口断言

@@ -106,17 +106,24 @@ export function UsernameSigninItem({
     return (
       <div key={itemKey}>
         {renderSigninItemCss(item)}
-        <Form.Item required style={{ marginBottom: 24 }}>
-          <Input.Group compact>
+        {/* 不用 Input.Group + noStyle：后者会吞掉国家码/手机号各自的校验说明，
+            窄屏上也无法让两个控件与错误文本按列收缩。 */}
+        <Form.Item
+          label={item.label || t("phone")}
+          htmlFor="username"
+          required
+          style={{ marginBottom: 24 }}
+        >
+          <div style={{ display: "flex", alignItems: "flex-start", gap: 8, width: "100%" }}>
             <Form.Item
               name="countryCode"
-              noStyle
               rules={[{ required: true, message: t("selectCountryCode") }]}
+              style={{ flex: "0 0 34%", minWidth: 0, marginBottom: 0 }}
             >
               <CountryCodeSelect
                 ariaLabel={t("countryCode")}
                 placeholder={t("countryCode")}
-                style={{ width: "34%" }}
+                style={{ width: "100%" }}
                 // Values are ISO alpha-2; when the public application projection
                 // has no tenant subset, fall back to the full phone-capable list.
                 countryCodes={availableCountryCodes.length > 0 ? availableCountryCodes : undefined}
@@ -124,7 +131,6 @@ export function UsernameSigninItem({
             </Form.Item>
             <Form.Item
               name="username"
-              noStyle
               dependencies={["countryCode"]}
               rules={[
                 { required: true, message: t("enterPhone") },
@@ -140,14 +146,16 @@ export function UsernameSigninItem({
                   },
                 }),
               ]}
+              style={{ flex: "1 1 0%", minWidth: 0, marginBottom: 0 }}
             >
               <Input
+                aria-label={item.label || t("phone")}
                 autoComplete="tel"
+                inputMode="tel"
                 placeholder={usernamePlaceholder}
-                style={{ width: "66%" }}
               />
             </Form.Item>
-          </Input.Group>
+          </div>
         </Form.Item>
       </div>
     );
@@ -365,7 +373,8 @@ export function CaptchaSigninItem({
               captchaState?.captchaImage ? (
                 <button
                   type="button"
-                  style={{ border: 0, background: "transparent", padding: 0 }}
+                  aria-label={t("reloadCaptcha")}
+                  style={{ border: 0, background: "transparent", padding: 0, cursor: "pointer" }}
                   onClick={() => {
                     void reloadCaptcha();
                   }}

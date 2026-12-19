@@ -216,7 +216,17 @@ func (h *DeliveryOutboxHandler) markDelivered(ctx context.Context, ledgerID stri
 		e.Status = "delivered"
 		e.NextRetryAt = nil
 		e.UpdatedAt = time.Now()
-		return tx.WebhookEvents().Update(ctx, e)
+		if err := tx.WebhookEvents().Update(ctx, e); err != nil {
+			if apperrors.FromError(err).Code == apperrors.CodePreconditionFailed {
+				// Replay or another delivery already advanced the ledger. Do
+				// not overwrite it with this late response; the outbox item can
+				// be acknowledged because the newer ledger state is authoritative.
+				h.log.WarnContext(ctx, "webhook delivered ledger update skipped after concurrent change", "event_id", ledgerID)
+				return nil
+			}
+			return err
+		}
+		return nil
 	})
 }
 
@@ -238,7 +248,15 @@ func (h *DeliveryOutboxHandler) recordAttempt(ctx context.Context, item *platfor
 		e.ResponseBody = failBody
 		e.NextRetryAt = nil
 		e.UpdatedAt = time.Now()
-		return tx.WebhookEvents().Update(ctx, e)
+		if err := tx.WebhookEvents().Update(ctx, e); err != nil {
+			if apperrors.FromError(err).Code == apperrors.CodePreconditionFailed {
+				// A terminal/replay update won after this attempt's read; the
+				// stale retry counter must not overwrite it.
+				return nil
+			}
+			return err
+		}
+		return nil
 	}); err != nil {
 		h.log.Error("failed to record webhook delivery attempt", "event_id", ledgerID, "error", err)
 	}
@@ -265,6 +283,11 @@ func (h *DeliveryOutboxHandler) finalizeFailed(ctx context.Context, ledgerID, or
 		e.NextRetryAt = nil
 		e.UpdatedAt = time.Now()
 		if err := tx.WebhookEvents().Update(ctx, e); err != nil {
+			if apperrors.FromError(err).Code == apperrors.CodePreconditionFailed {
+				// A replay/newer delivery owns the ledger now. Do not emit a
+				// stale failed terminal state or its audit event.
+				return nil
+			}
 			return err
 		}
 		eventID = e.ID

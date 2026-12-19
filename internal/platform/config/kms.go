@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -28,6 +29,8 @@ import (
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
+	"github.com/guliangiam/guliangiam/internal/platform/outboundhttp"
 )
 
 // KeyProvider 是根密钥的抽象来源。实现方可以是环境变量（过渡态）、
@@ -134,6 +137,24 @@ type vaultKeyProvider struct {
 	readErr error // 首次 ReadAll 失败时记录，后续各方法返回空串（让 validate.go 触发 fail-fast）
 }
 
+const (
+	// vaultKeysBodyLimit caps the successful KV v2 secret document. A key set
+	// is a few KiB; 1 MiB prevents a compromised/misconfigured Vault endpoint
+	// from streaming unbounded data into bootstrap.
+	vaultKeysBodyLimit int64 = 1 << 20
+	// vaultErrorBodyLimit caps the non-2xx diagnostic snippet embedded in the
+	// initialization error; it must never become an unbounded memory sink.
+	vaultErrorBodyLimit int64 = 4 << 10
+)
+
+func vaultRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return errors.New("too many Vault redirects")
+	}
+	outboundhttp.HardenCrossOriginRedirect(req, via)
+	return nil
+}
+
 func newVaultKeyProviderFromEnv() *vaultKeyProvider {
 	p := &vaultKeyProvider{
 		addr:  strings.TrimRight(os.Getenv("VAULT_ADDR"), "/"),
@@ -142,8 +163,9 @@ func newVaultKeyProviderFromEnv() *vaultKeyProvider {
 		client: &http.Client{
 			Timeout: 10 * time.Second,
 			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13},
+				TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13}, //nolint:gosec // Vault TLS verification stays enabled
 			},
+			CheckRedirect: vaultRedirectPolicy,
 		},
 	}
 	p.ReadAll()
@@ -176,20 +198,24 @@ func (p *vaultKeyProvider) ReadAll() {
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, vaultErrorBodyLimit))
 		p.readErr = apperrors.NewInternalf("Vault HTTP %d: %s", resp.StatusCode, string(b))
 		return
 	}
 
 	// KV v2 response 结构：{"data": {"data": {...}}}
-	buf, _ := io.ReadAll(resp.Body)
+	buf, readBodyErr := httpbody.ReadLimited(resp.Body, vaultKeysBodyLimit)
+	if readBodyErr != nil {
+		p.readErr = apperrors.WrapInternalf(readBodyErr, "read Vault keys response")
+		return
+	}
 	var outer struct {
 		Data struct {
 			Data map[string]any `json:"data"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(buf, &outer); err != nil {
-		p.readErr = fmt.Errorf("vault 响应 JSON 解析失败: %w", err)
+		p.readErr = apperrors.WrapInternalf(err, "vault 响应 JSON 解析失败")
 		return
 	}
 	for k, v := range outer.Data.Data {

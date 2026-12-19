@@ -94,11 +94,16 @@ func (p *AppleProvider) GetUserInfo(ctx context.Context, token *OAuthToken) (*Us
 		return nil, apperrors.NewUnauthorized("apple id_token is missing the sub claim")
 	}
 
+	emailVerified, err := optionalBooleanClaim(map[string]interface{}{"email_verified": claims.EmailVerified}, "email_verified")
+	if err != nil {
+		return nil, err
+	}
 	info := &UserInfo{
-		ID:      claims.Sub,
-		OpenID:  claims.Sub,
-		Email:   claims.Email,
-		UnionID: claims.TransferSub,
+		ID:            claims.Sub,
+		OpenID:        claims.Sub,
+		Email:         claims.Email,
+		EmailVerified: emailVerified,
+		UnionID:       claims.TransferSub,
 	}
 
 	// The name is only delivered with the first authorization (form_post body

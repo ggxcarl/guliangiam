@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,6 +16,7 @@ import (
 	ssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 // AdyenGateway implements PaymentGateway for Adyen.
@@ -76,7 +76,7 @@ func (g *AdyenGateway) CreatePayment(ctx context.Context, orderID string, amount
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := httpbody.ReadLimited(resp.Body, maxPaymentResponseBodyBytes)
 	if err != nil {
 		return nil, newTransportErrorf(err, "adyen: read response")
 	}
@@ -121,7 +121,7 @@ func (g *AdyenGateway) QueryPayment(ctx context.Context, outTradeNo string) (*Pa
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := httpbody.ReadLimited(resp.Body, maxPaymentResponseBodyBytes)
 	if err != nil {
 		return nil, newTransportErrorf(err, "adyen: read query response")
 	}
@@ -179,7 +179,7 @@ func (g *AdyenGateway) Refund(ctx context.Context, outTradeNo string, refundAmou
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
+	respBody, err := httpbody.ReadLimited(resp.Body, maxPaymentResponseBodyBytes)
 	if err != nil {
 		return nil, newTransportErrorf(err, "adyen: read refund response")
 	}

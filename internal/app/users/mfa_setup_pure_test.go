@@ -8,6 +8,7 @@ import (
 	"time"
 
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
+	recordsdomain "github.com/guliangiam/guliangiam/internal/domain/records"
 	sessiondomain "github.com/guliangiam/guliangiam/internal/domain/sessions"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	platformcrypto "github.com/guliangiam/guliangiam/internal/platform/crypto"
@@ -15,6 +16,7 @@ import (
 	"github.com/guliangiam/guliangiam/internal/platform/mfatotp"
 	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func ctx() context.Context { return context.Background() }
@@ -55,8 +57,16 @@ func TestApplyUserMfaSetupProfile_Email_ExistingEmailNotVerified(t *testing.T) {
 	profile := &userdomain.UserProfile{Email: "existing@example.com", EmailVerified: false}
 	changed, err := applyUserMfaSetupProfile(profile, "email", "new@example.com", "")
 	assert.NoError(t, err)
-	assert.True(t, changed)
+	assert.False(t, changed, "a code for another destination must not verify the old profile address")
 	assert.Equal(t, "existing@example.com", profile.Email)
+	assert.False(t, profile.EmailVerified)
+}
+
+func TestApplyUserMfaSetupProfile_Email_MatchingDestinationVerifies(t *testing.T) {
+	profile := &userdomain.UserProfile{Email: "Existing@Example.com", EmailVerified: false}
+	changed, err := applyUserMfaSetupProfile(profile, "email", "existing@example.com", "")
+	assert.NoError(t, err)
+	assert.True(t, changed)
 	assert.True(t, profile.EmailVerified)
 }
 
@@ -625,8 +635,8 @@ func TestService_InitiateUserMfaSetup_NilOrg(t *testing.T) {
 		UserID:         "user-1",
 		MfaType:        "totp",
 	})
-	assert.NoError(t, err)
-	assert.NotNil(t, result)
+	require.Error(t, err, "a nil organization cannot prove that no Disabled policy exists")
+	assert.Nil(t, result)
 }
 
 // ---------------------------------------------------------------------------
@@ -877,6 +887,211 @@ func TestService_EnableUserMfaSetup_RotationPreservesAuthenticationLevel(t *test
 			}
 		})
 	}
+}
+
+func TestService_EnableUserMfaSetup_SessionRotationErrorsAbort(t *testing.T) {
+	const (
+		secret = "JBSWY3DPEHPK3PXP"
+		oldID  = "previous-session"
+	)
+	now := timeNow()
+	tests := []struct {
+		name      string
+		getErr    error
+		revokeErr error
+	}{
+		{name: "session lookup database error", getErr: errors.New("session database unavailable")},
+		{name: "session revoke database error", revokeErr: errors.New("session revoke unavailable")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			user := &userdomain.User{ID: "user-1", OrganizationID: "org-1", Username: "alice"}
+			created := 0
+			revoked := 0
+			sessions := &mockSessionRepo{
+				getByIDFn: func(_ context.Context, id string) (*sessiondomain.Session, error) {
+					require.Equal(t, oldID, id)
+					if tt.getErr != nil {
+						return nil, tt.getErr
+					}
+					return &sessiondomain.Session{ID: oldID, UserID: user.ID, OrganizationID: user.OrganizationID}, nil
+				},
+				revokeFn: func(context.Context, string, time.Time) error {
+					revoked++
+					return tt.revokeErr
+				},
+				createFn: func(context.Context, *sessiondomain.Session) error {
+					created++
+					return nil
+				},
+			}
+			uow := &testUnitOfWork{
+				users: &mockUserRepo{
+					getByIDForOrganizationFn: func(context.Context, string, string) (*userdomain.User, error) {
+						return user, nil
+					},
+				},
+				organizations: &mockOrgRepo{getByIDFn: func(_ context.Context, id string) (*orgdomain.Organization, error) {
+					return &orgdomain.Organization{ID: id, Slug: "built-in"}, nil
+				}},
+				sessions: sessions,
+				tokens:   &mockTokenRepo{},
+				records:  &fakeRecordsRepo{},
+			}
+			svc := Service{Clock: svcFakeClock{fixedTime: now}, UUID: svcFakeUUID{fixedID: "rotated-session"}, UOW: uow}
+
+			credential, err := svc.EnableUserMfaSetup(ctx(), EnableUserMfaSetupCommand{
+				OrganizationID: "org-1", UserID: user.ID, MfaType: "totp", Secret: secret,
+				Passcode: validTotpCode(t, secret, now), RecoveryCodes: []string{"recovery1"},
+				PreviousSessionID: oldID,
+			})
+			require.Error(t, err)
+			assert.Empty(t, credential)
+			assert.Zero(t, created, "no replacement session may be issued after a rotation failure")
+			if tt.getErr != nil {
+				assert.Zero(t, revoked)
+			} else {
+				assert.Equal(t, 1, revoked)
+			}
+		})
+	}
+}
+
+func TestService_EnableUserMfaSetup_CreateAndAuditFailureReturnError(t *testing.T) {
+	const secret = "JBSWY3DPEHPK3PXP"
+	for _, tt := range []struct {
+		name      string
+		createErr error
+		auditErr  error
+	}{
+		{name: "session create failure", createErr: errors.New("session create unavailable")},
+		{name: "audit failure", auditErr: errors.New("audit unavailable")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			now := timeNow()
+			user := &userdomain.User{ID: "user-1", OrganizationID: "org-1", Username: "alice"}
+			sessions := &mockSessionRepo{
+				getByIDFn: func(_ context.Context, id string) (*sessiondomain.Session, error) {
+					return &sessiondomain.Session{ID: id, UserID: user.ID, OrganizationID: user.OrganizationID}, nil
+				},
+				createFn: func(context.Context, *sessiondomain.Session) error { return tt.createErr },
+			}
+			var records recordsdomain.Repository = &fakeRecordsRepo{}
+			if tt.auditErr != nil {
+				records = failingCreateRecords{err: tt.auditErr}
+			}
+			uow := &testUnitOfWork{
+				users: &mockUserRepo{getByIDForOrganizationFn: func(context.Context, string, string) (*userdomain.User, error) {
+					return user, nil
+				}},
+				organizations: &mockOrgRepo{getByIDFn: func(_ context.Context, id string) (*orgdomain.Organization, error) {
+					return &orgdomain.Organization{ID: id, Slug: "built-in"}, nil
+				}},
+				sessions: sessions, tokens: &mockTokenRepo{}, records: records,
+			}
+			svc := Service{Clock: svcFakeClock{fixedTime: now}, UUID: svcFakeUUID{fixedID: "rotated-session"}, UOW: uow}
+			credential, err := svc.EnableUserMfaSetup(ctx(), EnableUserMfaSetupCommand{
+				OrganizationID: "org-1", UserID: user.ID, MfaType: "totp", Secret: secret,
+				Passcode: validTotpCode(t, secret, now), RecoveryCodes: []string{"recovery1"},
+				PreviousSessionID: "previous-session",
+			})
+			require.Error(t, err)
+			assert.Empty(t, credential, "a failed ceremony must not return a replacement session credential")
+		})
+	}
+}
+
+type failingCreateRecords struct {
+	recordsdomain.Repository
+	err error
+}
+
+func (r failingCreateRecords) Create(context.Context, *recordsdomain.Record) error { return r.err }
+
+func TestService_EnableUserMfaSetup_MissingOrUnauthorizedPreviousSessionIsCompatible(t *testing.T) {
+	const secret = "JBSWY3DPEHPK3PXP"
+	for _, tt := range []struct {
+		name   string
+		getErr error
+	}{
+		{name: "not found", getErr: apperrors.NewNotFound("session not found")},
+		{name: "unauthorized", getErr: apperrors.NewUnauthorized("session is no longer active")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			now := timeNow()
+			user := &userdomain.User{ID: "user-1", OrganizationID: "org-1", Username: "alice"}
+			revoked := false
+			uow := &testUnitOfWork{
+				users: &mockUserRepo{
+					getByIDForOrganizationFn: func(context.Context, string, string) (*userdomain.User, error) {
+						return user, nil
+					},
+				},
+				organizations: &mockOrgRepo{getByIDFn: func(_ context.Context, id string) (*orgdomain.Organization, error) {
+					return &orgdomain.Organization{ID: id, Slug: "built-in"}, nil
+				}},
+				sessions: &mockSessionRepo{
+					getByIDFn: func(context.Context, string) (*sessiondomain.Session, error) { return nil, tt.getErr },
+					revokeFn: func(context.Context, string, time.Time) error {
+						revoked = true
+						return nil
+					},
+				},
+				tokens:  &mockTokenRepo{},
+				records: &fakeRecordsRepo{},
+			}
+			svc := Service{Clock: svcFakeClock{fixedTime: now}, UUID: svcFakeUUID{fixedID: "rotated-session"}, UOW: uow}
+			credential, err := svc.EnableUserMfaSetup(ctx(), EnableUserMfaSetupCommand{
+				OrganizationID: "org-1", UserID: user.ID, MfaType: "totp", Secret: secret,
+				Passcode: validTotpCode(t, secret, now), RecoveryCodes: []string{"recovery1"},
+				PreviousSessionID: "stale-session",
+			})
+			require.NoError(t, err)
+			assert.Empty(t, credential)
+			assert.False(t, revoked)
+		})
+	}
+}
+
+func TestService_EnableUserMfaSetup_AdminCallerSessionRotatesIndependentlyOfTarget(t *testing.T) {
+	const secret = "JBSWY3DPEHPK3PXP"
+	now := timeNow()
+	target := &userdomain.User{ID: "target-user", OrganizationID: "org-1", Username: "bob"}
+	adminSession := &sessiondomain.Session{
+		ID: "admin-session", UserID: "admin-user", OrganizationID: "org-1", Username: "admin",
+		AuthenticationLevel: "mfa", AssuranceLevel: sessiondomain.AssuranceLevelAAL2,
+	}
+	var created *sessiondomain.Session
+	uow := &testUnitOfWork{
+		users: &mockUserRepo{getByIDForOrganizationFn: func(context.Context, string, string) (*userdomain.User, error) {
+			return target, nil
+		}},
+		organizations: &mockOrgRepo{getByIDFn: func(_ context.Context, id string) (*orgdomain.Organization, error) {
+			return &orgdomain.Organization{ID: id, Slug: "built-in"}, nil
+		}},
+		sessions: &mockSessionRepo{
+			getByIDFn: func(_ context.Context, id string) (*sessiondomain.Session, error) {
+				assert.Equal(t, adminSession.ID, id)
+				return adminSession, nil
+			},
+			createFn: func(_ context.Context, session *sessiondomain.Session) error {
+				created = session
+				return nil
+			},
+		},
+		tokens:  &mockTokenRepo{},
+		records: &fakeRecordsRepo{},
+	}
+	svc := Service{Clock: svcFakeClock{fixedTime: now}, UUID: svcFakeUUID{fixedID: "rotated-session"}, UOW: uow}
+	_, err := svc.EnableUserMfaSetup(ctx(), EnableUserMfaSetupCommand{
+		OrganizationID: "org-1", UserID: target.ID, MfaType: "totp", Secret: secret,
+		Passcode: validTotpCode(t, secret, now), RecoveryCodes: []string{"recovery1"},
+		PreviousSessionID: adminSession.ID,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, created)
+	assert.Equal(t, adminSession.UserID, created.UserID, "the caller, not the target user, receives the replacement session")
+	assert.Equal(t, adminSession.AuthenticationLevel, created.AuthenticationLevel)
 }
 
 func TestService_EnableUserMfaSetup_Success_Email(t *testing.T) {

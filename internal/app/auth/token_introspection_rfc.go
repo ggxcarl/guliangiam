@@ -10,6 +10,7 @@ import (
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	applicationdomain "github.com/guliangiam/guliangiam/internal/domain/applications"
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	platformmtls "github.com/guliangiam/guliangiam/internal/platform/mtls"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
@@ -116,15 +117,27 @@ func (s *Service) IntrospectTokenRFC(ctx context.Context, command IntrospectToke
 func (s *Service) introspectTokenWithinApplication(ctx context.Context, tx appuow.UnitOfWork, organizationID, clientID string, command IntrospectTokenRFCCommand, tokenHash, tokenTypeHint string) *TokenIntrospectionRFCResponse {
 	inactive := &TokenIntrospectionRFCResponse{Active: false}
 
-	// Try access_token first.
-	if tokenTypeHint == "" || tokenTypeHint == "access_token" {
-		token, err := tx.Tokens().GetByTokenHash(ctx, tokenHash)
-		if err == nil {
+	// The hint changes only lookup order. A miss in the hinted type, including
+	// an unrecognized hint, must not make a token of the other supported type
+	// inactive (RFC 7662 §2.1).
+	for _, lookupType := range oauthTokenSearchOrder(tokenTypeHint) {
+		switch lookupType {
+		case "access_token":
+			token, err := tx.Tokens().GetByTokenHash(ctx, tokenHash)
+			if err != nil {
+				if tokenLookupNotFound(err) {
+					continue
+				}
+				return inactive
+			}
 			if token.OrganizationID != organizationID {
 				return inactive
 			}
 			now := s.Clock.Now()
 			if token.RevokedAt != nil || !token.ExpiresAt.After(now) {
+				return inactive
+			}
+			if !s.introspectionUserActive(ctx, tx, organizationID, token.UserID) {
 				return inactive
 			}
 
@@ -158,18 +171,22 @@ func (s *Service) introspectTokenWithinApplication(ctx context.Context, tx appuo
 			}
 
 			return resp
-		}
-	}
-
-	// Try refresh_token.
-	if tokenTypeHint == "" || tokenTypeHint == oauthRefreshToken {
-		refreshToken, err := tx.Tokens().GetRefreshByTokenHash(ctx, tokenHash)
-		if err == nil {
+		case oauthRefreshToken:
+			refreshToken, err := tx.Tokens().GetRefreshByTokenHash(ctx, tokenHash)
+			if err != nil {
+				if tokenLookupNotFound(err) {
+					continue
+				}
+				return inactive
+			}
 			if refreshToken.OrganizationID != organizationID {
 				return inactive
 			}
 			now := s.Clock.Now()
 			if refreshToken.RevokedAt != nil || !refreshToken.ExpiresAt.After(now) {
+				return inactive
+			}
+			if !s.introspectionUserActive(ctx, tx, organizationID, refreshToken.UserID) {
 				return inactive
 			}
 
@@ -190,6 +207,41 @@ func (s *Service) introspectTokenWithinApplication(ctx context.Context, tx appuo
 	}
 
 	return inactive
+}
+
+// introspectionUserActive applies current account state at introspection time.
+// Tokens without a user (client_credentials/workload) remain valid as client
+// grants. A missing, foreign, inactive or unreadable user fails closed: token
+// revocation must not depend on a best-effort worker having completed.
+type introspectionUserRepository interface {
+	Users() userdomain.Repository
+}
+
+func (s *Service) introspectionUserActive(ctx context.Context, users introspectionUserRepository, organizationID, userID string) bool {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return true
+	}
+	if users == nil || users.Users() == nil {
+		return false
+	}
+	userCtx := tenantctx.WithTenantScope(ctx, organizationID, "", tenantctx.TenantFilterStrict)
+	repo := users.Users()
+	var (
+		user *userdomain.User
+		err  error
+	)
+	// Prefer the narrow status/deleted projection so per-token admission checks
+	// do not load credentials, identities and MFA aggregates.
+	if liveness, ok := repo.(userdomain.LivenessRepository); ok {
+		user, err = liveness.GetLivenessByIDForOrganization(userCtx, userID, organizationID)
+	} else {
+		user, err = repo.GetByIDForOrganization(userCtx, userID, organizationID)
+	}
+	if err != nil {
+		return false
+	}
+	return user != nil && user.OrganizationID == organizationID && user.CanLogin()
 }
 
 func hashTokenForIntrospection(token string) string {

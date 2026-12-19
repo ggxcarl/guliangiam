@@ -3,6 +3,7 @@ package users
 import (
 	"context"
 	"io"
+	"strings"
 
 	appauth "github.com/guliangiam/guliangiam/internal/app/auth"
 	apporders "github.com/guliangiam/guliangiam/internal/app/orders"
@@ -26,6 +27,14 @@ type Handler struct {
 	// AuthService backs the trusted-device admin sub-resource. Nil only in
 	// tests that never exercise those routes.
 	AuthService *appauth.Service
+	// Authorization backs the field-level users:admin decision for isAdmin.
+	// Nil fails closed only when a request actually changes that flag.
+	Authorization authtransport.AuthorizationPDP
+	// AdminFlagOrganizations resolves the target organization's slug for a
+	// platform administrator's explicit cross-tenant request. The Casbin
+	// enforcer and r.dom must both identify that target; the session's own
+	// organization slug must not be reused as the target domain.
+	AdminFlagOrganizations AdminFlagOrganizationReader
 }
 
 // operatorID returns the authenticated session's user id, or "" for system
@@ -64,6 +73,9 @@ func (h Handler) Get(ctx context.Context, request GetUserRequest) (*UserResponse
 
 func (h Handler) Create(ctx context.Context, request CreateUserRequest) (*CreateUserResponse, error) {
 	command := request.toCommand()
+	if err := h.authorizeCreateAdminFlag(ctx, command.OrganizationID, command.IsAdmin); err != nil {
+		return nil, err
+	}
 	user, err := h.Service.CreateUser(ctx, appusers.CreateUserWithProfileCommand{
 		CreateUserCommand: appusers.CreateUserCommand{
 			OrganizationID: command.OrganizationID,
@@ -120,9 +132,26 @@ func (h Handler) Create(ctx context.Context, request CreateUserRequest) (*Create
 }
 
 func (h Handler) Patch(ctx context.Context, organizationID, id string, request PatchUserRequest) error {
+	_, err := h.PatchWithRevision(ctx, organizationID, id, request)
+	return err
+}
+
+func (h Handler) PatchWithRevision(ctx context.Context, organizationID, id string, request PatchUserRequest) (int64, error) {
+	if err := h.authorizePatchAdminFlag(ctx, organizationID, id, request.IsAdmin); err != nil {
+		return 0, err
+	}
 	command := request.toCommand(id)
 	command.OrganizationID = organizationID
-	return h.Service.PatchUser(ctx, command)
+	command.ActorID = operatorID(ctx)
+	if session, ok := authtransport.SessionContextFromContext(ctx); ok {
+		command.ActorIsPlatformAdmin = session.PrincipalType == string(scopeauthorizer.PrincipalPlatformAdmin)
+	}
+	var revision int64
+	command.ResultRevision = &revision
+	if err := h.Service.PatchUser(ctx, command); err != nil {
+		return 0, err
+	}
+	return revision, nil
 }
 
 func (h Handler) Delete(ctx context.Context, request GetUserRequest) error {
@@ -140,9 +169,19 @@ func (h Handler) Delete(ctx context.Context, request GetUserRequest) error {
 }
 
 func (h Handler) UpdateProfile(ctx context.Context, organizationID, id string, request UpdateUserProfileRequest) error {
+	_, err := h.UpdateProfileWithRevision(ctx, organizationID, id, request)
+	return err
+}
+
+func (h Handler) UpdateProfileWithRevision(ctx context.Context, organizationID, id string, request UpdateUserProfileRequest) (int64, error) {
 	command := request.toCommand(id)
 	command.OrganizationID = organizationID
-	return h.Service.UpdateUserProfile(ctx, command)
+	var revision int64
+	command.ResultRevision = &revision
+	if err := h.Service.UpdateUserProfile(ctx, command); err != nil {
+		return 0, err
+	}
+	return revision, nil
 }
 
 // UpdateSelfProfile is the session-bound partial-merge profile edit. The
@@ -158,12 +197,27 @@ func (h Handler) UpdateSelfProfile(ctx context.Context, organizationID, id strin
 // managed accounts, cart, application scopes). The server-owned MFA entries are
 // derived from the real factor state and cannot be set from the payload.
 func (h Handler) UpdateCollections(ctx context.Context, organizationID, id string, request UpdateUserCollectionsRequest) error {
-	return h.Service.UpdateUserCollections(ctx, request.toCommand(organizationID, id))
+	_, err := h.UpdateCollectionsWithRevision(ctx, organizationID, id, request)
+	return err
+}
+
+func (h Handler) UpdateCollectionsWithRevision(ctx context.Context, organizationID, id string, request UpdateUserCollectionsRequest) (int64, error) {
+	command := request.toCommand(organizationID, id)
+	var revision int64
+	command.ResultRevision = &revision
+	if err := h.Service.UpdateUserCollections(ctx, command); err != nil {
+		return 0, err
+	}
+	return revision, nil
 }
 
 // SendContactVerification sends a verification code to the profile's current
 // email or phone. Returns the masked destination only.
 func (h Handler) SendContactVerification(ctx context.Context, organizationID, id string, request ContactVerificationSendRequest) (*appusers.ContactVerificationTicket, error) {
+	if strings.TrimSpace(request.Destination) != "" {
+		return h.Service.SendUserContactBindingCode(ctx, organizationID, id, request.Channel,
+			request.Destination, request.CountryCode, request.CaptchaID, request.CaptchaToken)
+	}
 	return h.Service.SendUserContactVerification(ctx, organizationID, id, request.Channel, request.CaptchaID, request.CaptchaToken)
 }
 
@@ -229,6 +283,7 @@ func (h Handler) UpdateCredentials(ctx context.Context, organizationID, id strin
 		Status:       "updated",
 		AccessKey:    result.RotatedAccessKey,
 		AccessSecret: result.RotatedAccessSecret,
+		Revision:     result.Revision,
 	}, nil
 }
 
@@ -237,7 +292,18 @@ func (h Handler) ReplaceIdentities(ctx context.Context, organizationID, id strin
 }
 
 func (h Handler) ReplaceMfaMethods(ctx context.Context, organizationID, id string, request ReplaceUserMfaMethodsRequest) error {
-	return h.Service.ReplaceUserMfaMethods(ctx, organizationID, id, request.Revision, request.toCommands())
+	previousSessionID := ""
+	proof := appusers.ReplaceUserMfaMethodsStepUp{}
+	if session, ok := authtransport.SessionContextFromContext(ctx); ok {
+		previousSessionID = session.ID
+		proof = appusers.ReplaceUserMfaMethodsStepUp{
+			ActorOrganizationID: session.OrganizationID,
+			ActorUserID:         session.UserID,
+			SessionID:           session.ID,
+			ChallengeID:         strings.TrimSpace(request.StepUpChallengeID),
+		}
+	}
+	return h.Service.ReplaceUserMfaMethodsWithStepUp(ctx, organizationID, id, request.Revision, request.toCommands(), proof, previousSessionID)
 }
 
 func (h Handler) UpdatePreferredMfa(ctx context.Context, organizationID, id string, request UpdateUserPreferredMfaRequest) error {
@@ -267,6 +333,18 @@ func (h Handler) VerifyMfaSetup(ctx context.Context, organizationID, id string, 
 	command := request.toCommand(id)
 	command.OrganizationID = organizationID
 	return h.Service.VerifyUserMfaSetup(ctx, command)
+}
+
+func (h Handler) SendMfaSetupCode(ctx context.Context, organizationID, id string, request SendUserMfaSetupCodeRequest) (*appusers.ContactVerificationTicket, error) {
+	return h.Service.SendUserMfaSetupCode(ctx, appusers.SendUserMfaSetupCodeCommand{
+		OrganizationID: organizationID,
+		UserID:         id,
+		MfaType:        request.MfaType,
+		Dest:           request.Dest,
+		CountryCode:    request.CountryCode,
+		CaptchaID:      request.CaptchaID,
+		CaptchaToken:   request.CaptchaToken,
+	})
 }
 
 func (h Handler) EnableMfaSetup(ctx context.Context, organizationID, id string, previousSessionID string, request EnableUserMfaSetupRequest) (string, error) {

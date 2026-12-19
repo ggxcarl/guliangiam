@@ -196,6 +196,34 @@ func SCIMAllowPrivateTargets() bool {
 	return ok && value
 }
 
+// ProviderAllowPrivateTargets reports whether administrator-triggered provider
+// connection tests may target loopback/RFC1918 services. Default false keeps
+// the strict SSRF boundary; on-prem deployments opt in explicitly.
+func ProviderAllowPrivateTargets() bool {
+	value, ok := parseBoolLiteral(os.Getenv("PROVIDER_ALLOW_PRIVATE_TARGETS"))
+	return ok && value
+}
+
+// IDVAllowedEndpointHosts returns the optional exact-host allowlist for IDV
+// endpoint changes that reuse stored credentials. Empty means every endpoint
+// host change requires fresh credentials.
+func IDVAllowedEndpointHosts() []string {
+	seen := make(map[string]struct{})
+	hosts := make([]string, 0)
+	for _, item := range strings.Split(os.Getenv("IDV_ALLOWED_ENDPOINT_HOSTS"), ",") {
+		host := strings.ToLower(strings.TrimSpace(item))
+		if host == "" {
+			continue
+		}
+		if _, ok := seen[host]; ok {
+			continue
+		}
+		seen[host] = struct{}{}
+		hosts = append(hosts, host)
+	}
+	return hosts
+}
+
 // TrustedProxyCIDRs returns the comma-separated CIDR list of reverse proxies
 // whose X-Forwarded-For / X-Real-IP headers may be trusted. Empty means no
 // proxy is trusted: forwarded headers are attacker-controlled and ignored.

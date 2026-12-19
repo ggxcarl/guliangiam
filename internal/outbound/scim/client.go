@@ -139,7 +139,10 @@ func (c *Client) joinPath(path string) string {
 func scimHTTPClient(timeoutMs int) *http.Client {
 	timeout := time.Duration(timeoutMs) * time.Millisecond
 	if config.SCIMAllowPrivateTargets() {
-		return &http.Client{Timeout: timeout}
+		// The opt-in covers self-hosted SCIM targets, not cloud instance
+		// metadata. Link-local, CGNAT and other dangerous ranges stay blocked
+		// by IsSafeIP even when these explicit exceptions are present.
+		return ssrf.SafeHTTPClientWithAllowlist(timeout, ssrf.CIDRsFor("scim.private_targets"))
 	}
 	return ssrf.SafeHTTPClient(timeout)
 }

@@ -170,6 +170,33 @@ func TestVerifyOIDCIDToken_AudienceArray(t *testing.T) {
 	assert.Equal(t, "user-1", stringClaim(verified, "sub"))
 }
 
+func TestVerifyOIDCIDToken_AcceptsMatchingAzpAndLegacyMissingAzp(t *testing.T) {
+	key := generateRSAKey(t)
+	lookup := func(context.Context, string) (*rsa.PublicKey, error) { return &key.PublicKey, nil }
+	for _, tc := range []struct {
+		name    string
+		azp     any
+		withAzp bool
+	}{
+		{name: "matching azp", azp: "client-id", withAzp: true},
+		{name: "missing azp remains compatible"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claims := map[string]any{
+				"iss": "https://issuer.example.com", "aud": []string{"other-client", "client-id"},
+				"sub": "user-1", "exp": time.Now().Add(time.Hour).Unix(),
+			}
+			if tc.withAzp {
+				claims["azp"] = tc.azp
+			}
+			idToken := signTestJWT(t, key, "k1", claims)
+			verified, err := verifyOIDCIDToken(t.Context(), idToken, "https://issuer.example.com", "client-id", "", lookup)
+			require.NoError(t, err)
+			assert.Equal(t, "user-1", stringClaim(verified, "sub"))
+		})
+	}
+}
+
 func TestVerifyOIDCIDToken_RejectsInvalidTokens(t *testing.T) {
 	key := generateRSAKey(t)
 	otherKey := generateRSAKey(t)
@@ -189,6 +216,7 @@ func TestVerifyOIDCIDToken_RejectsInvalidTokens(t *testing.T) {
 		{"wrong signature", signTestJWT(t, otherKey, "k1", validClaims), "client-id"},
 		{"wrong issuer", signTestJWT(t, key, "k1", mergeClaims(validClaims, "iss", "https://other.example.com")), "client-id"},
 		{"wrong audience", signTestJWT(t, key, "k1", mergeClaims(validClaims, "aud", "other-client")), "client-id"},
+		{"wrong azp", signTestJWT(t, key, "k1", mergeClaims(validClaims, "azp", "other-client")), "client-id"},
 		{"expired", signTestJWT(t, key, "k1", mergeClaims(validClaims, "exp", time.Now().Add(-time.Hour).Unix())), "client-id"},
 		{"missing exp", signTestJWT(t, key, "k1", withoutClaim(validClaims, "exp")), "client-id"},
 		{"missing sub", signTestJWT(t, key, "k1", withoutClaim(validClaims, "sub")), "client-id"},

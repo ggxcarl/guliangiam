@@ -11,11 +11,6 @@ vi.mock("react-i18next", () => ({
   Trans: ({ children }: { children: React.ReactNode }) => children,
 }));
 
-vi.mock("@/shared/lib/dom-purify", () => ({
-  sanitizeHtml: (html: string) => html,
-  sanitizeCss: (css: string) => css,
-}));
-
 describe("SignupAgreementModal", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -53,6 +48,24 @@ describe("SignupAgreementModal", () => {
       />,
     );
     expect(screen.getByText("Custom Terms")).toBeInTheDocument();
+  });
+
+  it("sanitizes application-provided terms before inserting them into the DOM", () => {
+    const { container } = render(
+      <SignupAgreementModal
+        open
+        termsOfUse={
+          '<p>Custom Terms</p><img src=x onerror="window.__terms_xss=1"><script>window.__terms_xss=2</script><a href="javascript:window.__terms_xss=3">bad link</a>'
+        }
+        onAgree={vi.fn<(...args: unknown[]) => unknown>()}
+        onCancel={vi.fn<(...args: unknown[]) => unknown>()}
+      />,
+    );
+    expect(screen.getByText("Custom Terms")).toBeInTheDocument();
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.querySelector("img[onerror]")).toBeNull();
+    expect(container.querySelector('a[href^="javascript:"]')).toBeNull();
+    expect(window).not.toHaveProperty("__terms_xss");
   });
 
   it("shows privacy policy content when the privacy tab is selected", async () => {

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   createDefaultProvider,
+  mergeSeededDefaults,
   detailToFormValues,
   buildCreatePayload,
   buildUpdatePayload,
@@ -46,6 +47,52 @@ describe("createDefaultProvider", () => {
   it("defaults idvSceneId to empty string (IDV config echoed separately)", () => {
     const result = createDefaultProvider("org-1");
     expect(result.idvSceneId).toBe("");
+  });
+});
+
+// ─── mergeSeededDefaults (draft-restore ordering) ───────────────
+
+describe("mergeSeededDefaults", () => {
+  it("returns defaults untouched when no earlier store values exist", () => {
+    const defaults = createDefaultProvider("org-1");
+    expect(mergeSeededDefaults(defaults, null)).toBe(defaults);
+    expect(mergeSeededDefaults(defaults, undefined)).toBe(defaults);
+  });
+
+  it("preserves restored draft category/type/WIP over factory defaults", () => {
+    const defaults = createDefaultProvider("org-1");
+    const merged = mergeSeededDefaults(defaults, {
+      category: "FaceId",
+      providerType: "tencent",
+      name: "face-prod",
+      accessKeyId: "AK-from-draft",
+    });
+    expect(merged.category).toBe("FaceId");
+    expect(merged.providerType).toBe("tencent");
+    expect(merged.name).toBe("face-prod");
+    expect(merged.accessKeyId).toBe("AK-from-draft");
+    // default keys absent from the draft are still seeded
+    expect(merged.organizationId).toBe("org-1");
+    expect(merged.scopes).toEqual([]);
+    expect(merged.enablePkce).toBe(false);
+  });
+
+  it("does not let explicit undefined draft values wipe defaults", () => {
+    const defaults = createDefaultProvider("org-1");
+    const merged = mergeSeededDefaults(defaults, {
+      category: undefined,
+      providerType: undefined,
+      name: "kept",
+    });
+    expect(merged.category).toBe("OAuth");
+    expect(merged.providerType).toBe("Custom");
+    expect(merged.name).toBe("kept");
+  });
+
+  it("does not mutate the shared defaults object", () => {
+    const defaults = createDefaultProvider("org-1");
+    mergeSeededDefaults(defaults, { category: "Notification" });
+    expect(defaults.category).toBe("OAuth");
   });
 });
 

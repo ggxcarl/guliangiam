@@ -2,11 +2,14 @@ package payments
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"time"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/payments"
 	"github.com/guliangiam/guliangiam/internal/infra/postgres/shared"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -23,16 +26,27 @@ var _ domain.RefundsRepo = RefundsRepository{}
 func (r RefundsRepository) scanRefund(sc interface{ Scan(...interface{}) error }) (*domain.Refund, error) {
 	var ref domain.Refund
 	var amount domain.Amount
+	var reason, channelRefundNo, errorCode, errorMessage *string
+	var completedAt *time.Time
 	err := sc.Scan(
 		&ref.ID, &ref.OrganizationID, &ref.PaymentID, &ref.OutRefundNo,
-		&ref.Channel, &amount, &ref.Currency, &ref.Reason,
-		&ref.State, &ref.ChannelRefundNo, &ref.ErrorCode, &ref.ErrorMessage,
-		&ref.RequestedAt, &ref.CompletedAt, nil, nil, nil,
+		&ref.Channel, &amount, &ref.Currency, &reason,
+		&ref.State, &channelRefundNo, &errorCode, &errorMessage,
+		&ref.RequestedAt, &completedAt, &ref.CreatedAt, &ref.UpdatedAt, &ref.Revision,
 	)
 	if err != nil {
 		return nil, err
 	}
+	if reason != nil {
+		ref.Reason = *reason
+	}
 	ref.Amount = amount.Float64()
+	if channelRefundNo != nil {
+		ref.ChannelRefundNo = *channelRefundNo
+	}
+	ref.ErrorCode = errorCode
+	ref.ErrorMessage = errorMessage
+	ref.CompletedAt = completedAt
 	return &ref, nil
 }
 
@@ -92,6 +106,17 @@ func (r RefundsRepository) GetByOutRefundNo(ctx context.Context, channel, outRef
 	return ref, nil
 }
 
+func (r RefundsRepository) GetByOutRefundNoForOrganization(ctx context.Context, organizationID, channel, outRefundNo string) (*domain.Refund, error) {
+	ref, err := r.scanRefund(r.db.QueryRow(ctx, RefundGetByOutRefundNoForOrganization, organizationID, channel, outRefundNo))
+	if err != nil {
+		if err == pgx.ErrNoRows {
+			return nil, apperrors.NewNotFound("refund not found by channel refund no for organization")
+		}
+		return nil, err
+	}
+	return ref, nil
+}
+
 func (r RefundsRepository) Update(ctx context.Context, ref *domain.Refund) error {
 	_, err := r.db.Exec(ctx, RefundUpdate,
 		ref.ChannelRefundNo, ref.State,
@@ -99,6 +124,44 @@ func (r RefundsRepository) Update(ctx context.Context, ref *domain.Refund) error
 		ref.UpdatedAt, ref.ID,
 	)
 	return err
+}
+
+func (r RefundsRepository) TransitionStateFrom(ctx context.Context, ref *domain.Refund, fromState string) (bool, error) {
+	var revision int64
+	err := r.db.QueryRow(ctx, RefundTransitionStateFrom,
+		ref.ID, ref.OrganizationID, fromState,
+		ref.ChannelRefundNo, ref.State, ref.ErrorCode, ref.ErrorMessage,
+		ref.CompletedAt, ref.UpdatedAt,
+	).Scan(&revision)
+	if err == nil {
+		ref.Revision = revision
+		return true, nil
+	}
+	if err != pgx.ErrNoRows {
+		return false, err
+	}
+	current, readErr := r.GetByIDForOrganization(ctx, ref.ID, ref.OrganizationID)
+	if readErr != nil {
+		return false, readErr
+	}
+	if current.State == fromState {
+		return false, apperrors.NewRevisionMismatch("refund", current.Revision)
+	}
+	return false, nil
+}
+
+// ListProcessingAfter implements app.RefundRecoveryScanner. It is intentionally
+// not part of domain.RefundsRepo: only the background recovery composition
+// needs global system-scope pagination.
+func (r RefundsRepository) ListProcessingAfter(ctx context.Context, afterID string, limit int) ([]*domain.Refund, error) {
+	scope := tenantctx.TenantScopeFromContext(ctx)
+	if scope.Mode != tenantctx.TenantFilterSystem && scope.Mode != tenantctx.TenantFilterSuperAdmin {
+		return nil, apperrors.NewForbidden("global refund recovery scan requires system tenant scope")
+	}
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	return r.list(ctx, RefundListProcessingAfter, afterID, limit)
 }
 
 func (r RefundsRepository) ListByPayment(ctx context.Context, paymentID string) ([]*domain.Refund, error) {
@@ -135,9 +198,10 @@ func (r RefundsRepository) List(ctx context.Context, organizationID string, limi
 func (r RefundsRepository) LockPaymentForRefund(ctx context.Context, paymentID string) (*domain.LockedPayment, error) {
 	var p domain.LockedPayment
 	var refunded, refunding, price domain.Amount
+	var channelOrderNo sql.NullString
 	err := r.db.QueryRow(ctx, RefundLockPayment, paymentID).Scan(
 		&refunded, &refunding, &price, &p.Status,
-		&p.Provider, &p.OutTradeNo, &p.Currency,
+		&p.Provider, &p.OutTradeNo, &channelOrderNo, &p.Currency,
 	)
 	if err != nil {
 		if err == pgx.ErrNoRows {
@@ -148,6 +212,9 @@ func (r RefundsRepository) LockPaymentForRefund(ctx context.Context, paymentID s
 	p.RefundedAmount = refunded.Float64()
 	p.RefundingAmount = refunding.Float64()
 	p.Price = price.Float64()
+	if channelOrderNo.Valid {
+		p.ChannelOrderNo = channelOrderNo.String
+	}
 	return &p, nil
 }
 

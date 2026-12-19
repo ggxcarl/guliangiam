@@ -243,6 +243,15 @@ describe("buildUserSettingsPayload", () => {
     expect(payload.birthday).toBe("2026-01-02");
   });
 
+  it("carries an untouched unparseable legacy birthday verbatim for explicit backend rejection", () => {
+    const user = buildUser();
+    user.profile = { ...user.profile, birthday: "not-a-date", countryCode: "+86" };
+    const payload = buildUserSettingsPayload(buildProfileFormValues(user), []);
+
+    expect(payload.birthday).toBe("not-a-date");
+    expect(payload.countryCode).toBe("+86");
+  });
+
   it("merges settings with custom properties and backfills karma/ranking numbers", () => {
     const user = buildUser();
     const values = {

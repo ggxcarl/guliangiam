@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
@@ -71,10 +72,14 @@ func (s *Service) UpdateAccount(ctx context.Context, command UpdateAccountComman
 			if email == "" {
 				return apperrors.NewInvalidArgument("email is required")
 			}
-			if err := s.consumeContactVerification(ctx, tx, organization.ID, email, "email", command.VerificationCode); err != nil {
+			if err := s.consumeContactVerification(ctx, tx, organization.ID, user.ID, email, "email", command.VerificationCode); err != nil {
 				return err
 			}
 			profile.Email = email
+			// The code was sent to and consumed for this exact new address.
+			// Without setting the flag here the account would bind a verified
+			// contact but continue to expose emailVerified=false.
+			profile.EmailVerified = true
 		}
 
 		if command.Phone != nil {
@@ -82,10 +87,11 @@ func (s *Service) UpdateAccount(ctx context.Context, command UpdateAccountComman
 			if phone == "" {
 				return apperrors.NewInvalidArgument("phone is required")
 			}
-			if err := s.consumeContactVerification(ctx, tx, organization.ID, phone, "phone", command.VerificationCode); err != nil {
+			if err := s.consumeContactVerification(ctx, tx, organization.ID, user.ID, phone, "phone", command.VerificationCode); err != nil {
 				return err
 			}
 			profile.Phone = phone
+			profile.PhoneVerified = true
 		}
 
 		if command.DisplayName != nil {
@@ -100,10 +106,20 @@ func (s *Service) UpdateAccount(ctx context.Context, command UpdateAccountComman
 		}
 		profile.UserID = user.ID
 
+		// UpdateProfile is a full-row upsert. Guard the aggregate with the
+		// revision read at the start of this transaction so a concurrent admin
+		// profile/contact/MFA write cannot be overwritten by this stale snapshot.
+		// The client does not supply a revision: this is a read-then-write CAS
+		// inside the use case, preserving the existing PATCH /auth/account contract.
+		user.Profile = profile
+		user.UpdatedAt = s.Clock.Now()
+		user.Revision++
+		if err := tx.Users().UpdateForOrganization(ctx, user, organization.ID); err != nil {
+			return err
+		}
 		if err := tx.Users().UpdateProfile(ctx, &profile); err != nil {
 			return err
 		}
-		user.Profile = profile
 
 		if err := s.embedAuditOutboxPlain(
 			tx,
@@ -136,13 +152,13 @@ func (s *Service) UpdateAccount(ctx context.Context, command UpdateAccountComman
 
 // consumeContactVerification 校验并消费「发给待绑定联系方式」的验证码（一次性）。
 // organizationID 绑定码的签发租户：他组织码与本组织无效码同形拒绝（BE-A-20）。
-func (s *Service) consumeContactVerification(ctx context.Context, tx appuow.UnitOfWork, organizationID, recipient, verificationType, code string) error {
+func (s *Service) consumeContactVerification(ctx context.Context, tx appuow.UnitOfWork, organizationID, userID, recipient, verificationType, code string) error {
 	code = strings.TrimSpace(code)
 	if code == "" {
 		return apperrors.NewInvalidArgument("verificationCode is required to bind a contact")
 	}
 
-	verification, err := matchVerificationCode(ctx, tx.Verifications(), organizationID, recipient, verificationType, code)
+	verification, err := matchVerificationCodeForPurpose(ctx, tx.Verifications(), organizationID, recipient, verificationType, code, verificationsdomain.PurposeContactBinding, userID)
 	if err != nil {
 		return verificationMatchError(err, "verification code is invalid or expired")
 	}

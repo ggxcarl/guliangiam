@@ -354,10 +354,10 @@ func TestRepository_List_ReturnsCompleteAggregate(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectQuery(organizationAggregatePattern("WHERE (? = '' OR o.slug LIKE CONCAT('%', ?, '%') OR o.display_name LIKE CONCAT('%', ?, '%'))")).
-		WithArgs("", "", "", "", "", 20, 0).
+		WithArgs("", "", "", "", "", "", "", 20, 0).
 		WillReturnRows(sqlmock.NewRows(orgAggCols()).AddRow(newOrgAggRow(true)...))
 	mock.ExpectQuery("(?s)SELECT COUNT\\(\\*\\).*FROM `organizations` o").
-		WithArgs("", "", "", "", "").
+		WithArgs("", "", "", "", "", "", "").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(1)))
 
 	items, total, err := NewRepository(db).List(context.Background(), domain.ListQuery{Page: 1, PageSize: 20})
@@ -373,16 +373,37 @@ func TestRepository_List_WithKeyword(t *testing.T) {
 	defer db.Close()
 
 	mock.ExpectQuery(organizationAggregatePattern("WHERE (? = '' OR o.slug LIKE CONCAT('%', ?, '%') OR o.display_name LIKE CONCAT('%', ?, '%'))")).
-		WithArgs("test", "test", "test", "", "", 20, 0).
+		WithArgs("test", "test", "test", "", "", "", "", 20, 0).
 		WillReturnRows(sqlmock.NewRows(orgAggCols()))
 	mock.ExpectQuery("(?s)SELECT COUNT\\(\\*\\).*FROM `organizations` o").
-		WithArgs("test", "test", "test", "", "").
+		WithArgs("test", "test", "test", "", "", "", "").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
 
 	items, total, err := NewRepository(db).List(context.Background(), domain.ListQuery{Page: 1, PageSize: 20, Keyword: "test"})
 	require.NoError(t, err)
 	assert.Empty(t, items)
 	assert.Zero(t, total)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_List_WithOrganizationBoundary(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+
+	organizationID := "019abc00-0000-7000-8000-000000000001"
+	mock.ExpectQuery(organizationAggregatePattern("AND (? = '' OR o.id = ?)")).
+		WithArgs("", "", "", "", "", organizationID, organizationID, 20, 0).
+		WillReturnRows(sqlmock.NewRows(orgAggCols()))
+	mock.ExpectQuery("(?s)SELECT COUNT\\(\\*\\).*FROM `organizations` o").
+		WithArgs("", "", "", "", "", organizationID, organizationID).
+		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
+
+	items, total, err := NewRepository(db).List(context.Background(), domain.ListQuery{
+		Page: 1, PageSize: 20, OrganizationID: organizationID,
+	})
+	require.NoError(t, err)
+	require.Empty(t, items)
+	require.Zero(t, total)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

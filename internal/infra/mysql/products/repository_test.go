@@ -13,6 +13,7 @@ import (
 	domain "github.com/guliangiam/guliangiam/internal/domain/products"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // ── 基础设施 ────────────────────────────────────────────────────
@@ -207,7 +208,7 @@ func TestRepository_Update(t *testing.T) {
 		WithArgs(
 			"Updated", "new-img", "new-detail", "new-desc", "new-tag", "USD", float64(1999.00),
 			50, 10, false, []byte(`[1000]`), true, []byte(`["stripe"]`), "https://new-success.com",
-			"discontinued", fixedNow6, int64(2), testProdID, testOrgID6,
+			"discontinued", fixedNow6, int64(2), testProdID, testOrgID6, int64(1),
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
@@ -263,9 +264,12 @@ func TestRepository_Update_ZeroRowsIsNotFound(t *testing.T) {
 		WithArgs(
 			"Updated", "new-img", "new-detail", "new-desc", "new-tag", "USD", float64(1999.00),
 			50, 10, false, []byte(`[1000]`), true, []byte(`["stripe"]`), "https://new-success.com",
-			"discontinued", fixedNow6, int64(2), testProdID, testOrgID6,
+			"discontinued", fixedNow6, int64(2), testProdID, testOrgID6, int64(1),
 		).
 		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectProductRevision)).
+		WithArgs(testProdID, testOrgID6).
+		WillReturnRows(sqlmock.NewRows([]string{"revision"}).AddRow(int64(1)))
 
 	r := NewRepository(db)
 	err := r.Update(context.Background(), &domain.Product{
@@ -275,7 +279,34 @@ func TestRepository_Update_ZeroRowsIsNotFound(t *testing.T) {
 		DisableCustomRecharge: true, Providers: []string{"stripe"}, SuccessUrl: "https://new-success.com",
 		State: "discontinued", UpdatedAt: fixedNow6, Revision: int64(2),
 	})
-	assertNotFoundCode(t, err)
+	assert.NoError(t, err, "unchanged revision with identical values is a MySQL no-op, not a conflict")
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_Update_StaleRevisionIsPreconditionFailed(t *testing.T) {
+	db, mock := newProductMockDB(t)
+	defer db.Close()
+
+	mock.ExpectExec(regexp.QuoteMeta(queryUpdateProduct)).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+			int64(2), testProdID, testOrgID6, int64(1)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectProductRevision)).
+		WithArgs(testProdID, testOrgID6).
+		WillReturnRows(sqlmock.NewRows([]string{"revision"}).AddRow(int64(8)))
+
+	r := NewRepository(db)
+	err := r.Update(context.Background(), &domain.Product{
+		ID: testProdID, OrganizationID: testOrgID6, Revision: 2,
+	})
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, apperrors.CodePreconditionFailed, appErr.Code)
+	assert.EqualValues(t, 8, appErr.Meta["revision"])
+	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestRepository_Delete_ZeroRowsIsNotFound(t *testing.T) {

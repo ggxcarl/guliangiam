@@ -13,7 +13,144 @@ import (
 	domain "github.com/guliangiam/guliangiam/internal/domain/payments"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+var fixedReceiptTime = time.Date(2026, 10, 27, 10, 0, 0, 0, time.UTC)
+
+func TestRefundsRepository_GetByOutRefundNoForOrganizationBindsTenant(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	columns := []string{"id", "organization_id", "payment_id", "out_refund_no", "channel", "amount", "currency", "reason", "state", "channel_refund_no", "error_code", "error_message", "requested_at", "completed_at", "created_at", "updated_at", "revision"}
+	mock.ExpectQuery(regexp.QuoteMeta(refundGetByOutRefundNoForOrganization)).
+		WithArgs("org-1", "stripe", "idem-1").
+		WillReturnRows(sqlmock.NewRows(columns))
+	_, err = NewRefundsRepository(db).GetByOutRefundNoForOrganization(t.Context(), "org-1", "stripe", "idem-1")
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeNotFound, apperrors.FromError(err).Code)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestCallbackReceiptsRepository_OrganizationLookupAndCAS(t *testing.T) {
+	t.Run("organization lookup binds trusted tenant", func(t *testing.T) {
+		db, mock, err := sqlmock.New()
+		require.NoError(t, err)
+		defer db.Close()
+		mock.ExpectQuery(regexp.QuoteMeta(receiptGetByPayloadSHA256ForOrganization)).
+			WithArgs("org-1", "alipay", "sha-256").
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		repo := NewCallbackReceiptsRepository(db)
+		_, err = repo.GetByPayloadHashForOrganization(t.Context(), "org-1", "alipay", "sha-256")
+		require.Error(t, err)
+		assert.Equal(t, apperrors.CodeNotFound, apperrors.FromError(err).Code)
+		require.NoError(t, mock.ExpectationsWereMet())
+	})
+
+	for _, tc := range []struct {
+		name        string
+		rows        int64
+		wantChanged bool
+	}{
+		{name: "revision matches", rows: 1, wantChanged: true},
+		{name: "concurrent writer won", rows: 0, wantChanged: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock, err := sqlmock.New()
+			require.NoError(t, err)
+			defer db.Close()
+			mock.ExpectExec(regexp.QuoteMeta(receiptUpdateExpectedRevision)).
+				WithArgs(domain.ReceiptStateAccepted, sql.NullString{}, sql.NullString{}, sql.NullString{}, sql.NullString{}, fixedReceiptTime, "receipt-1", "org-1", int64(3)).
+				WillReturnResult(sqlmock.NewResult(0, tc.rows))
+			repo := NewCallbackReceiptsRepository(db)
+			rec := &domain.CallbackReceipt{
+				ID: "receipt-1", OrganizationID: "org-1", ProcessState: domain.ReceiptStateAccepted,
+				UpdatedAt: fixedReceiptTime, Revision: 3,
+			}
+			changed, err := repo.UpdateExpectedRevision(t.Context(), rec)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantChanged, changed)
+			wantRevision := int64(3)
+			if tc.wantChanged {
+				wantRevision = 4
+			}
+			assert.Equal(t, wantRevision, rec.Revision)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestRefundsRepository_LockPaymentForRefundScansChannelOrderNo(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		channelOrderNo any
+		want           string
+	}{
+		{name: "provider order number", channelOrderNo: "pi_1", want: "pi_1"},
+		{name: "null provider order number", channelOrderNo: nil, want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newMockDB(t)
+			defer db.Close()
+			mock.ExpectQuery(regexp.QuoteMeta(refundLockPayment)).
+				WithArgs("pay-1").
+				WillReturnRows(sqlmock.NewRows([]string{
+					"refunded_amount", "refunding_amount", "price", "status",
+					"provider", "out_order_id", "channel_order_no", "currency",
+				}).AddRow("0.10", "0.20", "100.0000", domain.StateSucceeded, "stripe", "order-1", tc.channelOrderNo, "USD"))
+			locked, err := NewRefundsRepository(db).LockPaymentForRefund(context.Background(), "pay-1")
+			require.NoError(t, err)
+			assert.Equal(t, 0.1, locked.RefundedAmount)
+			assert.Equal(t, 0.2, locked.RefundingAmount)
+			assert.Equal(t, 100.0, locked.Price)
+			assert.Equal(t, "order-1", locked.OutTradeNo)
+			assert.Equal(t, tc.want, locked.ChannelOrderNo)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestRefundsRepository_TransitionStateFrom_ZeroRowsClassification(t *testing.T) {
+	columns := []string{"id", "organization_id", "payment_id", "out_refund_no", "channel", "amount", "currency", "reason", "state", "channel_refund_no", "error_code", "error_message", "requested_at", "completed_at", "created_at", "updated_at", "revision"}
+	now := time.Now()
+	for _, tc := range []struct {
+		name     string
+		state    string
+		revision int64
+		want412  bool
+	}{
+		{name: "advanced state is idempotent noop", state: domain.RefundStateSucceeded, revision: 7},
+		{name: "same state indicates stale revision", state: domain.RefundStateRequested, revision: 6, want412: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newMockDB(t)
+			defer db.Close()
+			mock.ExpectExec(regexp.QuoteMeta(refundTransitionStateFrom)).
+				WithArgs(sqlmock.AnyArg(), domain.RefundStateFailed, sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), "refund-1", "org-1", domain.RefundStateRequested).
+				WillReturnResult(sqlmock.NewResult(0, 0))
+			mock.ExpectQuery(regexp.QuoteMeta(refundGetByIDForOrganization)).
+				WithArgs("refund-1", "org-1").
+				WillReturnRows(sqlmock.NewRows(columns).AddRow(
+					"refund-1", "org-1", "pay-1", "out-1", "stripe", "12.50", "USD", "",
+					tc.state, "ch-1", nil, nil, now, nil, now, now, tc.revision,
+				))
+			repo := NewRefundsRepository(db)
+			changed, err := repo.TransitionStateFrom(context.Background(), &domain.Refund{
+				ID: "refund-1", OrganizationID: "org-1", State: domain.RefundStateFailed,
+			}, domain.RefundStateRequested)
+			if tc.want412 {
+				var appErr *apperrors.Error
+				require.ErrorAs(t, err, &appErr)
+				assert.Equal(t, apperrors.CodePreconditionFailed, appErr.Code)
+				assert.Equal(t, tc.revision, appErr.Meta["revision"])
+			} else {
+				require.NoError(t, err)
+				assert.False(t, changed)
+			}
+			assert.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
 
 // ── 基础设施 ────────────────────────────────────────────────────
 
@@ -57,6 +194,19 @@ func newPayRow() []driver.Value {
 	}
 }
 
+// payExtendedCols matches the single-row projection used by GetByID and the
+// organization-scoped read; list queries continue to use payCols/newPayRow.
+func payExtendedCols() []string {
+	return append(append([]string{}, payCols()[:29]...),
+		"channel_order_no", "attempt_count", "refunded_amount", "refunding_amount",
+		"last_error_code", "last_error_message", "created_at", "updated_at", "revision")
+}
+
+func withExtendedPayColumns(base []driver.Value) []driver.Value {
+	row := append([]driver.Value{}, base[:29]...)
+	return append(row, "ch-order-1", int64(2), 0.0, 0.0, "", "", base[29], base[30], base[31])
+}
+
 // newPayRowNoIdem 没有 idempotency_key 的行
 func newPayRowNoIdem() []driver.Value {
 	productsJSON, _ := json.Marshal([]string{"plan-pro"})
@@ -79,7 +229,7 @@ func TestRepository_GetByID_Found(t *testing.T) {
 
 	mock.ExpectQuery(regexp.QuoteMeta(queryGetPaymentByID)).
 		WithArgs(testPayID).
-		WillReturnRows(sqlmock.NewRows(payCols()).AddRow(newPayRow()...))
+		WillReturnRows(sqlmock.NewRows(payExtendedCols()).AddRow(withExtendedPayColumns(newPayRow())...))
 
 	r := NewRepository(db)
 	p, err := r.GetByID(context.Background(), testPayID)
@@ -98,7 +248,7 @@ func TestRepository_GetByID_FoundNoIdem(t *testing.T) {
 
 	mock.ExpectQuery(regexp.QuoteMeta(queryGetPaymentByID)).
 		WithArgs(testPayID).
-		WillReturnRows(sqlmock.NewRows(payCols()).AddRow(newPayRowNoIdem()...))
+		WillReturnRows(sqlmock.NewRows(payExtendedCols()).AddRow(withExtendedPayColumns(newPayRowNoIdem())...))
 
 	r := NewRepository(db)
 	p, err := r.GetByID(context.Background(), testPayID)
@@ -114,7 +264,7 @@ func TestRepository_GetByID_NotFound(t *testing.T) {
 
 	mock.ExpectQuery(regexp.QuoteMeta(queryGetPaymentByID)).
 		WithArgs("bad").
-		WillReturnRows(sqlmock.NewRows(payCols()))
+		WillReturnRows(sqlmock.NewRows(payExtendedCols()))
 
 	r := NewRepository(db)
 	p, err := r.GetByID(context.Background(), "bad")
@@ -171,6 +321,34 @@ func TestRepository_List_EmptyFilters(t *testing.T) {
 	assert.NoError(t, err)
 	assert.Len(t, items, 0)
 	assert.Equal(t, int64(0), total)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_List_NullableOptionalColumns(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+
+	countArgs := []driver.Value{"", "", "", "", "", "", "", nil, nil}
+	mock.ExpectQuery(regexp.QuoteMeta(queryCountPayments)).WithArgs(countArgs...).
+		WillReturnRows(sqlmock.NewRows([]string{"c"}).AddRow(int64(1)))
+	listArgs := append(append([]driver.Value{}, countArgs...), 20, 0)
+	row := newPayRow()
+	for i := 4; i <= 28; i++ {
+		if i != 11 && i != 26 { // price and status are NOT NULL
+			row[i] = nil
+		}
+	}
+	mock.ExpectQuery(regexp.QuoteMeta(queryListPayments)).WithArgs(listArgs...).
+		WillReturnRows(sqlmock.NewRows(payCols()).AddRow(row...))
+
+	r := NewRepository(db)
+	items, _, err := r.List(context.Background(), domain.ListQuery{Page: 1, PageSize: 20})
+	assert.NoError(t, err)
+	if assert.Len(t, items, 1) {
+		assert.Empty(t, items[0].Provider)
+		assert.Equal(t, "created", items[0].State)
+		assert.Empty(t, items[0].Products)
+	}
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -285,7 +463,7 @@ func TestRepository_Update(t *testing.T) {
 			"Updated", "alipay", "one-time", "succeeded", "ok",
 			"https://new-pay.example.com", "https://new-success.example.com",
 			"new-out-xyz", "", sql.NullString{String: "new-idem", Valid: true},
-			fixedNow6, int64(2), testPayID, testOrgID6,
+			fixedNow6, int64(2), "", 0, "", "", testPayID, testOrgID6,
 		).
 		WillReturnResult(sqlmock.NewResult(1, 1))
 
@@ -306,6 +484,32 @@ func TestRepository_Update(t *testing.T) {
 		Revision:       int64(2),
 	})
 	assert.NoError(t, err)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRepository_UpdateExpectedRevisionStaleReturnsCurrentRevision(t *testing.T) {
+	db, mock := newMockDB(t)
+	defer db.Close()
+
+	mock.ExpectExec(regexp.QuoteMeta(queryUpdatePaymentExpectedRevision)).
+		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), int64(2),
+			sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(),
+			testPayID, testOrgID6, int64(1)).
+		WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectQuery(regexp.QuoteMeta(querySelectPaymentRevision)).
+		WithArgs(testPayID, testOrgID6).
+		WillReturnRows(sqlmock.NewRows([]string{"revision"}).AddRow(int64(6)))
+
+	r := NewRepository(db)
+	err := r.UpdateExpectedRevision(context.Background(), &domain.Payment{
+		ID: testPayID, OrganizationID: testOrgID6, Revision: 2,
+	})
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, apperrors.CodePreconditionFailed, appErr.Code)
+	assert.EqualValues(t, 6, appErr.Meta["revision"])
 	assert.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -346,7 +550,7 @@ func TestRepository_GetByIDForOrganization(t *testing.T) {
 
 	mock.ExpectQuery(regexp.QuoteMeta(queryGetPaymentByIDForOrganization)).
 		WithArgs(testPayID, testOrgID6).
-		WillReturnRows(sqlmock.NewRows(payCols()).AddRow(newPayRow()...))
+		WillReturnRows(sqlmock.NewRows(payExtendedCols()).AddRow(withExtendedPayColumns(newPayRow())...))
 
 	r := NewRepository(db)
 	p, err := r.GetByIDForOrganization(context.Background(), testPayID, testOrgID6)
@@ -362,7 +566,7 @@ func TestRepository_GetByIDForOrganization_ForeignTenantNotFound(t *testing.T) {
 
 	mock.ExpectQuery(regexp.QuoteMeta(queryGetPaymentByIDForOrganization)).
 		WithArgs(testPayID, "foreign-org").
-		WillReturnRows(sqlmock.NewRows(payCols()))
+		WillReturnRows(sqlmock.NewRows(payExtendedCols()))
 
 	r := NewRepository(db)
 	p, err := r.GetByIDForOrganization(context.Background(), testPayID, "foreign-org")

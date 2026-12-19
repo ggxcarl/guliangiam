@@ -9,6 +9,7 @@ import (
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 // localStorage stores objects on the local filesystem.
@@ -114,7 +115,12 @@ func (s *localStorage) Get(ctx context.Context, key string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(path)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, apperrors.WrapInternalf(err, "local storage read")
+	}
+	defer f.Close()
+	data, err := httpbody.ReadLimited(f, objectGetBodyLimit())
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "local storage read")
 	}

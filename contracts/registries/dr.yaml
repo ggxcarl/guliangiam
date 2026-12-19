@@ -1,8 +1,8 @@
 # dr.yaml — RTO/RPO 与恢复演练机器可读口径
-# 事实源：本文件；docs/operations/backup-dr.md §7 为人类可读说明。
+# 事实源：本文件；docs/operations/backup-and-dr.md §7 为人类可读说明。
 version: 1
 owner: architecture
-source_ref: docs/operations/backup-dr.md#7
+source_ref: docs/operations/backup-and-dr.md#7
 tiers:
   - id: L1
     scenario: "Pod / 单实例应用故障"

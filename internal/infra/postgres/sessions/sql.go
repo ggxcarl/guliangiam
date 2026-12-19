@@ -38,11 +38,16 @@ INSERT INTO guliangiam.session_credentials (session_id, token_hash, hash_version
 VALUES ($1::uuid, $2, $3)`
 
 	// queryGetSessionActivity is deliberately narrow: cache-hit authentication
-	// only needs authoritative terminal state, not the joined user/app rows.
+	// needs authoritative terminal state plus privilege elevation. Privileged
+	// fields cannot remain cached: starting or revoking JIT access must take
+	// effect on the very next request even while the session itself is cached.
 	queryGetSessionActivity = `
-SELECT id, session_state, expires_at, revoked_at, last_seen_at, revision
-FROM guliangiam.sessions
-WHERE id = $1::uuid`
+SELECT s.id, s.user_id, u.organization_id, s.session_state, s.expires_at,
+       s.revoked_at, s.last_seen_at, s.revision, s.is_privileged,
+       COALESCE(s.lifecycle_id::text, ''), COALESCE(s.ticket_id::text, '')
+FROM guliangiam.sessions s
+JOIN guliangiam.users u ON u.id = s.user_id
+WHERE s.id = $1::uuid`
 
 	queryGetSessionByID = `
 SELECT s.id,

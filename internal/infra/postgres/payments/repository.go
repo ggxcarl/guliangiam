@@ -93,6 +93,52 @@ func (r Repository) Update(ctx context.Context, p *domain.Payment) error {
 	return nil
 }
 
+func (r Repository) UpdateExpectedRevision(ctx context.Context, p *domain.Payment) error {
+	var idempotencyKey interface{}
+	if p.IdempotencyKey != "" {
+		idempotencyKey = p.IdempotencyKey
+	}
+	expectedRevision := p.Revision - 1
+	tag, err := r.db.Exec(ctx, QueryUpdateExpectedRevision,
+		p.DisplayName, p.Provider, p.Type, p.State, p.Message, p.PayUrl, p.SuccessUrl,
+		p.OutOrderId, p.InvoiceUrl, idempotencyKey, p.UpdatedAt, p.Revision, p.ID,
+		p.OrganizationID, p.ChannelOrderNo, p.AttemptCount, p.LastErrorCode,
+		p.LastErrorMessage, expectedRevision)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return shared.ClassifyRevisionZeroRows(
+			ctx, r.db, querySelectRevision, "payment", "payment not found",
+			expectedRevision, p.ID, p.OrganizationID,
+		)
+	}
+	return nil
+}
+
+func (r Repository) TransitionStateFrom(ctx context.Context, p *domain.Payment, fromState string) (bool, error) {
+	var revision int64
+	err := r.db.QueryRow(ctx, QueryTransitionStateFrom,
+		p.ID, p.OrganizationID, fromState, p.State, p.Message,
+		p.OutOrderId, p.ChannelOrderNo, p.LastErrorCode, p.UpdatedAt,
+	).Scan(&revision)
+	if err == pgx.ErrNoRows {
+		current, readErr := r.GetByIDForOrganization(ctx, p.ID, p.OrganizationID)
+		if readErr != nil {
+			return false, readErr
+		}
+		if current.State == fromState {
+			return false, apperrors.NewRevisionMismatch("payment", current.Revision)
+		}
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	p.Revision = revision
+	return true, nil
+}
+
 func (r Repository) Delete(ctx context.Context, id, organizationID string) error {
 	tag, err := r.db.Exec(ctx, QueryDelete, id, organizationID)
 	if err != nil {

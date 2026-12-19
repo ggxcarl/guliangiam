@@ -9,6 +9,9 @@ import { createTestWrapper } from "@/test-utils/render";
 import ProvidersPage from "./ProvidersPage";
 
 const mockGetUnifiedProviders = vi.fn<(...args: unknown[]) => Promise<unknown>>();
+const mockHasAction = vi.fn<(action: string) => boolean>();
+const mockHasResource = vi.fn<(resource: string) => boolean>();
+const mockNavigate = vi.fn<(...args: unknown[]) => void>();
 
 vi.mock("@/shared/api/iam/provider-extended", () => ({
   getUnifiedProvidersPaginated: (...args: unknown[]) => mockGetUnifiedProviders(...args),
@@ -28,12 +31,34 @@ vi.mock("@/shared/hooks/useResourceNames", () => ({
 }));
 
 vi.mock("@/shared/hooks/usePermissions", () => ({
-  usePermissions: () => ({ hasAction: () => false }),
+  usePermissions: () => ({
+    hasAction: mockHasAction,
+    hasResource: mockHasResource,
+    isLoading: false,
+  }),
 }));
 
 vi.mock("@/shared/ui/PermissionGuard", () => ({
-  PermissionGuard: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  PermissionGuard: ({
+    children,
+    action,
+    resource,
+  }: {
+    children: React.ReactNode;
+    action?: string;
+    resource?: string;
+  }) =>
+    action && !mockHasAction(action)
+      ? null
+      : resource && !mockHasResource(resource)
+        ? null
+        : children,
 }));
+
+vi.mock("react-router-dom", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("react-router-dom")>();
+  return { ...actual, useNavigate: () => mockNavigate };
+});
 
 function renderPage(entry: string) {
   return render(
@@ -52,6 +77,8 @@ function lastListParams(): ProviderListParams {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockHasAction.mockReturnValue(false);
+  mockHasResource.mockReturnValue(true);
   useSessionStore.setState({
     account: { owner: "org-1", name: "operator", isAdmin: false },
     organization: {
@@ -70,6 +97,9 @@ beforeEach(() => {
 describe("ProvidersPage bulk delete selection", () => {
   it("reselects only the failed source:id row after a partial bulk delete", async () => {
     const user = userEvent.setup();
+    mockHasAction.mockImplementation(
+      (action) => action === "provider:delete" || action === "captcha-provider:delete",
+    );
     mockGetUnifiedProviders.mockResolvedValue({
       items: [
         {
@@ -123,6 +153,106 @@ describe("ProvidersPage bulk delete selection", () => {
     );
     await waitFor(() => expect(within(captchaRow).getByRole("checkbox")).toBeChecked());
     expect(within(unifiedRow).getByRole("checkbox")).not.toBeChecked();
+  });
+});
+
+describe("ProvidersPage source permissions", () => {
+  const rows = [
+    {
+      id: "unified-1",
+      organizationId: "org-1",
+      source: "unified",
+      name: "Unified",
+      displayName: "Unified",
+      category: "OAuth",
+      type: "GitHub",
+      enabled: true,
+    },
+    {
+      id: "captcha-1",
+      organizationId: "org-1",
+      source: "captcha",
+      name: "Captcha",
+      displayName: "Captcha",
+      category: "Captcha",
+      type: "recaptcha",
+      enabled: true,
+    },
+    {
+      id: "notification-1",
+      organizationId: "org-1",
+      source: "notification",
+      name: "Notification",
+      displayName: "Notification",
+      category: "Notification",
+      type: "email",
+      enabled: true,
+    },
+    {
+      id: "face-1",
+      organizationId: "org-1",
+      source: "face-id",
+      name: "Face",
+      displayName: "Face",
+      category: "FaceId",
+      type: "aliyun",
+      enabled: true,
+    },
+  ];
+
+  beforeEach(() => {
+    mockGetUnifiedProviders.mockResolvedValue({ items: rows, page: 1, pageSize: 50, total: 4 });
+  });
+
+  it("shows create for a dedicated-only operator and routes all menu items to the unified page", async () => {
+    mockHasAction.mockImplementation((action) => action === "captcha-provider:write");
+    const user = userEvent.setup();
+    renderPage("/providers");
+
+    const create = await screen.findByRole("button", { name: "Create" });
+    expect(create).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "moreActions" })).toBeNull();
+    await user.click(create);
+    expect(mockNavigate).toHaveBeenCalledWith("/providers/new?category=Captcha&source=dedicated");
+  });
+
+  it("gates edit on :write and delete on :delete independently (UI-016)", async () => {
+    // Captcha: write+delete → both actions. Notification: write only → edit
+    // without delete (the exact editor-role shape proven by L6: DELETE 403).
+    mockHasAction.mockImplementation(
+      (action) =>
+        action === "captcha-provider:write" ||
+        action === "captcha-provider:delete" ||
+        action === "notification-provider:write",
+    );
+    renderPage("/providers");
+
+    const captchaRow = (await screen.findByRole("link", { name: "Captcha" })).closest("tr")!;
+    const notificationRow = screen.getByRole("link", { name: "Notification" }).closest("tr")!;
+    const faceRow = screen.getByRole("link", { name: "Face" }).closest("tr")!;
+    const unifiedRow = screen.getByRole("link", { name: "Unified" }).closest("tr")!;
+
+    expect(within(captchaRow).getByRole("button", { name: "Edit" })).toBeInTheDocument();
+    expect(within(captchaRow).getByRole("button", { name: "Delete" })).toBeInTheDocument();
+    expect(within(notificationRow).getByRole("button", { name: "Edit" })).toBeInTheDocument();
+    expect(within(notificationRow).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(within(faceRow).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(within(faceRow).queryByRole("button", { name: "Delete" })).toBeNull();
+    expect(within(unifiedRow).queryByRole("button", { name: "Edit" })).toBeNull();
+    expect(within(unifiedRow).queryByRole("button", { name: "Delete" })).toBeNull();
+  });
+
+  it("disables selection for rows the operator cannot delete and never sends filtered DELETEs", async () => {
+    const user = userEvent.setup();
+    mockHasAction.mockImplementation((action) => action === "captcha-provider:delete");
+    renderPage("/providers");
+
+    const captchaRow = (await screen.findByRole("link", { name: "Captcha" })).closest("tr")!;
+    const notificationRow = screen.getByRole("link", { name: "Notification" }).closest("tr")!;
+    expect(within(notificationRow).getByRole("checkbox")).toBeDisabled();
+    await user.click(within(captchaRow).getByRole("checkbox"));
+    expect(screen.getByRole("button", { name: /batch delete|批量删除/i })).toBeInTheDocument();
+    expect(deleteIamCaptchaProvider).not.toHaveBeenCalled();
   });
 });
 

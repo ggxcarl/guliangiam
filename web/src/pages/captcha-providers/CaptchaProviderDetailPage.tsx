@@ -178,7 +178,7 @@ function CaptchaProviderDetailContent() {
               原独立「验证码测试」页已融合为本页操作按钮。 */}
             <Button onClick={() => setTestOpen(true)}>{tc("captchaTest")}</Button>
             <PermissionGuard
-              action="captcha-provider:write"
+              action="captcha-provider:delete"
               resource="captcha-providers"
               fallback={null}
             >

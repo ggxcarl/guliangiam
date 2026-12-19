@@ -381,7 +381,13 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true", help="零差异门禁模式")
     parser.add_argument("--only", default=None, help="只处理某个注册表（如 naming、state-machines）")
+    parser.add_argument("--output-dir", default=None, help="覆盖渲染目录（例如 docs-next/generated）")
     args = parser.parse_args()
+    global MD_DIR
+    if args.output_dir:
+        output_dir = Path(args.output_dir)
+        MD_DIR = output_dir if output_dir.is_absolute() else ROOT / output_dir
+    MD_DIR.mkdir(parents=True, exist_ok=True)
 
     targets = {}
     for yaml_name, (md_name, title) in REGISTRY_MAP.items():
@@ -402,7 +408,8 @@ def main():
             print(f"  SKIP {yaml_name} (YAML 不存在)")
             continue
 
-        data = yaml.safe_load(open(yaml_path)) or {}
+        with yaml_path.open(encoding="utf-8") as handle:
+            data = yaml.safe_load(handle) or {}
         content = render_registry(yaml_name, title, data)
 
         if args.check:

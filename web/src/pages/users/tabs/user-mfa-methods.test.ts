@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   CONSOLE_ENROLLABLE_MFA_TYPES,
+  canonicalMfaMethodType,
+  isDestructiveMfaReplacement,
   mfaTypeLabelKey,
   readOrgMfaItems,
   resolveAddableMfaTypes,
@@ -97,5 +99,72 @@ describe("readOrgMfaItems", () => {
     expect(readOrgMfaItems(undefined)).toEqual([]);
     expect(readOrgMfaItems({})).toEqual([]);
     expect(readOrgMfaItems({ mfaItems: "SMS" })).toEqual([]);
+  });
+});
+
+describe("canonicalMfaMethodType", () => {
+  it("normalizes whitespace, case and the app→totp enrollment alias", () => {
+    expect(canonicalMfaMethodType("  TOTP ")).toBe("totp");
+    expect(canonicalMfaMethodType("APP")).toBe("totp");
+    expect(canonicalMfaMethodType(undefined)).toBe("");
+  });
+});
+
+describe("isDestructiveMfaReplacement", () => {
+  const totp = { methodType: "totp", enabled: true, verified: true };
+  const sms = { methodType: "sms", enabled: true, verified: true };
+
+  it("treats removing any current row as destructive, even unverified ones", () => {
+    expect(isDestructiveMfaReplacement([totp, sms], [totp])).toBe(true);
+    expect(
+      isDestructiveMfaReplacement(
+        [totp, { methodType: "email", enabled: false, verified: false }],
+        [totp],
+      ),
+    ).toBe(true);
+  });
+
+  it("treats disabling an enabled+verified factor as destructive", () => {
+    expect(
+      isDestructiveMfaReplacement([totp], [{ methodType: "totp", enabled: false, verified: true }]),
+    ).toBe(true);
+  });
+
+  it("does not gate renames, new enrollments or re-enabling a verified factor", () => {
+    // 纯改名：enabled/verified 不变。
+    expect(
+      isDestructiveMfaReplacement(
+        [totp],
+        [{ methodType: "totp", enabled: true, verified: true, displayName: "Phone" }],
+      ),
+    ).toBe(false);
+    // 新增因子。
+    expect(isDestructiveMfaReplacement([totp], [totp, sms])).toBe(false);
+    // 重新启用一个已验证但当前关闭的因子。
+    expect(
+      isDestructiveMfaReplacement(
+        [{ methodType: "sms", enabled: false, verified: true }],
+        [{ methodType: "sms", enabled: true, verified: true }],
+      ),
+    ).toBe(false);
+  });
+
+  it("does not treat disabling an unverified/disabled row as destructive", () => {
+    expect(
+      isDestructiveMfaReplacement(
+        [{ methodType: "email", enabled: false, verified: false }],
+        [{ methodType: "email", enabled: false, verified: false }],
+      ),
+    ).toBe(false);
+  });
+
+  it("matches the app enrollment alias against the stored totp row", () => {
+    // 后端按 ID 优先、canonical methodType 兜底；前端无行 ID，至少保证别名口径一致。
+    expect(
+      isDestructiveMfaReplacement(
+        [{ methodType: "app", enabled: true, verified: true }],
+        [{ methodType: "totp", enabled: false, verified: true }],
+      ),
+    ).toBe(true);
   });
 });

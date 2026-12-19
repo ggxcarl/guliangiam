@@ -116,7 +116,7 @@ func TestExchangeAuthorizationCode_RefreshFamilyIsSelfRoot(t *testing.T) {
 					"org-1": {ID: "org-1", Slug: "org-1"},
 				}},
 				userRepo: &loginTestUserRepository{users: map[string]*userdomain.User{
-					"user-1": {ID: "user-1", OrganizationID: "org-1", Username: "jane"},
+					"user-1": {ID: "user-1", OrganizationID: "org-1", Username: "jane", Status: "active"},
 				}},
 			},
 			tokenRepo: tokenRepo,

@@ -195,22 +195,43 @@ func RegisterChiRoutes(router chi.Router, handler Handler) {
 
 		route.WriteJSON(w, http.StatusOK, presenter.NewActionResponse("enabled", "provider enabled"))
 	})
+
+	// 显式停用：active → disabled。DELETE 对 active 行返回 409 并要求先停用，
+	// 本路由补齐该生命周期缺口，与 /enable 对称；停用不删除配置与凭据。
+	router.Post("/api/v1/providers/{id}/disable", func(w http.ResponseWriter, r *http.Request) {
+		organizationID, err := trustedOrgID(r, r.URL.Query().Get("organizationId"))
+		if err != nil {
+			route.WriteError(w, r, err)
+			return
+		}
+		if err := handler.Disable(r.Context(), chi.URLParam(r, "id"), organizationID); err != nil {
+			route.WriteError(w, r, err)
+			return
+		}
+
+		route.WriteJSON(w, http.StatusOK, presenter.NewActionResponse("disabled", "provider disabled"))
+	})
 }
 
 // RegisterGlobalChiRoutes registers cross-organization global listing routes.
 // Every route is gated on the verified platform administrator principal.
 func RegisterGlobalChiRoutes(router chi.Router, handler Handler) {
 	router.Get("/api/v1/global/providers", authtransport.RequirePlatformAdmin(func(w http.ResponseWriter, r *http.Request) {
+		ctx, organizationID, err := authtransport.GlobalListOrganizationFilter(r)
+		if err != nil {
+			route.WriteError(w, r, err)
+			return
+		}
 		request := ListProvidersRequest{
 			Page:           route.QueryInt(r, "page", 1),
 			PageSize:       route.QueryInt(r, "pageSize", route.DefaultPageSize),
-			OrganizationID: "", // Cross-organization: no org filter
+			OrganizationID: organizationID,
 			Keyword:        r.URL.Query().Get("keyword"),
 			Category:       r.URL.Query().Get("category"),
 			ProviderType:   r.URL.Query().Get("providerType"),
 		}
 
-		response, err := handler.List(r.Context(), request)
+		response, err := handler.List(ctx, request)
 		if err != nil {
 			route.WriteError(w, r, err)
 			return

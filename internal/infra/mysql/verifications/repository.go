@@ -25,6 +25,9 @@ type verificationRow struct {
 	ID             string
 	OrganizationID string
 	Type           string
+	Purpose        string
+	UserID         string
+	ApplicationID  string
 	Recipient      string
 	Code           string
 	Status         string
@@ -46,7 +49,7 @@ func (r Repository) scanVerification(scanner interface{ Scan(...any) error }) (*
 	var row verificationRow
 	if err := scanner.Scan(
 		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-		&row.Status, &row.ExpiresAt, &row.CreatedAt,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID,
 	); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, apperrors.NewNotFound("verification not found")
@@ -87,7 +90,7 @@ func (r Repository) List(ctx context.Context, query domain.ListQuery) ([]*domain
 		var row verificationRow
 		if err := rows.Scan(
 			&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-			&row.Status, &row.ExpiresAt, &row.CreatedAt,
+			&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID,
 		); err != nil {
 			return nil, 0, err
 		}
@@ -105,7 +108,7 @@ func (r Repository) Create(ctx context.Context, verification *domain.Verificatio
 	_, err := r.db.ExecContext(ctx, queryCreateVerification,
 		verification.ID, verification.OrganizationID, verification.Type,
 		verification.Recipient, verification.Code, verification.Status,
-		verification.ExpiresAt, verification.CreatedAt,
+		verification.ExpiresAt, verification.CreatedAt, verification.Purpose, verification.UserID,
 	)
 	return err
 }
@@ -128,13 +131,13 @@ func (r Repository) UpdateStatus(ctx context.Context, id, status string) error {
 }
 
 // GetActiveByRecipientAndCode 查活跃的 (pending + 未过期) verification。
-func (r Repository) GetActiveByRecipientAndCode(ctx context.Context, recipient, code, verificationType string) (*domain.Verification, error) {
+func (r Repository) GetActiveByRecipientAndCode(ctx context.Context, organizationID, recipient, code, verificationType string) (*domain.Verification, error) {
 	var row verificationRow
 	err := r.db.QueryRowContext(ctx, queryGetActiveVerificationByRecipientAndCode,
-		recipient, code, verificationType,
+		recipient, code, verificationType, organizationID, organizationID, organizationID,
 	).Scan(
 		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-		&row.Status, &row.ExpiresAt, &row.CreatedAt,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -147,14 +150,59 @@ func (r Repository) GetActiveByRecipientAndCode(ctx context.Context, recipient, 
 }
 
 // GetActiveByRecipient 查活跃的 (pending + 未过期) verification，不要求 code 匹配。
-func (r Repository) GetActiveByRecipient(ctx context.Context, recipient, verificationType string) (*domain.Verification, error) {
+func (r Repository) GetActiveByRecipient(ctx context.Context, organizationID, recipient, verificationType string) (*domain.Verification, error) {
 	var row verificationRow
-	err := r.db.QueryRowContext(ctx, queryGetActiveVerificationByRecipient, recipient, verificationType).Scan(
+	err := r.db.QueryRowContext(ctx, queryGetActiveVerificationByRecipient, recipient, verificationType, organizationID, organizationID, organizationID).Scan(
 		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
-		&row.Status, &row.ExpiresAt, &row.CreatedAt,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
+			return nil, apperrors.NewNotFound("verification not found or expired")
+		}
+		return nil, err
+	}
+	v := toVerification(row)
+	return &v, nil
+}
+
+// GetActiveBoundByRecipientAndCode filters subject/application before LIMIT 1.
+func (r Repository) GetActiveBoundByRecipientAndCode(ctx context.Context, organizationID, recipient, code, verificationType, purpose, expectedUserID, expectedApplicationID string) (*domain.Verification, error) {
+	normalizedPurpose := domain.NormalizePurpose(purpose)
+	var row verificationRow
+	err := r.db.QueryRowContext(ctx, queryGetActiveBoundVerificationByRecipientAndCode,
+		recipient, code, verificationType,
+		organizationID, organizationID, organizationID,
+		normalizedPurpose, normalizedPurpose, normalizedPurpose,
+		expectedUserID, expectedUserID,
+		expectedApplicationID, expectedApplicationID,
+	).Scan(
+		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, apperrors.NewNotFound("verification not found or expired")
+		}
+		return nil, err
+	}
+	v := toVerification(row)
+	return &v, nil
+}
+
+// GetActiveByRecipientAndPurpose selects the newest pending row in one flow,
+// preventing a newer code from another purpose from masking an older valid
+// code during digest fallback and provider-managed verification.
+func (r Repository) GetActiveByRecipientAndPurpose(ctx context.Context, organizationID, recipient, verificationType, purpose string) (*domain.Verification, error) {
+	var row verificationRow
+	err := r.db.QueryRowContext(ctx, queryGetActiveVerificationByRecipientAndPurpose,
+		recipient, verificationType, domain.NormalizePurpose(purpose), domain.NormalizePurpose(purpose), organizationID, organizationID, organizationID,
+	).Scan(
+		&row.ID, &row.OrganizationID, &row.Type, &row.Recipient, &row.Code,
+		&row.Status, &row.ExpiresAt, &row.CreatedAt, &row.Purpose, &row.UserID, &row.ApplicationID,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, apperrors.NewNotFound("verification not found or expired")
 		}
 		return nil, err
@@ -194,6 +242,9 @@ func toVerification(row verificationRow) domain.Verification {
 		ID:             row.ID,
 		OrganizationID: row.OrganizationID,
 		Type:           row.Type,
+		Purpose:        row.Purpose,
+		UserID:         row.UserID,
+		ApplicationID:  row.ApplicationID,
 		Recipient:      row.Recipient,
 		Code:           row.Code,
 		Status:         row.Status,

@@ -94,6 +94,16 @@ else
     BASE="HEAD"
 fi
 
+if ! git -C "$ROOT" rev-parse --verify --quiet "${BASE}^{commit}" >/dev/null; then
+    if [ "$MODE" = "strict" ]; then
+        echo -e "${RED}FAIL: 增量基线不存在或未 fetch：${BASE}${NC}"
+        echo "  请在 CI 中使用 fetch-depth: 0，或先 git fetch 对应 base/before commit。"
+        exit 1
+    fi
+    echo -e "${YELLOW}WARN: 增量基线 ${BASE} 不存在，退回 HEAD${NC}"
+    BASE="HEAD"
+fi
+
 count_issues() { grep -cE '^[^ ].*\.go:[0-9]+:' "$1" || true; }
 
 STATUS=0

@@ -392,8 +392,11 @@ func TestActionsPreToken_RefreshNilDispatcherKeepsLegacy(t *testing.T) {
 
 func deviceActionsFixture(t *testing.T) (*Service, *fakeActionsDispatcher) {
 	t.Helper()
-	app := newTestApp()
 	entry := deviceTestEntry(nil)
+	app := newTestApp()
+	app.ClientID = entry.ClientID
+	app.TokenEndpointAuthMethod = applicationdomain.TokenEndpointAuthMethodNone
+	app.GrantTypes = []string{deviceCodeGrantType}
 	entry.Verified = true
 	entry.UserID = testUserID
 	entry.OrganizationID = testOrgID

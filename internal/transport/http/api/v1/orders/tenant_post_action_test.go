@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	domain "github.com/guliangiam/guliangiam/internal/domain/orders"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -94,7 +96,17 @@ func TestOrderPostActions_OwnTenantSucceeds(t *testing.T) {
 				assert.Equal(t, idorOrderSessionOrg, org)
 			}
 			assert.Equal(t, 1, repo.updateCalls)
-			assert.Empty(t, records.created)
+			if tt.name == "cancel" {
+				require.Len(t, records.created, 1)
+				assert.Equal(t, "order.updated", records.created[0].Action)
+				assert.Equal(t, domain.StatePaymentPending, records.created[0].Metadata["fromState"])
+				assert.Equal(t, domain.StateCancelled, records.created[0].Metadata["toState"])
+			} else {
+				// The harness has no payment gateway: pay records only the
+				// unavailable message, while notify-paid does not advance an
+				// unverified callback. Neither is a lifecycle transition.
+				assert.Empty(t, records.created)
+			}
 			assert.Equal(t, idorOrderSessionOrg, repo.orders[0].OrganizationID)
 		})
 	}

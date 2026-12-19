@@ -139,23 +139,33 @@ func TestSessions_GetByID_PopulatesTokenHash(t *testing.T) {
 }
 
 type activityRow struct {
-	id        string
-	state     string
-	expiresAt time.Time
-	revokedAt *time.Time
-	lastSeen  time.Time
-	revision  int64
+	id          string
+	userID      string
+	orgID       string
+	state       string
+	expiresAt   time.Time
+	revokedAt   *time.Time
+	lastSeen    time.Time
+	revision    int64
+	privileged  bool
+	lifecycleID string
+	ticketID    string
 }
 
 // Scan implements pgx.Row directly because shared.MockRow intentionally only
 // supports basic scalar types, not *time.Time/**time.Time destinations.
 func (r activityRow) Scan(dest ...any) error {
 	*(dest[0].(*string)) = r.id
-	*(dest[1].(*string)) = r.state
-	*(dest[2].(*time.Time)) = r.expiresAt
-	*(dest[3].(**time.Time)) = r.revokedAt
-	*(dest[4].(*time.Time)) = r.lastSeen
-	*(dest[5].(*int64)) = r.revision
+	*(dest[1].(*string)) = r.userID
+	*(dest[2].(*string)) = r.orgID
+	*(dest[3].(*string)) = r.state
+	*(dest[4].(*time.Time)) = r.expiresAt
+	*(dest[5].(**time.Time)) = r.revokedAt
+	*(dest[6].(*time.Time)) = r.lastSeen
+	*(dest[7].(*int64)) = r.revision
+	*(dest[8].(*bool)) = r.privileged
+	*(dest[9].(*string)) = r.lifecycleID
+	*(dest[10].(*string)) = r.ticketID
 	return nil
 }
 
@@ -164,11 +174,15 @@ func TestSessions_GetActivity_ScansAuthoritativeTerminalState(t *testing.T) {
 	revokedAt := now.Add(-time.Minute)
 	db := &shared.MockDBTX{
 		QueryRowFn: func(_ context.Context, query string, args ...any) pgx.Row {
-			assert.Contains(t, query, "SELECT id, session_state, expires_at, revoked_at, last_seen_at, revision")
+			assert.Contains(t, query, "SELECT s.id, s.user_id, u.organization_id, s.session_state")
+			assert.Contains(t, query, "s.is_privileged")
+			assert.Contains(t, query, "COALESCE(s.lifecycle_id::text, ''), COALESCE(s.ticket_id::text, '')")
+			assert.Contains(t, query, "JOIN guliangiam.users u ON u.id = s.user_id")
 			assert.Equal(t, []any{"session-1"}, args)
 			return activityRow{
-				id: "session-1", state: "revoked", expiresAt: now.Add(time.Hour),
-				revokedAt: &revokedAt, lastSeen: now, revision: 7,
+				id: "session-1", userID: "user-1", orgID: "org-1", state: "revoked",
+				expiresAt: now.Add(time.Hour), revokedAt: &revokedAt, lastSeen: now,
+				revision: 7, privileged: true, lifecycleID: "lifecycle-1", ticketID: "ticket-1",
 			}
 		},
 	}
@@ -180,6 +194,11 @@ func TestSessions_GetActivity_ScansAuthoritativeTerminalState(t *testing.T) {
 	require.NotNil(t, activity.RevokedAt)
 	assert.Equal(t, revokedAt, *activity.RevokedAt)
 	assert.Equal(t, int64(7), activity.Revision)
+	assert.True(t, activity.IsPrivileged)
+	assert.Equal(t, "user-1", activity.UserID)
+	assert.Equal(t, "org-1", activity.OrganizationID)
+	assert.Equal(t, "lifecycle-1", activity.LifecycleID)
+	assert.Equal(t, "ticket-1", activity.TicketID)
 }
 
 func TestSessions_GetByTokenHash_UsesCredentialJoinAndPopulatesID(t *testing.T) {

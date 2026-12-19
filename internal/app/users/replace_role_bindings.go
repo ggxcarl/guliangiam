@@ -6,6 +6,7 @@ import (
 	"github.com/guliangiam/guliangiam/internal/app/jml"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
 // diffRoleIDs 计算替换前后的角色差集（Mover 出站事件用）。
@@ -50,6 +51,28 @@ func (s *Service) ReplaceUserRoleBindings(ctx context.Context, organizationID, u
 		if err != nil {
 			return err
 		}
+		locked, err := lockRoleBindingOwner(ctx, tx, userID)
+		if err != nil {
+			return err
+		}
+		if locked {
+			fresh, err := tx.Users().GetByIDForOrganization(ctx, userID, organizationID)
+			if err != nil {
+				return err
+			}
+			user = fresh
+			binder, ok := tx.Users().(interface {
+				ListRoleBindingsByUser(context.Context, string) ([]userdomain.UserRoleBinding, error)
+			})
+			if !ok {
+				return apperrors.NewUnavailable("user store does not support locked role-binding reads")
+			}
+			bindings, err := binder.ListRoleBindingsByUser(ctx, userID)
+			if err != nil {
+				return err
+			}
+			user.RoleBindings = bindings
+		}
 
 		// Role ids are tenant resources: a foreign or missing role must reject
 		// the whole replacement before any write or audit.
@@ -60,17 +83,41 @@ func (s *Service) ReplaceUserRoleBindings(ctx context.Context, organizationID, u
 		}
 
 		bindings := make([]userdomain.UserRoleBinding, 0, len(commands))
+		requested := make(map[string]struct{}, len(commands))
 		for _, command := range commands {
+			requested[command.RoleID] = struct{}{}
 			bindings = append(bindings, userdomain.UserRoleBinding{UserID: userID, RoleID: command.RoleID})
+		}
+		// The SQL replacement preserves lifecycle-owned JIT rows. Include them
+		// in the aggregate used for Mover diffing so saving the ordinary role
+		// set does not emit a false role.removed event for a protected grant.
+		if locked {
+			jitReader, ok := tx.Users().(interface {
+				ListJITRoleBindingIDs(context.Context, string) ([]string, error)
+			})
+			if !ok {
+				return apperrors.NewUnavailable("user store does not support JIT role-binding provenance")
+			}
+			jitRoleIDs, err := jitReader.ListJITRoleBindingIDs(ctx, userID)
+			if err != nil {
+				return err
+			}
+			for _, roleID := range jitRoleIDs {
+				if _, exists := requested[roleID]; exists {
+					continue
+				}
+				requested[roleID] = struct{}{}
+				bindings = append(bindings, userdomain.UserRoleBinding{UserID: userID, RoleID: roleID})
+			}
 		}
 
 		oldRoleIDs := make([]string, 0, len(user.RoleBindings))
 		for _, binding := range user.RoleBindings {
 			oldRoleIDs = append(oldRoleIDs, binding.RoleID)
 		}
-		newRoleIDs := make([]string, 0, len(commands))
-		for _, command := range commands {
-			newRoleIDs = append(newRoleIDs, command.RoleID)
+		newRoleIDs := make([]string, 0, len(bindings))
+		for _, binding := range bindings {
+			newRoleIDs = append(newRoleIDs, binding.RoleID)
 		}
 
 		user.RoleBindings = bindings
@@ -82,6 +129,10 @@ func (s *Service) ReplaceUserRoleBindings(ctx context.Context, organizationID, u
 		}
 
 		if err := tx.Users().ReplaceRoleBindings(ctx, userID, bindings); err != nil {
+			return err
+		}
+
+		if err := s.enqueueRoleProjection(ctx, tx, user.OrganizationID, userID); err != nil {
 			return err
 		}
 
@@ -113,5 +164,6 @@ func (s *Service) ReplaceUserRoleBindings(ctx context.Context, organizationID, u
 		return err
 	}
 
-	return s.resyncUserRoles(ctx, userID)
+	s.projectUserRolesAfterCommit(ctx, userID)
+	return nil
 }

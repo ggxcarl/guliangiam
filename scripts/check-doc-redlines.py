@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import os
 import re
 import sys
@@ -60,10 +61,10 @@ CONTEXT_EXEMPTIONS: list[str] = [
 SKIP_DIRS = {"generated"}
 
 
-def iter_markdown() -> list[str]:
+def iter_markdown(docs_root: str) -> list[str]:
     paths: list[str] = []
-    for dirpath, dirnames, filenames in os.walk(DOCS):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+    for dirpath, dirnames, filenames in os.walk(docs_root):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and d != "docs-archive")
         for name in sorted(filenames):
             if name.endswith(".md"):
                 paths.append(os.path.join(dirpath, name))
@@ -84,9 +85,13 @@ def exempted(line: str, word: str) -> bool:
 
 
 def main() -> int:
+    parser = argparse.ArgumentParser(description="检查文档批次叙事和无依据进度词")
+    parser.add_argument("--root", default=DOCS)
+    args = parser.parse_args()
+    evidence_based_set = os.path.isfile(os.path.join(args.root, "engineering/document-control.md"))
     hits: list[str] = []
     scanned = 0
-    for abspath in iter_markdown():
+    for abspath in iter_markdown(args.root):
         rel = os.path.relpath(abspath, REPO)
         try:
             lines = open(abspath, encoding="utf-8").read().split("\n")
@@ -98,7 +103,7 @@ def main() -> int:
                 for rule, pattern in BATCH_RULES:
                     if pattern.search(line):
                         hits.append(f"FAIL: {rule} {rel}:{lineno}: {pattern.pattern} | {line.strip()}")
-            if is_progress_scanned(rel):
+            if is_progress_scanned(rel) and not evidence_based_set:
                 for rule, word in PROGRESS_RULES:
                     if word in line and not exempted(line, word):
                         hits.append(f"FAIL: {rule} {rel}:{lineno}: {word} | {line.strip()}")

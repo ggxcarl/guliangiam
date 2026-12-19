@@ -12,6 +12,7 @@ import (
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	platformpagination "github.com/guliangiam/guliangiam/internal/platform/pagination"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
 
 // pagedOrganizationNameRepository serves one page at a time and clamps the
@@ -56,7 +57,7 @@ func TestService_GetOrganizationNames_ScansBeyondTheFirstPage(t *testing.T) {
 	}
 
 	svc := Service{Clock: clock.SystemClock{}, UOW: pagedOrganizationNameUoW{repo: pagedOrganizationNameRepository{orgs: orgs}}}
-	items, err := svc.GetOrganizationNames(context.Background())
+	items, err := svc.GetOrganizationNames(tenantctx.System(context.Background()))
 	require.NoError(t, err)
 	require.Len(t, items, len(orgs))
 	assert.Equal(t, "org-200", items[len(items)-1].ID)

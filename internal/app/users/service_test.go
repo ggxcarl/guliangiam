@@ -56,6 +56,7 @@ import (
 	radiusconfigdomain "github.com/guliangiam/guliangiam/internal/domain/radiusconfigs"
 	rebac "github.com/guliangiam/guliangiam/internal/domain/rebac"
 	recordsdomain "github.com/guliangiam/guliangiam/internal/domain/records"
+	remembermedomain "github.com/guliangiam/guliangiam/internal/domain/rememberme"
 	resourcedomain "github.com/guliangiam/guliangiam/internal/domain/resources"
 	riskdomain "github.com/guliangiam/guliangiam/internal/domain/risk"
 	roledomain "github.com/guliangiam/guliangiam/internal/domain/roles"
@@ -66,6 +67,7 @@ import (
 	ticketdomain "github.com/guliangiam/guliangiam/internal/domain/tickets"
 	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	transactiondomain "github.com/guliangiam/guliangiam/internal/domain/transactions"
+	trusteddevicesdomain "github.com/guliangiam/guliangiam/internal/domain/trusteddevices"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	"github.com/guliangiam/guliangiam/internal/domain/web3identity"
@@ -102,6 +104,7 @@ func (g svcFakeUUIDErr) NewString() (string, error) {
 type svcMockUserRepo struct {
 	getByIDFn                          func(ctx context.Context, id string) (*userdomain.User, error)
 	getByIDForOrganizationFn           func(ctx context.Context, id, organizationID string) (*userdomain.User, error)
+	lockByIDFn                         func(ctx context.Context, id string) error
 	getByUsernameFn                    func(ctx context.Context, organizationID, username string) (*userdomain.User, error)
 	listFn                             func(ctx context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error)
 	createFn                           func(ctx context.Context, user *userdomain.User) error
@@ -116,6 +119,9 @@ type svcMockUserRepo struct {
 	replaceMfaMethodsFn                func(ctx context.Context, userID string, methods []userdomain.UserMfaMethod) error
 	replaceRoleBindingsFn              func(ctx context.Context, userID string, bindings []userdomain.UserRoleBinding) error
 	listRoleNamesFn                    func(ctx context.Context, userID string) ([]string, error)
+	jitRoleIDs                         []string
+	listJITErr                         error
+	listRoleBindingsFn                 func(context.Context, string) ([]userdomain.UserRoleBinding, error)
 	replaceGroupMembershipsFn          func(ctx context.Context, userID string, memberships []userdomain.UserGroupMembership) error
 	deleteFn                           func(ctx context.Context, id, organizationID string) error
 	countFn                            func(ctx context.Context, organizationID string) (int64, error)
@@ -148,8 +154,21 @@ func (r *svcMockUserRepo) GetByLoginIdentifier(ctx context.Context, organization
 	return r.GetByUsername(ctx, organizationID, identifier)
 }
 
-// LockByID 是会话记账用的行级锁；本测试不经过并发会话策略，占位即可。
-func (r *svcMockUserRepo) LockByID(context.Context, string) error { return nil }
+func (r *svcMockUserRepo) CountLoginEmailUsers(context.Context, string, string) (int64, error) {
+	return 1, nil
+}
+
+func (r *svcMockUserRepo) CountLoginPhoneUsers(context.Context, string, []string) (int64, error) {
+	return 1, nil
+}
+
+// LockByID 提供用户行锁测试钩子；默认不阻塞。
+func (r *svcMockUserRepo) LockByID(ctx context.Context, id string) error {
+	if r.lockByIDFn != nil {
+		return r.lockByIDFn(ctx, id)
+	}
+	return nil
+}
 
 func (r *svcMockUserRepo) List(ctx context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error) {
 	if r.listFn != nil {
@@ -186,7 +205,7 @@ func (r *svcMockUserRepo) UpdateProfile(ctx context.Context, profile *userdomain
 	return nil
 }
 
-func (r *svcMockUserRepo) SetContactVerifiedForOrganization(context.Context, string, string, bool, bool) error {
+func (r *svcMockUserRepo) MarkContactVerifiedForOrganization(context.Context, string, string, string, string) error {
 	return nil
 }
 
@@ -212,6 +231,10 @@ func (r *svcMockUserRepo) ReplaceIdentities(ctx context.Context, userID string, 
 	if r.replaceIdentitiesFn != nil {
 		return r.replaceIdentitiesFn(ctx, userID, identities)
 	}
+	return nil
+}
+
+func (r *svcMockUserRepo) UpdateIdentity(context.Context, *userdomain.UserIdentity) error {
 	return nil
 }
 
@@ -246,6 +269,24 @@ func (r *svcMockUserRepo) ReplaceRoleBindings(ctx context.Context, userID string
 func (r *svcMockUserRepo) ListRoleNames(ctx context.Context, userID string) ([]string, error) {
 	if r.listRoleNamesFn != nil {
 		return r.listRoleNamesFn(ctx, userID)
+	}
+	return nil, nil
+}
+
+func (r *svcMockUserRepo) ListJITRoleBindingIDs(context.Context, string) ([]string, error) {
+	return append([]string(nil), r.jitRoleIDs...), r.listJITErr
+}
+
+func (r *svcMockUserRepo) ListRoleBindingsByUser(ctx context.Context, userID string) ([]userdomain.UserRoleBinding, error) {
+	if r.listRoleBindingsFn != nil {
+		return r.listRoleBindingsFn(ctx, userID)
+	}
+	if r.getByIDFn != nil {
+		user, err := r.getByIDFn(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		return append([]userdomain.UserRoleBinding(nil), user.RoleBindings...), nil
 	}
 	return nil, nil
 }
@@ -345,6 +386,25 @@ func (r *svcMockOrgRepo) HasDeletedWithSlug(_ context.Context, _ string) (bool, 
 // use cases perform before writing role bindings / group memberships.
 type svcAnyRoleRepo struct {
 	roledomain.Repository
+	nameExists bool
+	lockErr    error
+	roles      []*roledomain.Role
+}
+
+func (r svcAnyRoleRepo) ListAllForOrganization(context.Context, string) ([]*roledomain.Role, error) {
+	return r.roles, nil
+}
+
+func (r svcAnyRoleRepo) LockRoleGraphForOrganization(context.Context, string) error {
+	return nil
+}
+
+func (r svcAnyRoleRepo) LockOrganizationForRoleMutations(context.Context, string) error {
+	return r.lockErr
+}
+
+func (r svcAnyRoleRepo) ExistsByNameForOrganization(context.Context, string, string) (bool, error) {
+	return r.nameExists, nil
 }
 
 func (svcAnyRoleRepo) GetByIDForOrganization(_ context.Context, id, organizationID string) (*roledomain.Role, error) {
@@ -360,6 +420,13 @@ func (svcAnyGroupRepo) GetByIDForOrganization(_ context.Context, id, organizatio
 }
 
 // svcTestUnitOfWork implements appuow.UnitOfWork
+func (u *svcTestUnitOfWork) LockUserRoleBindings(ctx context.Context, userID string) error {
+	if u.users != nil && u.users.lockByIDFn != nil {
+		return u.users.lockByIDFn(ctx, userID)
+	}
+	return nil
+}
+
 type svcTestUnitOfWork struct {
 	audituow.AuditUOW
 	users         *svcMockUserRepo
@@ -368,9 +435,18 @@ type svcTestUnitOfWork struct {
 	groups        groupsdomain.Repository
 	records       recordsdomain.Repository
 	providers     providerdomain.Repository
+	sessions      *mockSessionRepo
+	tokens        *mockTokenRepo
+	trusted       trusteddevicesdomain.Repository
+	rememberMe    remembermedomain.Repository
+	outbox        domainoutbox.Repository
+	mfaChallenges mfachallengedomain.Repository
 }
 
-func (u *svcTestUnitOfWork) Outbox() domainoutbox.Repository                       { return u.OutboxOrNoop(nil) }
+func (u svcTestUnitOfWork) TrustedDevices() trusteddevicesdomain.Repository { return u.trusted }
+func (u svcTestUnitOfWork) RememberMe() remembermedomain.Repository         { return u.rememberMe }
+
+func (u *svcTestUnitOfWork) Outbox() domainoutbox.Repository                       { return u.OutboxOrNoop(u.outbox) }
 func (u svcTestUnitOfWork) Applications() applications.Repository                  { return nil }
 func (u svcTestUnitOfWork) AuthorizationCodes() authorizationcodedomain.Repository { return nil }
 func (u svcTestUnitOfWork) Certs() certdomain.Repository                           { return nil }
@@ -404,7 +480,7 @@ func (u svcTestUnitOfWork) Consents() consentdomain.Repository              { re
 func (u svcTestUnitOfWork) Gateway() gatewaydomain.Repository               { return nil }
 func (u svcTestUnitOfWork) Groups() groupsdomain.Repository                 { return u.groups }
 func (u svcTestUnitOfWork) Invitations() invitationsdomain.Repository       { return nil }
-func (u svcTestUnitOfWork) MfaChallenges() mfachallengedomain.Repository    { return nil }
+func (u svcTestUnitOfWork) MfaChallenges() mfachallengedomain.Repository { return u.mfaChallenges }
 func (u svcTestUnitOfWork) Organizations() orgdomain.Repository {
 	if u.organizations == nil {
 		// Use cases that only read the organization for derived metadata (e.g.
@@ -422,9 +498,19 @@ func (u svcTestUnitOfWork) Organizations() orgdomain.Repository {
 func (u svcTestUnitOfWork) Permissions() permissiondomain.Repository { return nil }
 func (u svcTestUnitOfWork) Providers() providerdomain.Repository     { return u.providers }
 func (u svcTestUnitOfWork) Roles() roledomain.Repository             { return u.roles }
-func (u svcTestUnitOfWork) Sessions() sessiondomain.Repository       { return nil }
-func (u svcTestUnitOfWork) Tokens() tokendomain.Repository           { return nil }
-func (u svcTestUnitOfWork) Users() userdomain.Repository             { return u.users }
+func (u svcTestUnitOfWork) Sessions() sessiondomain.Repository {
+	if u.sessions != nil {
+		return u.sessions
+	}
+	return &mockSessionRepo{}
+}
+func (u svcTestUnitOfWork) Tokens() tokendomain.Repository {
+	if u.tokens != nil {
+		return u.tokens
+	}
+	return &mockTokenRepo{}
+}
+func (u svcTestUnitOfWork) Users() userdomain.Repository { return u.users }
 func (u *svcTestUnitOfWork) Records() recordsdomain.Repository {
 	return u.RecordsOrNoop(u.records)
 }

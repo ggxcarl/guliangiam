@@ -7,6 +7,7 @@ import (
 	"time"
 
 	domainauth "github.com/guliangiam/guliangiam/internal/domain/auth"
+	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
 	riskdomain "github.com/guliangiam/guliangiam/internal/domain/risk"
 
@@ -115,6 +116,10 @@ type Service struct {
 	// CasbinPolicyManager resolves real Casbin p-policies for role actors.
 	// Nil → permissions_query.go falls back to the hard-coded role semantics.
 	CasbinPolicyManager domainpermissions.CasbinPolicyManager
+	// UserRolePolicies projects invitation/signup role bindings into the same
+	// Casbin grouping store used by user-management writes. It is intentionally
+	// narrow so auth does not depend on the full users service.
+	UserRolePolicies UserRoleProjectionManager
 	// ProviderTokenCipher seals the upstream OAuth access token kept in the
 	// session for provider logout. Nil falls back to the platform encryptor
 	// when a KEK is configured; without one the token is not retained.
@@ -122,12 +127,18 @@ type Service struct {
 	// socialOIDCStates binds generic OIDC nonce/PKCE values to an authorization
 	// state. Nil uses the process-wide store; tests inject an isolated one.
 	socialOIDCStates *socialOIDCStateStore
+	// PolicyInheritance resolves effective mfaItems for self-service passkey
+	// enrollment. A parent chain without this reader fails closed.
+	PolicyInheritance orgdomain.PolicyInheritanceRepository
 
 	// permissionCache memoizes GetCurrentUserPermissions results for 5 minutes
 	// per (orgSlug, username). The cache key is "orgSlug|username". Stale entries
 	// expire via cachedPermission.expiresAt; there is no background GC, so the
 	// map only grows as long as distinct (org, user) pairs access it.
 	permissionCache *sync.Map
+	// PermissionCacheBus optionally fans invalidation out to other backend
+	// instances. Nil preserves process-local invalidation only.
+	PermissionCacheBus PermissionCacheInvalidationBus
 }
 
 // ProviderTokenCipher seals and opens the upstream provider access token that

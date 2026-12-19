@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { App, Form } from "antd";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -42,6 +42,12 @@ import {
 } from "@/shared/lib/server-error";
 import { buildIdvReturnUrl, CloudAuthMetaError, collectMetaInfo } from "@/shared/lib/cloudauth-sdk";
 import { idvPendingStorageKey, useIdvPendingPolling } from "@/shared/hooks/useIdvPendingPolling";
+import {
+  clearSubmittedTouchedFields,
+  invalidateProfileIdentityCaches,
+  publishProfileSync,
+  useProfileIdentitySync,
+} from "@/features/profile/profile-sync";
 
 export function useAccountPage() {
   const { message } = App.useApp();
@@ -49,6 +55,7 @@ export function useAccountPage() {
   const { t: tc } = useTranslation("common");
   const queryClient = useQueryClient();
   const [profileForm] = Form.useForm();
+  const preserveProfileThroughRefetch = useRef(false);
   const [realNameForm] = Form.useForm();
   // SDK 注入 + metaInfo 采集是发起实名认证的前置阶段，按钮据此改文案。
   const [idvCollecting, setIdvCollecting] = useState(false);
@@ -72,10 +79,14 @@ export function useAccountPage() {
     queryFn: () => getProviders(),
   });
 
-  // 组织级账户项规则（accountItems）：读取失败（如普通用户无 organizations:read）时
-  // 保持空数组，useAccountItems 对未定义字段默认全部可见可编辑（fail-open）。
+  // 组织级账户项规则（accountItems）：只有成功返回的空配置才表示无限制；
+  // 读取失败由资料表单显示警告并进入只读安全态，不能当作“无规则”。
   const orgId = account?.organization?.id;
-  const { data: orgSettings } = useQuery({
+  const {
+    data: orgSettings,
+    isError: orgSettingsError,
+    refetch: refetchOrgSettings,
+  } = useQuery({
     queryKey: ["organization-settings", orgId],
     queryFn: () => getOrganizationSettings(orgId!),
     enabled: !!orgId,
@@ -111,6 +122,23 @@ export function useAccountPage() {
   });
   const radiusProviderOptions = radiusProvidersQuery.data ?? [];
 
+  // Profile and contact bindings project into several independent caches:
+  // the account form reads ["user", id], AppShell reads ["session"], and the
+  // account context has its own ["auth", "account"] key. Refresh all of them
+  // together so a successful write does not leave stale email/phone/name in
+  // the form or top bar until a full page reload.
+  const refreshAccountIdentity = async () => {
+    await invalidateProfileIdentityCaches(queryClient, { includeSession: true });
+  };
+
+  useProfileIdentitySync({
+    userId,
+    queryClient,
+    form: profileForm,
+    preserveFormRef: preserveProfileThroughRefetch,
+    includeSession: true,
+  });
+
   // After the hosted provider flow redirects back, resume the pending
   // verification: the shared hook polls the read endpoint (which refreshes from
   // the provider) until it reaches a terminal state, then reloads the user so
@@ -125,9 +153,12 @@ export function useAccountPage() {
       // 验证码绑定），表单也不编辑它们，故不会被提交。
       return updateOwnProfile(values);
     },
-    onSuccess: () => {
+    onSuccess: async (_data, values) => {
+      preserveProfileThroughRefetch.current = false;
+      clearSubmittedTouchedFields(profileForm, values as Record<string, unknown>);
       message.success(t("account.profileUpdated"));
-      void queryClient.invalidateQueries({ queryKey: ["user", userId] });
+      publishProfileSync(userId);
+      await refreshAccountIdentity();
     },
     onError: (error) => {
       if (isHttpError(error)) {
@@ -242,16 +273,17 @@ export function useAccountPage() {
   });
 
   const mfaDisableMutation = useMutation({
-    mutationFn: async (methodType: string) => {
+    mutationFn: async (variables: { methodType: string; stepUpChallengeId?: string }) => {
       if (!userId) throw new Error(t("account.userNotLoaded"));
       const remaining = mfaMethods
-        .filter((m) => m.methodType !== methodType)
+        .filter((m) => m.methodType !== variables.methodType)
         .map((m) => ({
           methodType: m.methodType,
           enabled: m.enabled,
           displayName: m.displayName,
         }));
-      return replaceOwnMfaMethods(user?.revision ?? 0, remaining);
+      // The server requires a consumed step-up proof for the destructive removal.
+      return replaceOwnMfaMethods(user?.revision ?? 0, remaining, variables.stepUpChallengeId);
     },
     onSuccess: () => {
       message.success(t("account.mfaDisabled"));
@@ -353,6 +385,9 @@ export function useAccountPage() {
     userId,
     user,
     accountItems,
+    orgSettingsError,
+    refetchOrgSettings,
+    refreshAccountIdentity,
     providers,
     sessionsQuery,
     currentSessionQuery,
@@ -364,6 +399,7 @@ export function useAccountPage() {
     radiusProvidersQuery,
     radiusProviderOptions,
     profileForm,
+    preserveProfileThroughRefetch,
     realNameForm,
     idvCollecting,
     updateProfileMutation,

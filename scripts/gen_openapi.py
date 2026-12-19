@@ -532,8 +532,15 @@ def infer_request_schema(op):
         "ReplaceUserMfaMethods": "ReplaceUserMfaMethodsRequest",
         "UpdateUserPreferredMfa": "UpdateUserPreferredMfaRequest",
         "InitiateUserMfaSetup": "InitiateMfaSetupRequest",
+        "InitiateSelfMfaSetup": "InitiateMfaSetupRequest",
+        "SendUserMfaSetupCode": "SendMfaSetupCodeRequest",
+        "SendSelfMfaSetupCode": "SendMfaSetupCodeRequest",
         "VerifyUserMfaSetup": "VerifyMfaSetupRequest",
+        "VerifySelfMfaSetup": "VerifyMfaSetupRequest",
         "EnableUserMfaSetup": "EnableMfaSetupRequest",
+        "EnableSelfMfaSetup": "EnableMfaSetupRequest",
+        "SendUserContactVerification": "SendContactVerificationRequest",
+        "VerifyUserContactVerification": "VerifyContactVerificationRequest",
         "ImpersonateUser": "ImpersonateUserRequest",
         # Real-name verification takes the SDK-collected metaInfo/returnUrl
         # body (management and self-service routes share one DTO); the OCR
@@ -743,6 +750,10 @@ def infer_response_schema(op, is_create):
         # dedicated permission point (certs:export / keys:export).
         "ExportCert": "CertExportResponse",
         "ExportKey": "KeyExportResponse",
+        "UpdateUserCredentials": "UpdateUserCredentialsResponse",
+        "PatchUser": "UserWriteResponse",
+        "UpdateUserProfile": "UserWriteResponse",
+        "UpdateUserCollections": "UserWriteResponse",
     }
     if op["operationId"] in auth_responses:
         return auth_responses[op["operationId"]]
@@ -1223,6 +1234,33 @@ def generate_openapi(defs):
     lines.append("          type: object")
     lines.append("          additionalProperties: true")
     lines.append("          description: Operation-specific details such as the IDV provider redirect URL.")
+    lines.append("    UserWriteResponse:")
+    lines.append("      type: object")
+    lines.append("      properties:")
+    lines.append("        status:")
+    lines.append("          type: string")
+    lines.append("        msg:")
+    lines.append("          type: string")
+    lines.append("        data:")
+    lines.append("          type: object")
+    lines.append("          properties:")
+    lines.append("            revision:")
+    lines.append("              type: integer")
+    lines.append("              format: int64")
+    lines.append("              minimum: 0")
+    lines.append("              description: Persisted user revision after the write; collection-only writes leave it unchanged.")
+    lines.append("    UpdateUserCredentialsResponse:")
+    lines.append("      type: object")
+    lines.append("      properties:")
+    lines.append("        status:")
+    lines.append("          type: string")
+    lines.append("        accessKey:")
+    lines.append("          type: string")
+    lines.append("        accessSecret:")
+    lines.append("          type: string")
+    lines.append("        revision:")
+    lines.append("          type: integer")
+    lines.append("          format: int64")
     lines.append("    CreateApplicationResponse:")
     lines.append("      type: object")
     lines.append("      required:")
@@ -1444,6 +1482,8 @@ def provider_request_schema(*, patch: bool) -> str:
             lines.extend(["          type: object", "          additionalProperties:", "            type: string"])
         else:
             lines.append(f"          type: {field_type}")
+        if name == "httpHeaders" and patch:
+            lines.append("          description: Sensitive header values are returned as ******; echo that mask to preserve the stored secret, or send a new value to rotate it. Omitting a key removes it; an empty map clears all headers.")
         if name == "appSecret":
             if patch:
                 description = "Omit to keep the stored secret; a non-empty value rotates it. Blank values are rejected."
@@ -2122,6 +2162,12 @@ def generate_component_schemas():
       properties:
         client_id:
           type: string
+        client_secret:
+          type: string
+        client_assertion:
+          type: string
+        client_assertion_type:
+          type: string
         scope:
           type: string""",
         "DeviceAuthorizeResponse": """      type: object
@@ -2148,6 +2194,12 @@ def generate_component_schemas():
         device_code:
           type: string
         client_id:
+          type: string
+        client_secret:
+          type: string
+        client_assertion:
+          type: string
+        client_assertion_type:
           type: string""",
         "DeviceVerifyRequest": """      type: object
       required:
@@ -2704,6 +2756,10 @@ def generate_component_schemas():
           format: int64""",
         "UpdateUserProfileRequest": """      type: object
       properties:
+        revision:
+          type: integer
+          format: int64
+          description: Optional optimistic-lock precondition; zero/omitted preserves legacy last-write-wins behavior.
         firstName:
           type: string
         lastName:
@@ -2711,6 +2767,21 @@ def generate_component_schemas():
         bio:
           type: string
         avatarUrl:
+          type: string
+        email:
+          type: string
+          description: New email; when changed and verificationCode is supplied the code must be a target-user contact_binding proof for this exact recipient.
+        phone:
+          type: string
+          description: New phone; verificationCode, when supplied, must prove this exact recipient and phone channel.
+        verificationCode:
+          type: string
+          description: Optional one-time contact_binding proof consumed atomically with an email or phone update. Empty preserves the trusted admin edit and marks a changed contact unverified.
+        verificationChannel:
+          type: string
+          enum: [email, phone]
+          description: Required when neither contact changes (re-verification); otherwise must agree with the unique changed channel.
+        countryCode:
           type: string""",
         "ReplaceUserRoleBindingsRequest": """      type: object
       properties:
@@ -2773,7 +2844,18 @@ def generate_component_schemas():
                 description: Whether the factor is enabled. The server rejects enabling a factor that has not completed the setup ceremony.
               displayName:
                 type: string
-                description: Human-readable label stored with the factor.""",
+                description: Human-readable label stored with the factor.
+        stepUpChallengeId:
+          type: string
+          description: |
+            One-time approved step_up challenge id returned by
+            POST /api/v1/auth/step-up/finish with operationScope
+            mfa.replace_methods:{targetUserId}. Required only when the
+            replacement removes or disables an existing verified factor; the
+            challenge is atomically consumed by the write and cannot be
+            replayed or reused concurrently. Missing/invalid/expired/replayed
+            proofs are rejected with 401 and error.details.reason
+            step_up_required or step_up_invalid.""",
         "UpdateUserPreferredMfaRequest": """      type: object
       properties:
         preferredMfa:
@@ -2783,6 +2865,49 @@ def generate_component_schemas():
         mfaType:
           type: string
         providerId:
+          type: string""",
+        "SendMfaSetupCodeRequest": """      type: object
+      required:
+        - mfaType
+      properties:
+        mfaType:
+          type: string
+          enum: [email, sms]
+        dest:
+          type: string
+          description: Optional setup destination; when omitted the stored profile contact is used.
+        countryCode:
+          type: string
+        captchaId:
+          type: string
+        captchaToken:
+          type: string""",
+        "SendContactVerificationRequest": """      type: object
+      required:
+        - channel
+      properties:
+        channel:
+          type: string
+          enum: [email, phone]
+        destination:
+          type: string
+          description: Optional NEW contact for the pre-update binding ceremony; empty verifies the stored contact.
+        countryCode:
+          type: string
+          description: ISO country code used to normalize a new phone destination.
+        captchaId:
+          type: string
+        captchaToken:
+          type: string""",
+        "VerifyContactVerificationRequest": """      type: object
+      required:
+        - channel
+        - code
+      properties:
+        channel:
+          type: string
+          enum: [email, phone]
+        code:
           type: string""",
         "VerifyMfaSetupRequest": """      type: object
       properties:
@@ -2927,7 +3052,17 @@ def generate_component_schemas():
         config:
           type: object
           additionalProperties: true
-          description: Non-secret provider configuration. Secret rotation uses PATCH /api/v1/providers/{id}.""",
+          description: Non-secret provider configuration. Secret rotation normally uses PATCH /api/v1/providers/{id}.
+        clientSecret:
+          type: string
+          format: password
+          writeOnly: true
+          description: Optional fresh credential required when an IDV endpoint host changes outside IDV_ALLOWED_ENDPOINT_HOSTS; rotated in the same transaction and never stored in config.
+        password:
+          type: string
+          format: password
+          writeOnly: true
+          description: Password counterpart for AccessKey-based IDV kinds (Aliyun/Tencent), subject to the same endpoint-change rule.""",
         "CreatePermissionRequest": """      type: object
       required:
         - name
@@ -3669,25 +3804,65 @@ def generate_component_schemas():
           type: string""",
         "SendVerificationCodeRequest": """      type: object
       required:
-        - dest
+        - recipient
         - type
       properties:
-        dest:
+        organizationId:
+          type: string
+          description: Tenant slug or UUID; ignored in favour of trusted TenantScope when one exists.
+        applicationId:
           type: string
         type:
           type: string
           enum:
             - email
-            - sms""",
+            - phone
+        purpose:
+          type: string
+          description: Public flow label. contact_binding requires an authenticated self-service session. Unknown values normalize to general.
+          enum:
+            - login
+            - mfa
+            - mfa_setup
+            - password_reset
+            - signup
+            - contact_binding
+        recipient:
+          type: string
+          description: Email address or E.164 phone number.
+        captchaToken:
+          type: string
+        captchaId:
+          type: string""",
         "VerifyVerificationCodeRequest": """      type: object
       required:
-        - dest
+        - recipient
         - code
+        - type
       properties:
-        dest:
+        organizationId:
+          type: string
+          description: Never widens the trusted tenant resolved by middleware.
+        applicationId:
+          type: string
+        type:
+          type: string
+          enum:
+            - email
+            - phone
+        recipient:
           type: string
         code:
-          type: string""",
+          type: string
+        purpose:
+          type: string
+          enum:
+            - login
+            - mfa
+            - mfa_setup
+            - password_reset
+            - signup
+            - contact_binding""",
         "CreateTicketRequest": """      type: object
       required:
         - title

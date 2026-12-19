@@ -11,8 +11,16 @@
     "conclusion": "当前代码库无 SQL 注入向量。所有绕过 pgx 参数化的动态点均有显式守护：要么白名单 map，要么纯占位符拼接，要么编译期常量。",
     "runtime_guard_note": "P3: runtime guards added via sqlguard package on Resolve(), buildColumnSearch(), AppendParamCondition(), and IN placeholder construction.",
     "known_gaps": [
-      "metering ListEvents >=/<= — manual fmt.Sprintf, not AppendParamCondition guarded"
-    ]
+      "metering ListEvents >=/<= 的 fmt.Sprintf 仅渲染 len(args) 整数占位符序号，q.From/q.To 为 *time.Time 且值走参数绑定（postgres/metering/repository.go:31-47）— 2026-12-18 复核为守护形式不一致，非可注入缺口；可后续统一到 AppendParamCondition"
+    ],
+    "triage_2026_12_18": {
+      "commits": ["5e2189a1", "5a8249f4"],
+      "review_scope": "scan_sql_injection.py glob 感知后 37 个未注册文件 / 114 条命中逐条人工分类",
+      "counts": {"fp_non_sql": 14, "static_const": 85, "guarded_dynamic": 15, "suspect": 0},
+      "conclusion": "未发现用户输入进入 SQL 文本的注入点；HTTP 可控入口（iga access requests、risk 列表、groups 排序/过滤、notifications keyword、filter 表达式）均为白名单 map + sqlguard + 占位符。",
+      "defect_found_and_fixed": "MySQL regions.ResolveBatch 三组 IN 子句（? 位置占位符）只传 2 份参数，非空批次必被驱动拒绝；5a8249f4 修为 3 份并补 sqlmock 回归（expected 6 got 4 红测证据）。",
+      "gate_status": "check-schema-evolution-audit.py 退出 0（11 条 AST E3 非致命 WARN）；verify-sqlguard-gate Step1-3 全 PASS，注入坏样本仍被捕获。"
+    }
   },
   "entries": [
     {
@@ -330,6 +338,10 @@
     {
       "file": "variable_arg 分类里的 countQuery/selectQuery/ReceiptInsert/ReconItemList 等",
       "reason": "是 sql.go 里的 const 名字（queryXxx 前缀扫描时没命中），被误归为变量"
+    },
+    {
+      "file": "2026-12-18 逐条 triage 的 14 个 FP-NONSQL 文件：internal/app/enforcers/service.go:481、internal/app/payments/validation.go:92、internal/app/roles/delete_role.go:69、internal/app/payments/query_worker.go:202（gw.Query 是支付渠道接口非 DB）、internal/domain/payments/payment.go:202、internal/domain/orders/order.go:213、internal/domain/providers/classification.go:207、internal/domain/regions/replication.go:23、internal/transport/http/api/v1/orders/chi.go:117（HTTP Location 头）、internal/infra/payment/polar.go:114、internal/infra/payment/square.go:184、internal/infra/storage/synology_storage.go:219（HTTP URL，key 经 url.QueryEscape）、internal/infra/messaging/smtp_sender.go:54（RFC822 邮件头）、internal/platform/sqlguard/sqlguard.go:112（拒绝文案）",
+      "reason": "2026-12-18 5e2189a1/5a8249f4 批次逐条核对：全部为错误消息/Error() 拼接、出站 HTTPS 路径、邮件头或 HTTP 头，不含 SQL 文本；delete_role.go:69 已加入审计器短语白名单并有回归测试"
     }
   ]
 }

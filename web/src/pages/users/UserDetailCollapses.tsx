@@ -25,7 +25,7 @@ type MfaMethodRow = {
 
 type UserMfaCollapseProps = {
   user?: UserDetail;
-  onUpdateMfaMethods: (methods: MfaMethodRow[]) => void;
+  onUpdateMfaMethods: (methods: MfaMethodRow[], stepUpChallengeId?: string) => void;
   /** Promote one MFA method to the user's preferred factor. */
   onSetPreferredMfa: (mfaType: string) => void;
   /** users:write 写权限；无权限时 MFA 写入口只读。 */

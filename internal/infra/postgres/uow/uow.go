@@ -390,6 +390,27 @@ func (u UnitOfWork) Users() users.Repository {
 	return userrepo.NewRepository(u.db)
 }
 
+// UserRoleBindingSnapshot returns current bindings and lifecycle-owned role
+// IDs for the effective-permissions read model.
+func (u UnitOfWork) UserRoleBindingSnapshot(ctx context.Context, userID string) ([]users.UserRoleBinding, []string, error) {
+	repo := userrepo.NewRepository(u.db)
+	bindings, err := repo.ListRoleBindingsByUser(ctx, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	jitRoleIDs, err := repo.ListJITRoleBindingIDs(ctx, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return bindings, jitRoleIDs, nil
+}
+
+// LockUserRoleBindings serializes ordinary role replacement and IGA JIT
+// grant/reclaim on the same user aggregate row inside the active transaction.
+func (u UnitOfWork) LockUserRoleBindings(ctx context.Context, userID string) error {
+	return userrepo.NewRepository(u.db).LockByID(ctx, userID)
+}
+
 func (u UnitOfWork) Records() records.Repository {
 	return recordsrepo.NewRepository(u.db)
 }
@@ -449,6 +470,20 @@ func (u UnitOfWork) Workload() workloaddomain.Repository {
 
 func (u UnitOfWork) IGA() igadomain.Repository {
 	return igarepo.NewRepository(u.db)
+}
+
+// LockOrganizationForRoleMutations serializes role deletion and JIT grant
+// creation through the same organization row lock.
+func (u UnitOfWork) LockOrganizationForRoleMutations(ctx context.Context, organizationID string) error {
+	return rolerepo.NewRepository(u.db).LockOrganizationForRoleMutations(ctx, organizationID)
+}
+
+// CountActiveJITGrantsForRole prevents role deletion from cascading away the
+// lifecycle row before its JIT policy and privileged sessions are reclaimed.
+func (u UnitOfWork) CountActiveJITGrantsForRole(ctx context.Context, organizationID, roleID string) (int64, error) {
+	var count int64
+	err := u.db.QueryRow(ctx, `SELECT count(*) FROM guliangiam.access_lifecycle WHERE organization_id=$1::uuid AND role_id=$2::uuid AND status='active'`, organizationID, roleID).Scan(&count)
+	return count, err
 }
 
 func (u UnitOfWork) McpServers() mcpservers.Repository {

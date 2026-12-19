@@ -7,11 +7,14 @@ import (
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 
+	"github.com/guliangiam/guliangiam/internal/app/sessionpolicy"
 	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	orgmock "github.com/guliangiam/guliangiam/internal/domain/organizations/mock"
 	recordsdomain "github.com/guliangiam/guliangiam/internal/domain/records"
 	recordsmock "github.com/guliangiam/guliangiam/internal/domain/records/mock"
 	sessiondomain "github.com/guliangiam/guliangiam/internal/domain/sessions"
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/mock/gomock"
@@ -19,10 +22,19 @@ import (
 
 type bindingTestUOW struct {
 	*logoutTestUOW
-	orgs orgdomain.Repository
+	orgs  orgdomain.Repository
+	users userdomain.Repository
 }
 
 func (u bindingTestUOW) Organizations() orgdomain.Repository { return u.orgs }
+func (u bindingTestUOW) Users() userdomain.Repository {
+	if u.users != nil {
+		return u.users
+	}
+	return &loginTestUserRepository{users: map[string]*userdomain.User{
+		"user-1": {ID: "user-1", OrganizationID: "org-1", Status: "active"},
+	}}
+}
 
 // WithinTransaction must pass this wrapper (not the embedded logoutTestUOW),
 // otherwise tx.Organizations() inside the service would still be nil.
@@ -49,9 +61,54 @@ func bindingSession() *sessiondomain.Session {
 func bindingService(t *testing.T, orgs orgdomain.Repository) *Service {
 	t.Helper()
 	return &Service{
-		UOW:   &bindingTestUOW{&logoutTestUOW{sessions: &mockSessionRepoForLogout{session: bindingSession()}}, orgs},
+		UOW:   &bindingTestUOW{logoutTestUOW: &logoutTestUOW{sessions: &mockSessionRepoForLogout{session: bindingSession()}}, orgs: orgs},
 		Clock: fakeClock{fixedTime: time.Now().UTC()},
 	}
+}
+
+func TestEvaluateSessionRejectsTerminalStateWithoutRevokedAt(t *testing.T) {
+	now := time.Now().UTC()
+	for _, state := range []sessiondomain.State{sessiondomain.StateExpired, sessiondomain.StateRevoked} {
+		t.Run(string(state), func(t *testing.T) {
+			session := bindingSession()
+			session.SessionState = state
+			session.RevokedAt = nil
+			identity, _, _, touch, err := evaluateSession(session, sessionpolicy.Policy{}, now, "", "")
+			require.Error(t, err)
+			assert.Nil(t, identity)
+			assert.False(t, touch)
+			assert.Equal(t, apperrors.CodeUnauthorized, apperrors.FromError(err).Code)
+		})
+	}
+}
+
+func TestResolveSessionContextForClient_RejectsInactiveUserBeforePolicy(t *testing.T) {
+	for _, user := range []*userdomain.User{
+		{ID: "user-1", OrganizationID: "org-1", Status: "disabled"},
+		{ID: "user-1", OrganizationID: "org-1", Status: "active", IsForbidden: true},
+	} {
+		ctrl := gomock.NewController(t)
+		orgs := orgmock.NewMockRepository(ctrl) // no policy call: liveness fails first
+		uow := &bindingTestUOW{
+			logoutTestUOW: &logoutTestUOW{sessions: &mockSessionRepoForLogout{session: bindingSession()}},
+			orgs:          orgs,
+			users: &loginTestUserRepository{users: map[string]*userdomain.User{
+				user.ID: user,
+			}},
+		}
+		svc := &Service{UOW: uow, Clock: fakeClock{fixedTime: time.Now().UTC()}}
+		_, err := svc.ResolveSessionContextForClient(context.Background(), "cred-bind-1", "", "")
+		require.Error(t, err)
+		assert.Equal(t, apperrors.CodeUnauthorized, apperrors.FromError(err).Code)
+		ctrl.Finish()
+	}
+}
+
+func TestGetAccount_RejectsDisabledUser(t *testing.T) {
+	err := validateAccountUserActive(&userdomain.User{Status: "disabled"})
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeUnauthorized, apperrors.FromError(err).Code)
+	require.NoError(t, validateAccountUserActive(&userdomain.User{Status: "active"}))
 }
 
 func TestResolveSessionContextForClient_BindingEnabledRejectsChangedIP(t *testing.T) {

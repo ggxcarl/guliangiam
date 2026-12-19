@@ -1,12 +1,9 @@
 import { lazy } from "react";
-import { Navigate, type RouteObject } from "react-router-dom";
+import { Navigate, useSearchParams, type RouteObject } from "react-router-dom";
 import { withSuspense } from "./shared";
 
 const CaptchaProviderDetailPage = lazy(
   () => import("@/pages/captcha-providers/CaptchaProviderDetailPage"),
-);
-const NotificationProviderCreatePage = lazy(
-  () => import("@/pages/notification-providers/NotificationProviderCreatePage"),
 );
 const NotificationProviderDetailPage = lazy(
   () => import("@/pages/notification-providers/NotificationProviderDetailPage"),
@@ -14,9 +11,6 @@ const NotificationProviderDetailPage = lazy(
 const RulesPage = lazy(() => import("@/pages/rules/RulesPage"));
 const RuleCreatePage = lazy(() => import("@/pages/rules/RuleCreatePage"));
 const RuleDetailPage = lazy(() => import("@/pages/rules/RuleDetailPage"));
-const FaceIdProviderCreatePage = lazy(
-  () => import("@/pages/face-id-providers/FaceIdProviderCreatePage"),
-);
 const FaceIdProviderDetailPage = lazy(
   () => import("@/pages/face-id-providers/FaceIdProviderDetailPage"),
 );
@@ -35,6 +29,23 @@ const IgaPage = lazy(() => import("@/pages/iga/IgaPage"));
 const IDVPage = lazy(() => import("@/pages/idv/IDVPage"));
 const WorkloadPage = lazy(() => import("@/pages/workload/WorkloadPage"));
 
+/** Preserve organization/context query params while consolidating create URLs. */
+function ProviderCreateRedirect({
+  category,
+  source,
+}: {
+  category: "Captcha" | "Notification" | "FaceId";
+  source?: "dedicated";
+}) {
+  const [searchParams] = useSearchParams();
+  const target = new URLSearchParams(searchParams);
+  target.set("category", category);
+  if (source) target.set("source", source);
+  else target.delete("source");
+  const search = target.toString();
+  return <Navigate to={`/providers/new${search ? `?${search}` : ""}`} replace />;
+}
+
 /** Security extension routes — captcha, notification providers, rules, face-id, radius, entries */
 export const securityRoutes: RouteObject[] = [
   // ── Captcha Providers ──（列表入口收敛到统一 Provider Center 类别筛选，深链保留重定向）
@@ -42,7 +53,7 @@ export const securityRoutes: RouteObject[] = [
   // 旧专用创建页已并入统一表单（分流提交到专用端点），深链保留重定向。
   {
     path: "captcha-providers/new",
-    element: <Navigate to="/providers/new?category=Captcha" replace />,
+    element: <ProviderCreateRedirect category="Captcha" />,
   },
   { path: "captcha-providers/:id", element: withSuspense(<CaptchaProviderDetailPage />) },
   // 独立验证码测试页已融合进验证码提供商配置页，深链保留重定向。
@@ -53,7 +64,10 @@ export const securityRoutes: RouteObject[] = [
     path: "notification-providers",
     element: <Navigate to="/providers?category=Notification" replace />,
   },
-  { path: "notification-providers/new", element: withSuspense(<NotificationProviderCreatePage />) },
+  {
+    path: "notification-providers/new",
+    element: <ProviderCreateRedirect category="Notification" source="dedicated" />,
+  },
   { path: "notification-providers/:id", element: withSuspense(<NotificationProviderDetailPage />) },
 
   // ── Rules ──
@@ -63,7 +77,10 @@ export const securityRoutes: RouteObject[] = [
 
   // ── Face ID Providers ──
   { path: "face-id-providers", element: <Navigate to="/providers?category=FaceId" replace /> },
-  { path: "face-id-providers/new", element: withSuspense(<FaceIdProviderCreatePage />) },
+  {
+    path: "face-id-providers/new",
+    element: <ProviderCreateRedirect category="FaceId" />,
+  },
   { path: "face-id-providers/:id", element: withSuspense(<FaceIdProviderDetailPage />) },
 
   // ── Radius ──

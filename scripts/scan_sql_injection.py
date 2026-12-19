@@ -10,12 +10,11 @@
   concat_risk       `+` 运算符拼 SQL 片段（过滤掉编译期常量 + 内部常量）
   variable_arg      Exec/Query 首参是变量名（不是 const queryXxx）
 
-P1 检测子模块会：
-  1. 跑这个扫描器拿到所有点
-  2. 和 contracts/security/sql-injection-registry.json 对比
-  3. 不一致 → FATAL（有人加了新动态 SQL 没登记）
+独立 registry 对比仅用于人工复核报告：差异按文件计数，不等于 SQL 注入数量。
+强制门禁由 check-schema-evolution-audit.py 与 ast-sql-scanner 的 AST/E-5 检查承担；
+本脚本不以文件级 registry 差异作为退出条件，也不输出误导性的 FATAL。
 """
-import os, re, json, sys
+import os, re, json, sys, fnmatch
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 INTERNAL = os.path.join(ROOT, "internal")
@@ -91,21 +90,55 @@ for path in walk_go_files():
             if not any(noise in stripped for noise in ["smtp_sender", "cannot transition", "in current state", "HTTP URL", "apiURL"]):
                 hits["concat_risk"].append({"file": rel(path), "line": i, "snippet": stripped[:200]})
 
+def split_registry_patterns(reg_entries):
+    """把 registry 的 file 条目拆成精确路径与 fnmatch glob（如 mysql/*/sql.go）。"""
+    exact, globs = set(), []
+    for e in reg_entries:
+        pattern = e["file"]
+        if any(ch in pattern for ch in "*?["):
+            globs.append(pattern)
+        else:
+            exact.add(pattern)
+    return exact, globs
+
+
+def file_is_registered(path, exact, globs):
+    return path in exact or any(fnmatch.fnmatch(path, g) for g in globs)
+
+
+def registry_diff(scan_files, reg_entries):
+    """返回 (未注册扫描文件, 无命中的精确条目, 无命中的 glob 模式)。
+
+    文件级集合比对仅用于人工复核；glob 条目按 fnmatch 展开，避免
+    contracts/security/sql-injection-registry.json 中 mysql/*/sql.go
+    这类一条登记覆盖整族文件时被误报为几十个差异。
+    """
+    exact, globs = split_registry_patterns(reg_entries)
+    new_points = sorted(f for f in scan_files if not file_is_registered(f, exact, globs))
+    missing_exact = sorted(exact - scan_files)
+    unmatched_globs = sorted(
+        g for g in globs if not any(fnmatch.fnmatch(f, g) for f in scan_files)
+    )
+    return new_points, missing_exact, unmatched_globs
+
+
 registry_path = os.path.join(ROOT, "contracts/security/sql-injection-registry.json")
 if os.path.exists(registry_path):
     with open(registry_path) as f:
         reg = json.load(f)
-    reg_files = {e["file"] for e in reg.get("entries", [])}
     scan_files = {h["file"] for cat in hits.values() for h in cat}
-    new_points = scan_files - reg_files
-    missing_from_reg = reg_files - scan_files
+    new_points, missing_exact, unmatched_globs = registry_diff(scan_files, reg.get("entries", []))
     print(f"\n=== vs registry ===")
-    print(f"  new scan points not in registry: {len(new_points)} → FATAL")
-    for f in sorted(new_points):
+    print(f"  unregistered scan files: {len(new_points)} → REVIEW (report-only; not a vulnerability count)")
+    for f in new_points:
         print(f"    + {f}")
-    print(f"  registry entries with no scan hit: {len(missing_from_reg)}")
-    for f in sorted(missing_from_reg):
+    print(f"  registry entries with no scan hit: {len(missing_exact)}")
+    for f in missing_exact:
         print(f"    - {f}")
+    if unmatched_globs:
+        print(f"  registry glob patterns with no scan hit: {len(unmatched_globs)}")
+        for g in unmatched_globs:
+            print(f"    ~ {g}")
 
 print("\n=== SCAN SUMMARY ===")
 for cat, items in hits.items():

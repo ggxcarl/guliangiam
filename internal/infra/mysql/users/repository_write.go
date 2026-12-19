@@ -3,7 +3,12 @@ package users
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"strings"
+	"time"
 
+	mysqldriver "github.com/go-sql-driver/mysql"
+	"github.com/google/uuid"
 	domain "github.com/guliangiam/guliangiam/internal/domain/users"
 	mysqlshared "github.com/guliangiam/guliangiam/internal/infra/mysql/shared"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
@@ -14,6 +19,9 @@ func (r Repository) Create(ctx context.Context, user *domain.User) error {
 	// 漏填 Profile.UserID 时把空字符串写入 user_profiles.user_id。
 	if user.Profile.UserID == "" {
 		user.Profile.UserID = user.ID
+	}
+	if user.Credentials.UserID == "" && (user.Credentials.PasswordHash != "" || user.Credentials.AccessKey != "") {
+		user.Credentials.UserID = user.ID
 	}
 
 	return r.withinTransaction(ctx, func(ctx context.Context, tx mysqlshared.DBTX) error {
@@ -50,6 +58,15 @@ func (r Repository) Create(ctx context.Context, user *domain.User) error {
 			return err
 		}
 
+		// Take the organization contact-mutation lock before any user write so
+		// concurrent creates cannot deadlock on the same unique key before they
+		// reach the common serialization point.
+		if strings.TrimSpace(user.OrganizationID) != "" {
+			if err := r.lockContactMutationsTx(ctx, tx, user.OrganizationID); err != nil {
+				return err
+			}
+		}
+
 		if _, err := tx.ExecContext(ctx, queryInsertUserCore,
 			user.ID, user.OrganizationID, user.Username, nullableString(user.ExternalID),
 			user.UserType, user.Status, user.IsAdmin, user.IsForbidden, user.IsVerified, user.IsOnline,
@@ -59,7 +76,7 @@ func (r Repository) Create(ctx context.Context, user *domain.User) error {
 			user.IsDeleted, user.IpWhitelist,
 			user.CreatedAt, user.UpdatedAt, nullTimeArg(user.DeletedAt), user.Revision,
 		); err != nil {
-			return err
+			return mapUserWriteConflict(err)
 		}
 
 		if err := r.upsertUserSubtables(ctx, tx, user, recoveryCodes, addresses, managedAccounts,
@@ -72,6 +89,14 @@ func (r Repository) Create(ctx context.Context, user *domain.User) error {
 		}
 		if err := r.createCredentialsTx(ctx, tx, &user.Credentials); err != nil {
 			return err
+		}
+		for i := range user.Identities {
+			if user.Identities[i].UserID == "" {
+				user.Identities[i].UserID = user.ID
+			}
+			if err := r.createIdentityTx(ctx, tx, &user.Identities[i]); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -112,7 +137,7 @@ func (r Repository) updateCore(ctx context.Context, user *domain.User, updateQue
 
 		affected, err := rowsAffected(tx.ExecContext(ctx, updateQuery, updateArgs...))
 		if err != nil {
-			return err
+			return mapUserWriteConflict(err)
 		}
 		if affected == 0 {
 			// A stale revision is 412 with the current revision. In the scoped
@@ -229,7 +254,12 @@ func (r Repository) upsertUserSubtables(ctx context.Context, tx mysqlshared.DBTX
 }
 
 func (r Repository) UpdateProfile(ctx context.Context, profile *domain.UserProfile) error {
-	return r.updateProfileCtx(ctx, r.db, profile)
+	return r.withinTransaction(ctx, func(ctx context.Context, tx mysqlshared.DBTX) error {
+		if err := r.lockContactMutationForUserTx(ctx, tx, profile.UserID); err != nil {
+			return err
+		}
+		return r.updateProfileCtx(ctx, tx, profile)
+	})
 }
 
 func (r Repository) createProfileTx(ctx context.Context, tx mysqlshared.DBTX, profile *domain.UserProfile) error {
@@ -237,12 +267,13 @@ func (r Repository) createProfileTx(ctx context.Context, tx mysqlshared.DBTX, pr
 }
 
 func (r Repository) updateProfileCtx(ctx context.Context, tx mysqlshared.DBTX, profile *domain.UserProfile) error {
+	profile.Email = domain.NormalizeEmail(profile.Email)
 	properties, err := mysqlshared.MarshalJSON(profile.Properties)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, queryUpsertUserProfile,
-		profile.UserID, nullableString(profile.DisplayName), nullableString(profile.FirstName),
+	args := []any{
+		nullableString(profile.DisplayName), nullableString(profile.FirstName),
 		nullableString(profile.LastName), nullableString(profile.AvatarURL),
 		nullableString(profile.Email), profile.EmailVerified,
 		nullableString(profile.Phone), profile.PhoneVerified,
@@ -253,8 +284,51 @@ func (r Repository) updateProfileCtx(ctx context.Context, tx mysqlshared.DBTX, p
 		nullableString(profile.IssueCountry), nullableString(profile.IssuingAuthority), nullableString(profile.PassportPhotoURL),
 		nullableString(profile.DriverLicenseFrontURL), nullableString(profile.DriverLicenseBackURL),
 		properties,
-	)
-	return err
+	}
+	var existingID string
+	err = tx.QueryRowContext(ctx, queryUserProfileExists, profile.UserID).Scan(&existingID)
+	switch {
+	case err == nil:
+		_, err = tx.ExecContext(ctx, queryUpdateUserProfile, append(args, profile.UserID)...)
+	case errors.Is(err, sql.ErrNoRows):
+		_, err = tx.ExecContext(ctx, queryInsertUserProfile, append([]any{profile.UserID}, append(args, profile.UserID)...)...)
+	default:
+		return err
+	}
+	return mapUserWriteConflict(err)
+}
+
+// mapUserWriteConflict mirrors the PostgreSQL unique guards. MySQL duplicate
+// entry text may contain schema/index details, so classify by the known index
+// name but expose only the stable reason/field pair.
+func mapUserWriteConflict(err error) error {
+	if err == nil {
+		return nil
+	}
+	var appErr *apperrors.Error
+	if errors.As(err, &appErr) {
+		return err
+	}
+	var mysqlErr *mysqldriver.MySQLError
+	if !errors.As(err, &mysqlErr) || mysqlErr.Number != 1062 {
+		return err
+	}
+	message := "resource conflicts with an existing record"
+	var meta map[string]any
+	switch {
+	case strings.Contains(mysqlErr.Message, "uq_users_org_username_active"):
+		message = "username already exists in this organization"
+		meta = map[string]any{"reason": "username_conflict", "field": "username"}
+	case strings.Contains(mysqlErr.Message, "uq_user_profiles_email_active"):
+		message = "email already exists in this organization"
+		meta = map[string]any{"reason": "email_conflict", "field": "email"}
+	case strings.Contains(mysqlErr.Message, "uq_identity_provider_subject"):
+		message = "external identity is already linked to another user"
+		meta = map[string]any{"reason": "identity_conflict", "field": "identity"}
+	}
+	mapped := apperrors.Wrap(apperrors.CodeConflict, err, message)
+	mapped.Meta = meta
+	return mapped
 }
 
 func (r Repository) UpdateCredentials(ctx context.Context, credentials *domain.UserCredentials) error {
@@ -262,6 +336,13 @@ func (r Repository) UpdateCredentials(ctx context.Context, credentials *domain.U
 }
 
 func (r Repository) createCredentialsTx(ctx context.Context, tx mysqlshared.DBTX, credentials *domain.UserCredentials) error {
+	// Mirror PostgreSQL: NewUser has a zero-value Credentials and account
+	// creation without a password must not insert user_id=''. The empty upsert
+	// violates the users FK on strict MySQL schemas and rolls back the whole
+	// create before the application can optionally set a password later.
+	if credentials == nil || credentials.UserID == "" {
+		return nil
+	}
 	return r.updateCredentialsCtx(ctx, tx, credentials)
 }
 
@@ -300,8 +381,18 @@ func (r Repository) Delete(ctx context.Context, id, organizationID string) error
 	return nil
 }
 
-func (r Repository) SetContactVerifiedForOrganization(ctx context.Context, userID, organizationID string, emailVerified, phoneVerified bool) error {
-	result, err := r.db.ExecContext(ctx, queryUpdateUserContactVerified, userID, organizationID, emailVerified, phoneVerified)
+func (r Repository) MarkContactVerifiedForOrganization(ctx context.Context, userID, organizationID, channel, recipient string) error {
+	updateQuery := queryMarkEmailContactVerified
+	lookupQuery := queryEmailContactForVerification
+	switch channel {
+	case "email":
+	case "phone":
+		updateQuery = queryMarkPhoneContactVerified
+		lookupQuery = queryPhoneContactForVerification
+	default:
+		return apperrors.NewInvalidArgument("unsupported contact channel")
+	}
+	result, err := r.db.ExecContext(ctx, updateQuery, userID, organizationID, recipient)
 	if err != nil {
 		return err
 	}
@@ -309,8 +400,18 @@ func (r Repository) SetContactVerifiedForOrganization(ctx context.Context, userI
 	if err != nil {
 		return err
 	}
-	if affected == 0 {
-		return apperrors.NewNotFound("user profile not found")
+	if affected > 0 {
+		return nil
+	}
+	// A zero change may simply mean this channel was already verified. Confirm
+	// that the tenant and recipient predicates still match; otherwise this is
+	// the same not-found result as a cross-tenant or concurrently changed contact.
+	var one int
+	if err := r.db.QueryRowContext(ctx, lookupQuery, userID, organizationID, recipient).Scan(&one); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return apperrors.NewNotFound("user profile or contact no longer matches verification")
+		}
+		return err
 	}
 	return nil
 }
@@ -372,23 +473,74 @@ func (r Repository) ReplaceIdentities(ctx context.Context, userID string, identi
 				identity.ID, userID, identity.ProviderID, identity.IdentityType,
 				identity.Subject, identity.ProviderAccount, profileSnapshot, identity.LinkedAt,
 			); err != nil {
-				return err
+				return mapUserWriteConflict(err)
 			}
 		}
 		return nil
 	})
 }
 
-func (r Repository) CreateIdentity(ctx context.Context, identity *domain.UserIdentity) error {
+func (r Repository) UpdateIdentity(ctx context.Context, identity *domain.UserIdentity) error {
+	if identity == nil || identity.ID == "" || identity.UserID == "" || identity.ProviderID == "" {
+		return apperrors.NewInternal("identity id, user id and provider id are required")
+	}
 	profileSnapshot, err := mysqlshared.MarshalJSON(identity.ProfileSnapshot)
 	if err != nil {
 		return err
 	}
-	_, err = r.db.ExecContext(ctx, queryInsertUserIdentity,
+	result, err := r.db.ExecContext(ctx, queryUpdateUserIdentity, identity.ProviderAccount, profileSnapshot, identity.ID, identity.UserID, identity.ProviderID)
+	if err != nil {
+		return mapUserWriteConflict(err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		// MySQL reports 0 for a row whose values did not change as well as for
+		// a missing row. Confirm existence before returning NotFound so an
+		// idempotent profile refresh remains successful.
+		var exists int
+		if queryErr := r.db.QueryRowContext(ctx, `SELECT 1 FROM `+"`user_identities`"+` WHERE id = ? AND user_id = ? AND provider_id = ?`, identity.ID, identity.UserID, identity.ProviderID).Scan(&exists); queryErr != nil {
+			if errors.Is(queryErr, sql.ErrNoRows) {
+				return apperrors.NewNotFound("user identity not found")
+			}
+			return queryErr
+		}
+	}
+	return nil
+}
+
+func (r Repository) CreateIdentity(ctx context.Context, identity *domain.UserIdentity) error {
+	return r.createIdentityTx(ctx, r.db, identity)
+}
+
+func (r Repository) createIdentityTx(ctx context.Context, tx mysqlshared.DBTX, identity *domain.UserIdentity) error {
+	if identity == nil {
+		return apperrors.NewInternal("user identity is required")
+	}
+	if identity.ID == "" {
+		id, err := uuid.NewV7()
+		if err != nil {
+			return apperrors.WrapInternal(err, "generate user identity id")
+		}
+		identity.ID = id.String()
+	}
+	if identity.UserID == "" {
+		return apperrors.NewInternal("user identity user id is required")
+	}
+	if identity.LinkedAt.IsZero() {
+		identity.LinkedAt = time.Now().UTC()
+	}
+	profileSnapshot, err := mysqlshared.MarshalJSON(identity.ProfileSnapshot)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, queryInsertUserIdentity,
 		identity.ID, identity.UserID, identity.ProviderID, identity.IdentityType,
 		identity.Subject, identity.ProviderAccount, profileSnapshot, identity.LinkedAt,
 	)
-	return err
+	return mapUserWriteConflict(err)
 }
 
 func (r Repository) DeleteIdentity(ctx context.Context, userID, identityID string) error {
@@ -415,11 +567,12 @@ func (r Repository) ReplaceMfaMethods(ctx context.Context, userID string, method
 
 func (r Repository) ReplaceRoleBindings(ctx context.Context, userID string, bindings []domain.UserRoleBinding) error {
 	return r.withinTransaction(ctx, func(ctx context.Context, tx mysqlshared.DBTX) error {
-		if _, err := tx.ExecContext(ctx, queryDeleteUserRoleBindings, userID); err != nil {
+		// Preserve IGA JIT provenance and expiry during ordinary role edits.
+		if _, err := tx.ExecContext(ctx, queryDeleteOrdinaryUserRoleBindings, userID); err != nil {
 			return err
 		}
 		for _, binding := range bindings {
-			if _, err := tx.ExecContext(ctx, queryInsertUserRoleBinding, userID, binding.RoleID); err != nil {
+			if _, err := tx.ExecContext(ctx, queryInsertOrdinaryUserRoleBinding, userID, binding.RoleID); err != nil {
 				return err
 			}
 		}

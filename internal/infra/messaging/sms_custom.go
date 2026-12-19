@@ -25,6 +25,16 @@ func NewCustomHttpSmsSender(apiURL, httpMethod string, headers map[string]string
 	}
 }
 
+// WithHTTPClient replaces the outbound transport for controlled integrations.
+// The caller must preserve SSRF and cross-origin redirect policy; provider or
+// request configuration cannot set this client. Nil keeps the safe default.
+func (s *CustomHttpSmsSender) WithHTTPClient(client *http.Client) *CustomHttpSmsSender {
+	if client != nil {
+		s.client = client
+	}
+	return s
+}
+
 // Send sends an SMS via a custom HTTP endpoint.
 func (s *CustomHttpSmsSender) Send(ctx context.Context, phone, code string) error {
 	method := strings.ToUpper(strings.TrimSpace(s.HTTPMethod))

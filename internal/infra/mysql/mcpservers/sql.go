@@ -35,8 +35,10 @@ const queryCountMcpServers = `SELECT COUNT(*) FROM ` + btMcpServers + ` WHERE (C
 
 const queryInsertMcpServer = `INSERT INTO ` + btMcpServers + ` (id, organization_id, name, display_name, url, token, application, tools, is_enabled, created_at, updated_at, revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
-// queryUpdateMcpServer 占位符：8 个 SET 值 + id + organization_id
-const queryUpdateMcpServer = `UPDATE ` + btMcpServers + ` SET display_name=?, url=?, token=?, application=?, tools=?, is_enabled=?, updated_at=?, revision=? WHERE id=? AND organization_id=?`
+// queryUpdateMcpServer 占位符：8 个 SET 值 + id + organization_id + expected revision
+const queryUpdateMcpServer = `UPDATE ` + btMcpServers + ` SET display_name=?, url=?, token=?, application=?, tools=?, is_enabled=?, updated_at=?, revision=? WHERE id=? AND organization_id=? AND revision=?`
+
+const querySelectRevision = `SELECT revision FROM ` + btMcpServers + ` WHERE id=? AND organization_id=?`
 
 // queryDeleteMcpServer 占位符：id(1)、organization_id(2)
 const queryDeleteMcpServer = `DELETE FROM ` + btMcpServers + ` WHERE id = ? AND organization_id = ?`

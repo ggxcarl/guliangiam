@@ -146,13 +146,18 @@ func (s *Service) ImpersonateUser(ctx context.Context, callerUsername, callerOrg
 			tx,
 			ctx,
 			token.OrganizationID,
-			"",
-			"token.created",
-			"Token",
-			token.ID,
+			callerAdminID,
+			"user.impersonation.started",
+			"User",
+			user.ID,
 			"token",
 			"token.created",
-			map[string]any{},
+			map[string]any{
+				"tokenId":        token.ID,
+				"targetUserId":   user.ID,
+				"impersonatedBy": callerAdminID,
+				"sourceTenantId": caller.OrganizationID,
+			},
 		); err != nil {
 			return err
 		}

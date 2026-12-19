@@ -16,6 +16,7 @@ import (
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
 	mfachallengedomain "github.com/guliangiam/guliangiam/internal/domain/mfachallenges"
 	notificationproviderdomain "github.com/guliangiam/guliangiam/internal/domain/notificationproviders"
+	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
 	providerdomain "github.com/guliangiam/guliangiam/internal/domain/providers"
 	recordsdomain "github.com/guliangiam/guliangiam/internal/domain/records"
@@ -23,6 +24,8 @@ import (
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	platformoutbox "github.com/guliangiam/guliangiam/internal/platform/outbox"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type pushVerifyUnitOfWork struct {
@@ -105,9 +108,13 @@ type pushMfaProviderRepository struct {
 	provider *providerdomain.Provider
 	config   *providerdomain.ProviderConfig
 	getErr   error
+	getFn    func(context.Context, string) (*providerdomain.Provider, error)
 }
 
-func (r *pushMfaProviderRepository) GetByID(_ context.Context, id string) (*providerdomain.Provider, error) {
+func (r *pushMfaProviderRepository) GetByID(ctx context.Context, id string) (*providerdomain.Provider, error) {
+	if r.getFn != nil {
+		return r.getFn(ctx, id)
+	}
 	if r.getErr != nil {
 		return nil, r.getErr
 	}
@@ -340,6 +347,30 @@ func TestPushMfaRejectsUnsupportedNotificationProvider(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestEnablePushMfaRejectsDisabledOrganizationPolicyBeforeProviderLookup(t *testing.T) {
+	user := newPushMfaTestUser()
+	uow := newPushMfaTestUOW(user)
+	for _, org := range uow.orgRepo.orgs {
+		org.Settings.MfaItems = []orgdomain.MfaItem{{Name: "Push", Rule: "Disabled"}}
+	}
+	providerLookups := 0
+	uow.providers.(*pushMfaProviderRepository).getFn = func(context.Context, string) (*providerdomain.Provider, error) {
+		providerLookups++
+		return newPushMfaTestProvider().provider, nil
+	}
+
+	svc := newTestService(uow)
+	_, _, err := svc.EnablePushMfa(context.Background(), EnablePushMfaCommand{
+		UserID: user.ID, MfaPushReceiver: "receiver-b", MfaPushProvider: "provider-push",
+	})
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, apperrors.CodeForbidden, appErr.Code)
+	assert.Contains(t, err.Error(), "disabled by organization policy")
+	assert.Zero(t, providerLookups)
+	assert.Equal(t, "receiver-a", user.MfaPushReceiver, "rejected enable must not mutate the stored receiver")
 }
 
 func TestEnablePushMfaPreservesProviderRepositoryFailures(t *testing.T) {

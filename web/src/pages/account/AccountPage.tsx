@@ -47,8 +47,11 @@ export default function AccountPage() {
                 account={state.account}
                 user={state.user}
                 profileForm={state.profileForm}
+                preserveFormThroughRefetch={state.preserveProfileThroughRefetch}
                 updateProfileMutation={state.updateProfileMutation}
                 accountItems={state.accountItems}
+                accountItemsError={state.orgSettingsError}
+                onRetryAccountItems={() => void state.refetchOrgSettings()}
               />
             </div>
 
@@ -81,13 +84,14 @@ export default function AccountPage() {
                 <AccountContactBindingSection
                   organizationId={state.account?.organization?.id ?? ""}
                   onBound={() => {
-                    void state.accountQuery.refetch();
+                    void state.refreshAccountIdentity();
                   }}
                 />
                 <AccountPasswordSection userId={state.userId ?? ""} />
                 <AccountMfaSection
                   mfaMethods={state.mfaMethods}
                   preferredMfa={state.preferredMfa}
+                  userId={state.userId ?? ""}
                   radiusProviderOptions={state.radiusProviderOptions}
                   radiusProvidersLoading={state.radiusProvidersQuery.isFetching}
                   mfaSetupMutation={state.mfaSetupMutation}

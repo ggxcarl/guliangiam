@@ -62,12 +62,3 @@ func verifyPassword(password, algorithm, passwordHash string) error {
 
 	return nil
 }
-
-func isUserAllowedToLogin(status string, isForbidden bool) bool {
-	if isForbidden {
-		return false
-	}
-
-	status = strings.TrimSpace(status)
-	return status == "" || strings.EqualFold(status, statusActive)
-}

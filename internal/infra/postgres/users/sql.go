@@ -26,6 +26,13 @@ WHERE u.id = $1::uuid AND u.organization_id = guliangiam.resolve_org_id($2) AND 
 	// queryLockUserByID 取用户行的行级锁（FOR UPDATE），直到事务提交/回滚。
 	// 「会话计数 + 淘汰」必须与它同事务，否则并发登录会各自读到未超限（《开发设计》22.5）。
 	// 锁锚点用用户行而不是会话行：首次登录时会话行还不存在，锁不存在的行不互斥。
+	queryGetUserLivenessByIDForOrganization = `
+SELECT u.id::text, u.organization_id::text, u.status, u.is_forbidden, u.is_deleted, u.deleted_at
+FROM guliangiam.users u
+WHERE u.id = $1::uuid
+  AND u.organization_id = guliangiam.resolve_org_id($2)
+  AND u.deleted_at IS NULL`
+
 	queryLockUserByID = `
 SELECT id::text FROM guliangiam.users
 WHERE id = $1::uuid AND deleted_at IS NULL
@@ -56,6 +63,22 @@ LEFT JOIN guliangiam.user_profiles p ON p.user_id = u.id AND p.deleted_at IS NUL
 WHERE u.organization_id = guliangiam.resolve_org_id($1) AND u.deleted_at IS NULL
   AND (u.username = $2 OR lower(p.email) = lower($2) OR p.phone = $2)
 LIMIT 5`
+
+	queryCountLoginEmailUsers = `
+SELECT COUNT(DISTINCT u.id)
+FROM guliangiam.users u
+JOIN guliangiam.user_profiles p ON p.user_id = u.id AND p.deleted_at IS NULL
+WHERE u.organization_id = guliangiam.resolve_org_id($1)
+  AND u.deleted_at IS NULL
+  AND lower(p.email) = lower($2)`
+
+	queryCountLoginPhoneUsers = `
+SELECT COUNT(DISTINCT u.id)
+FROM guliangiam.users u
+JOIN guliangiam.user_profiles p ON p.user_id = u.id AND p.deleted_at IS NULL
+WHERE u.organization_id = guliangiam.resolve_org_id($1)
+  AND u.deleted_at IS NULL
+  AND p.phone = ANY($2::text[])`
 
 	queryListUsers = `
 SELECT u.id, u.organization_id, u.username, COALESCE(u.external_id, ''), u.user_type, u.status, u.is_admin, u.is_forbidden, COALESCE(u.is_verified, false), COALESCE(u.is_online, false), COALESCE(u.created_ip::text, ''), COALESCE(u.signup_application_id::text, ''), COALESCE(u.register_type, ''), COALESCE(u.register_source, ''), COALESCE(u.tag, ''), COALESCE(u.score, 0), COALESCE(st.signin_wrong_times, 0), st.last_signin_wrong_time, COALESCE(mc.preferred_mfa_type, ''), COALESCE(mc.recovery_code_hashes, '{}'::text[]), COALESCE(mc.totp_secret, ''), COALESCE(mc.mfa_radius_username, ''), COALESCE(mc.mfa_radius_provider, ''), COALESCE(mc.mfa_push_receiver, ''), COALESCE(mc.mfa_push_provider, ''), COALESCE(mc.mfa_push_enabled, false), mc.mfa_remember_deadline, st.last_signin_at, COALESCE(st.last_signin_ip::text, ''), COALESCE(fin.balance, 0), COALESCE(fin.balance_credit, 0), COALESCE(fin.balance_currency, 'USD'), COALESCE(u.is_deleted, false), COALESCE(u.ip_whitelist, ''), COALESCE(col.addresses, '[]'::jsonb), COALESCE(col.managed_accounts, '[]'::jsonb), COALESCE(col.face_ids, '[]'::jsonb), COALESCE(col.cart, '[]'::jsonb), COALESCE(col.mfa_items, '[]'::jsonb), COALESCE(col.mfa_accounts, '[]'::jsonb), COALESCE(col.application_scopes, '[]'::jsonb), COALESCE(ca.custom1, ''), COALESCE(ca.custom2, ''), COALESCE(ca.custom3, ''), COALESCE(ca.custom4, ''), COALESCE(ca.custom5, ''), COALESCE(ca.custom6, ''), COALESCE(ca.custom7, ''), COALESCE(ca.custom8, ''), COALESCE(ca.custom9, ''), COALESCE(ca.custom10, ''), u.created_at, u.updated_at, u.deleted_at, u.revision
@@ -202,13 +225,24 @@ DO UPDATE SET
     mfa_items = EXCLUDED.mfa_items,
     mfa_accounts = EXCLUDED.mfa_accounts,
     application_scopes = EXCLUDED.application_scopes`
-	queryUpdateUserContactVerified = `UPDATE guliangiam.user_profiles
-SET email_verified = $3, phone_verified = $4, updated_at = now()
+	queryMarkEmailContactVerified = `UPDATE guliangiam.user_profiles
+SET email_verified = TRUE, updated_at = now()
 WHERE user_id = $1::uuid
+  AND LOWER(email) = LOWER($3)
   AND EXISTS (
       SELECT 1 FROM guliangiam.users
       WHERE id = $1::uuid AND organization_id = guliangiam.resolve_org_id($2) AND deleted_at IS NULL
-  )`
+  )
+RETURNING email_verified`
+	queryMarkPhoneContactVerified = `UPDATE guliangiam.user_profiles
+SET phone_verified = TRUE, updated_at = now()
+WHERE user_id = $1::uuid
+  AND phone = $3
+  AND EXISTS (
+      SELECT 1 FROM guliangiam.users
+      WHERE id = $1::uuid AND organization_id = guliangiam.resolve_org_id($2) AND deleted_at IS NULL
+  )
+RETURNING phone_verified`
 	// queryUpsertUserCollectionsForOrganization 在 upsert 前追加租户存在性谓词：
 	// 跨租户或已删除的用户会得到 0 行受影响，由仓储转成 NotFound。
 	queryUpsertUserCollectionsForOrganization = `INSERT INTO guliangiam.user_collections (user_id, addresses, managed_accounts, face_ids, cart, mfa_items, mfa_accounts, application_scopes)
@@ -241,7 +275,9 @@ DO UPDATE SET
     custom10 = EXCLUDED.custom10`
 
 	queryUpsertUserProfile = `
-INSERT INTO guliangiam.user_profiles (user_id, display_name, first_name, last_name, avatar_url, email, email_verified, phone, phone_verified, country_code, region, location, birthday, gender, bio, real_name, id_card_type, id_card, passport_no, driver_license_no, id_card_expiry, issue_country, issuing_authority, passport_photo_url, driver_license_front_url, driver_license_back_url, properties, id_card_sealed, passport_no_sealed, driver_license_no_sealed) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27::jsonb, $28, $29, $30)
+INSERT INTO guliangiam.user_profiles (user_id, organization_id, display_name, first_name, last_name, avatar_url, email, email_verified, phone, phone_verified, country_code, region, location, birthday, gender, bio, real_name, id_card_type, id_card, passport_no, driver_license_no, id_card_expiry, issue_country, issuing_authority, passport_photo_url, driver_license_front_url, driver_license_back_url, properties, id_card_sealed, passport_no_sealed, driver_license_no_sealed)
+SELECT $1::uuid, u.organization_id, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27::jsonb, $28, $29, $30
+FROM guliangiam.users u WHERE u.id = $1::uuid
 ON CONFLICT (user_id)
 DO UPDATE SET
     display_name = EXCLUDED.display_name,
@@ -272,7 +308,9 @@ DO UPDATE SET
     properties = EXCLUDED.properties,
     id_card_sealed = EXCLUDED.id_card_sealed,
     passport_no_sealed = EXCLUDED.passport_no_sealed,
-    driver_license_no_sealed = EXCLUDED.driver_license_no_sealed`
+    driver_license_no_sealed = EXCLUDED.driver_license_no_sealed,
+    updated_at = now(),
+    revision = user_profiles.revision + 1`
 
 	queryUpsertUserCredentials = `
 INSERT INTO guliangiam.user_credentials (user_id, password_hash, password_algo, password_updated_at, access_key, access_secret_hash, access_secret_rotated_at, need_update_password, access_secret_hash_prev, access_secret_prev_expires_at) VALUES ($1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -301,18 +339,37 @@ ON CONFLICT (user_id) DO UPDATE SET
     need_update_password = EXCLUDED.need_update_password`
 
 	queryDeleteUserIdentities = `DELETE FROM guliangiam.user_identities WHERE user_id = $1::uuid`
+	queryUpdateUserIdentity   = `UPDATE guliangiam.user_identities
+SET provider_account = $4, profile_snapshot = $5::jsonb
+WHERE id = $1::uuid AND user_id = $2::uuid AND provider_id = $3`
 	queryInsertUserIdentity   = `INSERT INTO guliangiam.user_identities (id, user_id, provider_id, identity_type, subject, provider_account, profile_snapshot, linked_at) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7::jsonb, $8)`
 	queryDeleteSingleIdentity = `DELETE FROM guliangiam.user_identities WHERE user_id = $1::uuid AND id = $2`
 
 	queryDeleteUserMfaMethods = `DELETE FROM guliangiam.user_mfa_methods WHERE user_id = $1::uuid`
 	queryInsertUserMfaMethod  = `INSERT INTO guliangiam.user_mfa_methods (id, user_id, method_type, enabled, verified, display_name, last_used_at) VALUES ($1::uuid, $2::uuid, $3, $4, $5, $6, $7)`
 
-	queryDeleteUserRoleBindings = `DELETE FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid`
-	queryInsertUserRoleBinding  = `INSERT INTO guliangiam.user_role_bindings (user_id, role_id) VALUES ($1::uuid, $2::uuid)`
+	queryDeleteUserRoleBindings         = `DELETE FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid`
+	queryDeleteOrdinaryUserRoleBindings = `DELETE FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid AND COALESCE(source, 'manual') <> 'iga_jit'`
+	queryInsertUserRoleBinding          = `INSERT INTO guliangiam.user_role_bindings (user_id, role_id) VALUES ($1::uuid, $2::uuid)`
+	queryInsertOrdinaryUserRoleBinding  = `INSERT INTO guliangiam.user_role_bindings (user_id, role_id) VALUES ($1::uuid, $2::uuid) ON CONFLICT (user_id, role_id) DO NOTHING`
 
 	queryInsertUserRoleBindingIgnore = `INSERT INTO guliangiam.user_role_bindings (user_id, role_id) VALUES ($1::uuid, $2::uuid) ON CONFLICT DO NOTHING`
-	queryDeleteSingleUserRoleBinding = `DELETE FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid AND role_id = $2::uuid`
+	queryDeleteSingleUserRoleBinding = `DELETE FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid AND role_id = $2::uuid AND COALESCE(source, 'manual') <> 'iga_jit'`
 	queryListRoleBindingsByUser      = `SELECT user_id, role_id FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid`
+	queryListJITRoleBindingIDs       = `SELECT role_id::text FROM guliangiam.user_role_bindings WHERE user_id = $1::uuid AND source = 'iga_jit' ORDER BY role_id`
+	queryListActiveUserIDsByRole     = `
+SELECT ur.user_id::text
+FROM guliangiam.user_role_bindings ur
+JOIN guliangiam.users u ON u.id = ur.user_id
+WHERE ur.role_id = $1::uuid AND u.deleted_at IS NULL
+ORDER BY ur.user_id`
+	queryLockRoleBindingsForUser = `
+SELECT r.id::text
+FROM guliangiam.user_role_bindings ur
+JOIN guliangiam.roles r ON r.id = ur.role_id
+WHERE ur.user_id = $1::uuid
+ORDER BY r.id
+FOR SHARE OF r`
 
 	queryDeleteUserGroupMemberships = `DELETE FROM guliangiam.user_group_memberships WHERE user_id = $1::uuid`
 	queryInsertUserGroupMembership  = `INSERT INTO guliangiam.user_group_memberships (user_id, group_id) VALUES ($1::uuid, $2::uuid)`
@@ -326,7 +383,22 @@ SELECT r.name
 FROM guliangiam.user_role_bindings ur
 JOIN guliangiam.roles r ON ur.role_id = r.id
 WHERE ur.user_id = $1::uuid AND r.is_enabled = true
+  AND COALESCE(ur.source, 'manual') <> 'iga_jit'
 ORDER BY r.name`
+
+	queryListOrdinaryRoleIDsForUser = `
+SELECT ur.role_id::text
+FROM guliangiam.user_role_bindings ur
+WHERE ur.user_id = $1::uuid
+  AND COALESCE(ur.source, 'manual') <> 'iga_jit'
+ORDER BY ur.role_id`
+
+	queryListActiveUserIDsByRoleIDs = `
+SELECT DISTINCT ur.user_id::text
+FROM guliangiam.user_role_bindings ur
+JOIN guliangiam.users u ON u.id = ur.user_id
+WHERE ur.role_id = ANY($1::uuid[]) AND u.deleted_at IS NULL
+ORDER BY ur.user_id::text`
 
 	queryListGroupMembershipsByUserIDs = `SELECT user_id, group_id FROM guliangiam.user_group_memberships WHERE user_id = ANY($1::uuid[])`
 

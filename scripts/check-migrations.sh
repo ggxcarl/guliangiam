@@ -291,14 +291,40 @@ before=$VIOLATIONS
 # 当前生成的结构迁移不含单行状态表 INSERT，因此豁免名单为空；
 # 若未来增量迁移需要该例外，按实际文件名重新登记。
 STRUCT_INSERT_EXEMPT=(
+  "V31__user_profiles_user_profiles.sql"
+  "V32__casbin_users_admin_backfill.sql"
 )
+# V31 的 UPDATE 不是业务数据清洗，而是用户于 2026-12-15 明确批准的新冗余列
+# organization_id 确定性回填（只从 users 复制租户，不改邮箱/不合并账号）。
+# 精确白名单避免把该例外扩散到其他版本或其他数据写入语句。
+V31_BACKFILL_PATTERN='^[[:space:]]*UPDATE[[:space:]]+guliangiam\.user_profiles[[:space:]]+p[[:space:]]+SET[[:space:]]+organization_id[[:space:]]*=[[:space:]]*u\.organization_id[[:space:]]+FROM[[:space:]]+guliangiam\.users[[:space:]]+u[[:space:]]+WHERE[[:space:]]+u\.id[[:space:]]*=[[:space:]]*p\.user_id[[:space:]]+AND[[:space:]]+p\.organization_id[[:space:]]+IS[[:space:]]+NULL;$'
+# V32 的唯一 DML 是已批准的内置角色 users/admin 兼容回填。门禁按完整语句
+# 头部/角色/动作逐行限定；SELECT 与 ON CONFLICT 行不计为新的写入语句。
+V32_INSERT_PATTERN='^INSERT[[:space:]]+INTO[[:space:]]+guliangiam\.casbin_rules[[:space:]]+\(id,[[:space:]]*enforcer_id,[[:space:]]*ptype,[[:space:]]*v0,[[:space:]]*v1,[[:space:]]*v2,[[:space:]]*v3\)$'
+V32_SELECT_PATTERN="^SELECT[[:space:]]+gen_random_uuid\(\),[[:space:]]*e\.id,[[:space:]]*'p',[[:space:]]*'built-in-admin',[[:space:]]*'built-in',[[:space:]]*'users',[[:space:]]*'admin'$"
 
 for f in "${struct_files[@]:-}"; do
   [ -z "$f" ] && continue
   base=$(basename "$f")
   if [[ " ${STRUCT_INSERT_EXEMPT[*]} " =~ " ${base} " ]]; then
     exempt_hits=$(grep -nEi '^[[:space:]]*(INSERT[[:space:]]+INTO|UPDATE[[:space:]]|DELETE[[:space:]]+FROM|COPY[[:space:]])' "$f" || true)
-    if [ -n "$exempt_hits" ]; then
+    if [ "$base" = "V31__user_profiles_user_profiles.sql" ]; then
+      unauthorized=$(grep -nEi '^[[:space:]]*(INSERT[[:space:]]+INTO|UPDATE[[:space:]]|DELETE[[:space:]]+FROM|COPY[[:space:]])' "$f" | sed -E 's/^[0-9]+://' | grep -Ev "$V31_BACKFILL_PATTERN" || true)
+      if [ -n "$unauthorized" ]; then
+        fail "$f 含 V31 批准回填之外的数据写入语句"
+        echo "$unauthorized" | sed 's/^/      /'
+      else
+        pass "$f 仅含已批准的 organization_id 确定性结构回填"
+      fi
+    elif [ "$base" = "V32__casbin_users_admin_backfill.sql" ]; then
+      if ! grep -Eq "$V32_INSERT_PATTERN" "$f" || ! grep -Eq "$V32_SELECT_PATTERN" "$f"; then
+        fail "$f 的 users/admin 回填语句超出批准的精确角色/资源/动作范围"
+      elif grep -nEi '^[[:space:]]*(UPDATE[[:space:]]|DELETE[[:space:]]+FROM|COPY[[:space:]])' "$f" | grep -q .; then
+        fail "$f 含未批准的 UPDATE/DELETE/COPY 数据写入"
+      else
+        pass "$f 仅含已批准的 built-in-admin users/admin 幂等兼容 INSERT"
+      fi
+    elif [ -n "$exempt_hits" ]; then
       warn "$f 含数据写入语句——豁免：单行状态表结构初始化（CHECK 单行 + ON CONFLICT DO NOTHING）"
     fi
     continue

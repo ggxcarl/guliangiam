@@ -66,10 +66,12 @@ import (
 	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	infraadaptertest "github.com/guliangiam/guliangiam/internal/infra/adaptertest"
 	infrajwksuri "github.com/guliangiam/guliangiam/internal/infra/jwksuri"
+	mysqlorganizations "github.com/guliangiam/guliangiam/internal/infra/mysql/organizations"
 	postgresorganizations "github.com/guliangiam/guliangiam/internal/infra/postgres/organizations"
 	postgresregions "github.com/guliangiam/guliangiam/internal/infra/postgres/regions"
 
 	auditdomain "github.com/guliangiam/guliangiam/internal/domain/authorization_audit"
+	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	domainoutbox "github.com/guliangiam/guliangiam/internal/domain/outbox"
 	"github.com/guliangiam/guliangiam/internal/infra/cache"
 	"github.com/guliangiam/guliangiam/internal/infra/casbin"
@@ -118,6 +120,7 @@ func wireDomains(
 	outboxRepo domainoutbox.Repository,
 	workersCtx context.Context,
 	sessionCache cache.SessionCache,
+	casbinManager *casbin.Manager,
 ) (AppServices, domainInfraDeps) {
 	clockProvider := clock.SystemClock{}
 	uuidGenerator := platformuuid.V7Generator{}
@@ -162,7 +165,6 @@ func wireDomains(
 		acmeRenewer := cert.NewACMERenewer(acmeEmail, acmeStaging)
 		certService = appcerts.NewServiceWithACME(clockProvider, uuidGenerator, unitOfWork, acmeRenewer)
 	}
-	casbinManager := casbin.NewManager(newCasbinPolicyStore(pool, mysqlDB, driver))
 	adapterService := appadapters.NewService(clockProvider, uuidGenerator, unitOfWork, casbinManager)
 	// BE-B-16：数据库连接探测下沉 infra/adaptertest（DSN 转义 + SSRF 防护 +
 	// mssql 驱动边界）。不注入时 TestConnection 只会报 "not configured"。
@@ -179,6 +181,10 @@ func wireDomains(
 	authService.Outbox = outboxRepo
 
 	ldapService := appldaps.NewService(clockProvider, uuidGenerator, unitOfWork)
+	// Directory disable must trigger the same transactional Leaver/revocation
+	// as SCIM and management user updates; MySQL without role-binding
+	// capability falls back to direct session/token revocation inside ldaps.
+	ldapService.JML = jmlLifecycleFor(unitOfWork, clockProvider)
 	ldapService.LDAPClient = infraldap.NewClient()
 	ldapService.LDAPSyncer = infraldap.NewSyncer()
 	agentService := appagents.NewService(clockProvider, uuidGenerator, unitOfWork)
@@ -188,9 +194,14 @@ func wireDomains(
 	groupService := appgroups.NewService(clockProvider, uuidGenerator, unitOfWork)
 	invitationService := appinvitations.NewService(clockProvider, uuidGenerator, unitOfWork)
 	organizationService := apporganizations.NewService(clockProvider, uuidGenerator, unitOfWork)
-	if driver != driverMySQL && pool != nil {
+	var policyInheritance orgdomain.PolicyInheritanceRepository
+	if driver == driverMySQL && mysqlDB != nil {
+		policyInheritance = mysqlorganizations.NewRepository(mysqlDB)
+		organizationService.PolicyInheritance = policyInheritance
+	} else if driver != driverMySQL && pool != nil {
+		policyInheritance = postgresorganizations.NewRepository(pool)
 		organizationService.RegionLister = postgresregions.NewRepository(pool)
-		organizationService.PolicyInheritance = postgresorganizations.NewRepository(pool)
+		organizationService.PolicyInheritance = policyInheritance
 	}
 
 	permissionService := apppermissions.NewService(clockProvider, uuidGenerator, unitOfWork, casbinManager)
@@ -219,6 +230,7 @@ func wireDomains(
 
 	resourceService := appresources.NewService(clockProvider, uuidGenerator, unitOfWork, storageProvider,
 		storage.NewProviderResolver(unitOfWork.Providers()))
+	resourceService.AuditRecords = unitOfWork.Records()
 	roleService := approles.NewService(clockProvider, uuidGenerator, unitOfWork, casbinManager)
 	sessionService := appsessions.NewService(clockProvider, unitOfWork)
 
@@ -273,6 +285,8 @@ func wireDomains(
 	// OAuth refresh_token grant: auth service delegates rotation to app/tokens.
 	authService.RefreshTokens = newRefreshTokenExchanger(tokenService)
 	userService := appusers.NewService(clockProvider, uuidGenerator, unitOfWork, scopeAuthorizer)
+	userService.PolicyInheritance = policyInheritance
+	authService.PolicyInheritance = policyInheritance
 	// User transaction history: the Commerce adapter satisfies users'
 	// TransactionLister so IAM never imports domain/transactions.
 	userService.TransactionLister = apptransactions.UserTransactionLister{}

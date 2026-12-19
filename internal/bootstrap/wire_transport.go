@@ -26,11 +26,11 @@ import (
 
 	domainauth "github.com/guliangiam/guliangiam/internal/domain/auth"
 	domainnotifications "github.com/guliangiam/guliangiam/internal/domain/notifications"
+	domainpayments "github.com/guliangiam/guliangiam/internal/domain/payments"
 	domainradius "github.com/guliangiam/guliangiam/internal/domain/radius"
 
 	appprivacy "github.com/guliangiam/guliangiam/internal/app/privacy"
 	infrapayment "github.com/guliangiam/guliangiam/internal/infra/payment"
-	infrapgpayments "github.com/guliangiam/guliangiam/internal/infra/postgres/payments"
 	privacytransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/privacy"
 
 	appmessages "github.com/guliangiam/guliangiam/internal/app/messages"
@@ -130,9 +130,11 @@ func wireTransport(
 	ldapSyncService *appldapsync.Service,
 	paymentsReconService apppayments.ReconService,
 	paymentsChannelConfigService apppayments.ChannelConfigService,
-	paymentsAttemptsRepo infrapgpayments.AttemptsRepository,
-	paymentsRefundsRepo infrapgpayments.RefundsRepository,
-	paymentsCallbackReceiptsRepo infrapgpayments.CallbackReceiptsRepository,
+	paymentsAttemptsRepo domainpayments.AttemptsRepo,
+	paymentsRefundsRepo domainpayments.RefundsRepo,
+	paymentsCallbackReceiptsRepo domainpayments.CallbackReceiptsRepo,
+	paymentsRepo domainpayments.Repository,
+	paymentsChannelConfigRepo domainpayments.ChannelConfigsRepo,
 	rebacRepo apprebac.Repository,
 	rebacEngine *apprebac.Engine,
 	rebacService *apprebac.Service,
@@ -146,6 +148,7 @@ func wireTransport(
 	idvStoreService idvapp.Service,
 	scopeAuthorizer scopeauthorizer.ScopeAuthorizer,
 	unitOfWork appuow.UnitOfWork,
+	paymentGatewayRegistry *apppayments.GatewayRegistry,
 ) TransportHandlers {
 	wellknownHandler := wellknowntransport.Handler{
 		JWKSManager:        appkeys.NewJWKSViewProvider(jwksProvider),
@@ -168,12 +171,14 @@ func wireTransport(
 	}
 
 	// Charge 编排运行期接线（OPEN-API-71）：渠道激活校验 + 状态门禁 + 渠道调用。
-	paymentGatewayRegistry := InitGatewayRegistry()
+	if paymentGatewayRegistry == nil {
+		paymentGatewayRegistry = InitGatewayRegistry()
+	}
 	paymentChargeOrchestrator := apppayments.NewChargeOrchestrator(
 		clock.SystemClock{}, platformuuid.V7Generator{},
-		infrapgpayments.NewRepository(pool),
+		paymentsRepo,
 		paymentGatewayRegistry,
-		channelConfigResolver{repo: infrapgpayments.NewChannelConfigsRepository(pool)},
+		channelConfigResolver{repo: paymentsChannelConfigRepo},
 		chargeRunner{uow: unitOfWork},
 	)
 	paymentHandler := paymenttransport.NewHandler(services.PaymentService, jwtIssuer)
@@ -218,14 +223,18 @@ func wireTransport(
 		PermissionHandler:           permissiontransport.NewHandler(services.PermissionService),
 		OrderHandler:                ordertransport.NewHandler(services.OrderService),
 		PaymentHandler:              paymentHandler,
-		PaymentNotifyHandler:        paymenttransport.NewNotifyHandler(services.OrderService, loadPaymentNotifyConfig()),
-		ReconHandler:                paymenttransport.NewReconHandler(paymentsReconService),
-		ChannelConfigHandler:        paymenttransport.NewChannelConfigHandler(paymentsChannelConfigService),
-		ChannelCatalogHandler:       paymenttransport.NewChannelCatalogHandler(apppayments.NewChannelCatalogService(infrapayment.ChannelCatalog{})),
-		AttemptsHandler:             paymenttransport.NewAttemptsHandler(apppayments.NewHistoryService(paymentsAttemptsRepo, paymentsRefundsRepo)),
-		RefundsHandler:              paymenttransport.NewRefundsHandler(apppayments.NewHistoryService(paymentsAttemptsRepo, paymentsRefundsRepo)),
-		CallbackReceiptsHandler:     paymenttransport.NewCallbackReceiptsHandler(apppayments.NewPaymentAuditService(paymentsCallbackReceiptsRepo)),
-		PlanHandler:                 plantransport.NewHandler(services.PlanService),
+		PaymentNotifyHandler: func() paymenttransport.NotifyHandler {
+			orderService := services.OrderService
+			orderService.CallbackReceipts = orderCallbackReceiptStore{repo: paymentsCallbackReceiptsRepo}
+			return paymenttransport.NewNotifyHandler(orderService, loadPaymentNotifyConfig())
+		}(),
+		ReconHandler:            paymenttransport.NewReconHandler(paymentsReconService),
+		ChannelConfigHandler:    paymenttransport.NewChannelConfigHandler(paymentsChannelConfigService),
+		ChannelCatalogHandler:   paymenttransport.NewChannelCatalogHandler(apppayments.NewChannelCatalogService(infrapayment.ChannelCatalog{})),
+		AttemptsHandler:         paymenttransport.NewAttemptsHandler(apppayments.NewHistoryService(paymentsAttemptsRepo, paymentsRefundsRepo)),
+		RefundsHandler:          paymenttransport.NewRefundsHandler(apppayments.NewHistoryService(paymentsAttemptsRepo, paymentsRefundsRepo)),
+		CallbackReceiptsHandler: paymenttransport.NewCallbackReceiptsHandler(apppayments.NewPaymentAuditService(paymentsCallbackReceiptsRepo)),
+		PlanHandler:             plantransport.NewHandler(services.PlanService),
 		// BE-A-05：平台管理员管理面接线。DTOAdapter 把 domain 实体投影为 app DTO，
 		// transport 窄接口不 import domain；审计身份由 handler 从可信会话解析。
 		PlatformAdminHandler:    platformadmintransport.NewHandler(appplatformadmins.NewDTOAdapter(services.PlatformAdminService)),

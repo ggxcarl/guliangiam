@@ -37,6 +37,15 @@ type ListQuery struct {
 	Lean bool
 }
 
+// LivenessRepository is an optional narrow projection for request-time session
+// checks. Implementations return only the tenant/status/deleted fields instead
+// of loading the full user aggregate. Repository intentionally does not embed
+// it so lightweight test doubles and alternative mirrors keep working; callers
+// fall back to GetByIDForOrganization when the capability is absent.
+type LivenessRepository interface {
+	GetLivenessByIDForOrganization(ctx context.Context, id, organizationID string) (*User, error)
+}
+
 type Repository interface {
 	// GetByID is the system-scoped lookup used by authentication, token refresh
 	// and background sync, which run without a request tenant. Management and
@@ -62,7 +71,19 @@ type Repository interface {
 	// cannot be chosen by ambiguity. Callers use this for password login only;
 	// every other consumer keeps using GetByUsername.
 	GetByLoginIdentifier(ctx context.Context, organizationID string, identifier string) (*User, error)
+	// CountLoginEmailUsers / CountLoginPhoneUsers count distinct active,
+	// non-deleted accounts in organizationID whose contact matches value for
+	// account-level OTP/reset ambiguity checks. Email is case-insensitive;
+	// phone matching follows the stored exact/E.164 representation.
+	CountLoginEmailUsers(ctx context.Context, organizationID, email string) (int64, error)
+	// CountLoginPhoneUsers counts distinct users matching ANY supplied phone
+	// spelling. All variants must be evaluated together so local and E.164
+	// representations of the same shared number cannot each look unique.
+	CountLoginPhoneUsers(ctx context.Context, organizationID string, phones []string) (int64, error)
 	List(ctx context.Context, query ListQuery) ([]*User, int64, error)
+	// Create atomically persists the user aggregate, including profile,
+	// credentials and Identities. Callers must not insert those identities
+	// again after a successful Create.
 	Create(ctx context.Context, user *User) error
 	Update(ctx context.Context, user *User) error
 	// UpdateForOrganization persists the user aggregate only when it belongs to
@@ -79,10 +100,16 @@ type Repository interface {
 	// user that belongs to organizationID. Zero affected rows is reported as
 	// not found so a caller-supplied id cannot cross tenants.
 	UpdateCollectionsForOrganization(ctx context.Context, userID, organizationID string, collections UserCollections) error
-	// SetContactVerifiedForOrganization flips the verified flags of a profile
-	// only when the user still belongs to organizationID.
-	SetContactVerifiedForOrganization(ctx context.Context, userID, organizationID string, emailVerified, phoneVerified bool) error
+	// MarkContactVerifiedForOrganization atomically marks one contact channel
+	// verified only while the stored recipient still equals the address that
+	// completed verification and the user belongs to organizationID. It never
+	// touches the other channel's flag, so concurrent email/phone verification
+	// cannot overwrite each other and a stale code cannot verify a new address.
+	MarkContactVerifiedForOrganization(ctx context.Context, userID, organizationID, channel, recipient string) error
 	ReplaceIdentities(ctx context.Context, userID string, identities []UserIdentity) error
+	// UpdateIdentity refreshes one existing provider binding without deleting
+	// the user's other identities. It is scoped by id, user_id and provider_id.
+	UpdateIdentity(ctx context.Context, identity *UserIdentity) error
 	CreateIdentity(ctx context.Context, identity *UserIdentity) error
 	DeleteIdentity(ctx context.Context, userID string, identityID string) error
 	ReplaceMfaMethods(ctx context.Context, userID string, methods []UserMfaMethod) error

@@ -7,6 +7,10 @@ import type {
   FaceIdItem,
 } from "@/shared/api/iam/user";
 import { BALANCE_CURRENCY_CODES, getCurrencyOptions } from "@/shared/lib/currency-utils";
+import {
+  getProfileGenderOptions,
+  getProfileLanguageOptions,
+} from "@/features/profile/profile-values";
 import type { RoleOption } from "@/shared/api/iam/role";
 import type { Dayjs } from "dayjs";
 
@@ -197,12 +201,7 @@ export type {
 
 type TFn = (key: string, options?: Record<string, unknown>) => string;
 
-export const getGenderOptions = (t: TFn) => [
-  { label: t("resource:user.genderMale"), value: "male" },
-  { label: t("resource:user.genderFemale"), value: "female" },
-  { label: t("resource:user.genderOther"), value: "other" },
-  { label: t("resource:user.genderUnknown"), value: "unknown" },
-];
+export const getGenderOptions = (t: TFn) => getProfileGenderOptions(t);
 
 export const getStatusOptions = (t: TFn) => [
   { label: t("resource:user.statusActive"), value: "active" },
@@ -231,16 +230,7 @@ export const getIdcardTypeOptions = (t: TFn) => [
 
 export const getBalanceCurrencyOptions = (t: TFn) => getCurrencyOptions(t, BALANCE_CURRENCY_CODES);
 
-export const getLanguageOptions = (t: TFn) => [
-  { label: t("resource:user.langEnglish"), value: "en" },
-  { label: t("resource:user.langChineseSimplified"), value: "zh-CN" },
-  { label: t("resource:user.langChineseTraditional"), value: "zh-TW" },
-  { label: t("resource:user.langJapanese"), value: "ja" },
-  { label: t("resource:user.langKorean"), value: "ko" },
-  { label: t("resource:user.langFrench"), value: "fr" },
-  { label: t("resource:user.langGerman"), value: "de" },
-  { label: t("resource:user.langSpanish"), value: "es" },
-];
+export const getLanguageOptions = (t: TFn) => getProfileLanguageOptions(t);
 
 // ─── Legacy static constants (for backward compatibility) ─────
 // These use English labels as fallback and will be removed once all

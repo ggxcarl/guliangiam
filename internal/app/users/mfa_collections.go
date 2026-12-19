@@ -21,6 +21,15 @@ import (
 // MfaAccount entry; issuer / accountName follow the exact same rules as
 // InitiateUserMfaSetup so the mirror matches what authenticator apps scanned.
 func deriveUserMfaCollections(ctx context.Context, tx appuow.UnitOfWork, user *userdomain.User) error {
+	return deriveUserMfaCollectionsWithOrganization(ctx, tx, user, nil)
+}
+
+func deriveUserMfaCollectionsWithOrganization(
+	ctx context.Context,
+	tx appuow.UnitOfWork,
+	user *userdomain.User,
+	organization *orgdomain.Organization,
+) error {
 	items := make([]userdomain.MfaItem, 0, len(user.MfaMethods))
 	seen := make(map[string]struct{}, len(user.MfaMethods))
 	totpActive := false
@@ -42,9 +51,12 @@ func deriveUserMfaCollections(ctx context.Context, tx appuow.UnitOfWork, user *u
 
 	user.MfaAccounts = nil
 	if totpActive {
-		organization, err := tx.Organizations().GetByID(ctx, user.OrganizationID)
-		if err != nil {
-			return err
+		if organization == nil {
+			loaded, err := tx.Organizations().GetByID(ctx, user.OrganizationID)
+			if err != nil {
+				return err
+			}
+			organization = loaded
 		}
 		issuer, accountName := mfaTOTPAccountIdentity(user, organization)
 		user.MfaAccounts = []userdomain.MfaAccount{{

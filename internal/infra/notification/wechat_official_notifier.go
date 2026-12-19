@@ -11,6 +11,7 @@ import (
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
 // WeChatOfficialNotifier delivers template messages through a WeChat Official
@@ -42,7 +43,7 @@ func NewWeChatOfficialNotifier(appID, appSecret, templateID, link string) (*WeCh
 		return nil, apperrors.NewInvalidArgument("wechat_official notification: app_id, secret and template_id are required")
 	}
 	return &WeChatOfficialNotifier{
-		HTTPClient: &http.Client{Timeout: 10 * time.Second},
+		HTTPClient: ssrf.SafeHTTPClient(10 * time.Second),
 		BaseURL:    "https://api.weixin.qq.com",
 		AppID:      appID,
 		AppSecret:  appSecret,

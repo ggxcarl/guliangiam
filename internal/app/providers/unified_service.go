@@ -42,6 +42,7 @@ type UnifiedService struct {
 	UOW                appuow.TxRunner
 	Encryptor          FieldCipher
 	HTTPClient         *http.Client
+	NetworkPolicy      ProviderNetworkPolicy
 	PaymentTester      PaymentConnectionTester
 	NotificationTester NotificationConnectionTester
 	IDVProbe           IDVConnectionProbe
@@ -55,7 +56,14 @@ type UnifiedService struct {
 }
 
 func NewUnifiedService(c clock.Clock, u platformuuid.Generator, unitOfWork appuow.TxRunner) *UnifiedService {
-	return &UnifiedService{Clock: c, UUID: u, UOW: unitOfWork}
+	return &UnifiedService{Clock: c, UUID: u, UOW: unitOfWork, NetworkPolicy: defaultProviderNetworkPolicy()}
+}
+
+func (s *UnifiedService) networkPolicy() ProviderNetworkPolicy {
+	if s == nil {
+		return defaultProviderNetworkPolicy()
+	}
+	return s.NetworkPolicy
 }
 
 func (s *UnifiedService) strategy(family domain.Family) (ProviderStrategy, error) {
@@ -112,6 +120,15 @@ func (s *UnifiedService) Create(ctx context.Context, command CreateProviderComma
 			"family": provider.Registration.Family, metaKeyKind: provider.Registration.Kind, "variant": provider.Registration.Variant,
 		}); err != nil {
 			return err
+		}
+		// Proxy mode changes the network trust boundary: the proxy, not this
+		// process, resolves and connects to the destination. Record opt-in at
+		// creation as a dedicated security event without persisting endpoint or
+		// proxy URLs, which may embed credentials or internal topology.
+		if providerProxyEnabled(provider) {
+			if err := s.embedNetworkPolicyAudit(ctx, tx, provider, command.ActorID, false, true, "create"); err != nil {
+				return err
+			}
 		}
 		created = provider
 		return nil

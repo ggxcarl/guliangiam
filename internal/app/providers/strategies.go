@@ -17,20 +17,24 @@ import (
 	platformssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
+// probeAllowlist is retained for tests that call probeHTTP directly with the
+// legacy package-level behavior. Production strategies use NetworkPolicy and
+// fail closed for private targets unless explicitly enabled.
 var probeAllowlist = []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"}
 
 func (s *UnifiedService) defaultStrategies() map[domain.Family]ProviderStrategy {
 	return map[domain.Family]ProviderStrategy{
-		domain.FamilyIdentity:     &identityStrategy{client: s.HTTPClient, idvProbe: s.IDVProbe},
-		domain.FamilyAI:           &aiStrategy{client: s.HTTPClient, port: s.effectiveAIPort()},
+		domain.FamilyIdentity:     &identityStrategy{client: s.HTTPClient, idvProbe: s.IDVProbe, network: s.NetworkPolicy},
+		domain.FamilyAI:           &aiStrategy{client: s.HTTPClient, port: s.effectiveAIPort(), network: s.NetworkPolicy},
 		domain.FamilyPayment:      &paymentStrategy{tester: s.PaymentTester, cipher: s.cipher, now: s.Clock.Now},
-		domain.FamilyNotification: &notificationStrategy{client: s.HTTPClient, tester: s.NotificationTester},
+		domain.FamilyNotification: &notificationStrategy{client: s.HTTPClient, tester: s.NotificationTester, network: s.NetworkPolicy},
 	}
 }
 
 type identityStrategy struct {
 	client   *http.Client
 	idvProbe IDVConnectionProbe
+	network  ProviderNetworkPolicy
 }
 
 func (s *identityStrategy) Family() domain.Family { return domain.FamilyIdentity }
@@ -51,7 +55,8 @@ func (s *identityStrategy) TestConnection(ctx context.Context, provider *Provide
 	mode := identityConnectionProbeMode(detail)
 	switch mode {
 	case connectionProbeSMTP:
-		return testEmailConnection(ctx, detail)
+		s.network.auditPrivateProbe(ctx, detail.ID, detail.OrganizationID, string(provider.Registration.Family), detail.Host)
+		return testEmailConnectionWithPolicy(ctx, detail, s.network)
 	case connectionProbeAlibabaSMS:
 		if problem := validateSMSProviderConfig(detail); problem != "" {
 			return &TestConnectionResult{
@@ -61,7 +66,8 @@ func (s *identityStrategy) TestConnection(ctx context.Context, provider *Provide
 		}
 		return probeAlibabaSMS(ctx, s.client, alibabaSMSEndpoint, detail)
 	case connectionProbeHTTP:
-		return probeHTTP(ctx, s.client, detail.ProviderURL, 5*time.Second)
+		s.network.auditPrivateProbe(ctx, detail.ID, detail.OrganizationID, string(provider.Registration.Family), detail.ProviderURL)
+		return probeHTTPWithPolicy(ctx, s.client, s.network, detail.ProviderURL, 5*time.Second)
 	case connectionProbeIDV:
 		if s.idvProbe == nil {
 			return &TestConnectionResult{
@@ -209,8 +215,9 @@ func patchRotatesSecret(command PatchProviderCommand) bool {
 }
 
 type aiStrategy struct {
-	client *http.Client
-	port   AIProviderPort
+	client  *http.Client
+	port    AIProviderPort
+	network ProviderNetworkPolicy
 }
 
 func (s *aiStrategy) Family() domain.Family { return domain.FamilyAI }
@@ -231,7 +238,8 @@ func (s *aiStrategy) TestConnection(ctx context.Context, provider *Provider) (*T
 	if err != nil {
 		return nil, err
 	}
-	return probeHTTP(ctx, s.client, url, timeout)
+	s.network.auditPrivateProbe(ctx, provider.Registration.ID, provider.Registration.OrganizationID, string(provider.Registration.Family), url)
+	return probeHTTPWithPolicy(ctx, s.client, s.network, url, timeout)
 }
 func (s *aiStrategy) Sanitize(provider *Provider) map[string]any {
 	if s.port == nil {
@@ -374,8 +382,9 @@ func (s *paymentStrategy) BeforeActivate(ctx context.Context, tx appuow.UnitOfWo
 }
 
 type notificationStrategy struct {
-	client *http.Client
-	tester NotificationConnectionTester
+	client  *http.Client
+	tester  NotificationConnectionTester
+	network ProviderNetworkPolicy
 }
 
 func (s *notificationStrategy) Family() domain.Family { return domain.FamilyNotification }
@@ -409,7 +418,8 @@ func (s *notificationStrategy) TestConnection(ctx context.Context, provider *Pro
 	if detail.WebhookURL == "" {
 		return &TestConnectionResult{Connected: false, Error: "notification connection test requires a webhookUrl or configured tester"}, nil
 	}
-	return probeHTTP(ctx, s.client, detail.WebhookURL, 5*time.Second)
+	s.network.auditPrivateProbe(ctx, detail.ID, detail.OrganizationID, string(provider.Registration.Family), detail.WebhookURL)
+	return probeHTTPWithPolicy(ctx, s.client, s.network, detail.WebhookURL, 5*time.Second)
 }
 func (s *notificationStrategy) Sanitize(provider *Provider) map[string]any {
 	p := provider.Detail.(*domainnotification.NotificationProvider)
@@ -423,11 +433,13 @@ func (s *notificationStrategy) BeforeActivate(_ context.Context, _ appuow.UnitOf
 	return s.Validate(provider)
 }
 
+const maskedSecretSentinel = "******"
+
 func maskedCredential(value string) string {
 	if value == "" {
 		return ""
 	}
-	return "******"
+	return maskedSecretSentinel
 }
 
 func sanitizeConfig(config map[string]any) map[string]any {
@@ -436,26 +448,236 @@ func sanitizeConfig(config map[string]any) map[string]any {
 	}
 	result := make(map[string]any, len(config))
 	for key, value := range config {
-		lower := strings.ToLower(key)
-		if strings.Contains(lower, "secret") || strings.Contains(lower, "token") || strings.Contains(lower, "password") || strings.Contains(lower, "apikey") || strings.Contains(lower, "api_key") || strings.Contains(lower, "privatekey") {
-			result[key] = maskedCredential(fmt.Sprint(value))
+		if isProviderHeaderConfigKey(key) {
+			result[key] = sanitizeProviderHeaderConfigValue(value)
 			continue
 		}
-		if nested, ok := value.(map[string]any); ok {
-			result[key] = sanitizeConfig(nested)
+		if isSensitiveConfigKey(key) {
+			result[key] = maskedConfigValue(value)
 			continue
 		}
-		result[key] = value
+		result[key] = sanitizeConfigValue(value)
 	}
 	return result
 }
 
+func isProviderHeaderConfigKey(key string) bool {
+	normalized := strings.NewReplacer("_", "", "-", "", " ", "").Replace(strings.ToLower(strings.TrimSpace(key)))
+	switch normalized {
+	case "headers", "httpheaders", "customheader", "customheaders":
+		return true
+	default:
+		return false
+	}
+}
+
+func sanitizeProviderHeaderConfigValue(value any) any {
+	switch typed := value.(type) {
+	case nil:
+		return nil
+	case map[string]any:
+		result := make(map[string]any, len(typed))
+		for name, item := range typed {
+			if text, ok := item.(string); ok {
+				if text == "" {
+					result[name] = text
+				} else if sensitiveProviderHTTPHeader(name) {
+					result[name] = providerHTTPHeaderMask
+				} else {
+					result[name] = text
+				}
+				continue
+			}
+			if sensitiveProviderHTTPHeader(name) {
+				result[name] = maskedConfigValue(item)
+			} else {
+				result[name] = sanitizeConfigValue(item)
+			}
+		}
+		return result
+	case map[string]string:
+		return maskedProviderHTTPHeaders(typed)
+	case []any:
+		masked, ok := maskProviderHeaderArrayItems(typed)
+		if !ok {
+			return providerCustomHeaderMask
+		}
+		return masked
+	case string:
+		return maskProviderCustomHeaders(typed)
+	default:
+		// Scalar header blobs have no trustworthy name/value classification.
+		return maskedConfigValue(value)
+	}
+}
+
+func sanitizeConfigValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return sanitizeConfig(typed)
+	case []any:
+		items := make([]any, len(typed))
+		for i, item := range typed {
+			items[i] = sanitizeConfigValue(item)
+		}
+		return items
+	default:
+		return value
+	}
+}
+
+func isSensitiveConfigKey(key string) bool {
+	normalized := strings.ToLower(strings.NewReplacer("_", "", "-", "", ".", "").Replace(key))
+	// Metadata and protocol settings often contain a credential noun without
+	// being a secret themselves (tokenUrl, secretId, passwordPolicy,
+	// accessTokenMasked). Classify by the head/suffix before substring rules.
+	for _, suffix := range []string{
+		"set", "masked", "id", "ids", "url", "uri", "endpoint", "format",
+		"type", "name", "prefix", "header", "algorithm", "alg", "kid", "ttl",
+		"duration", "expiresat", "expiry", "status", "enabled", "policy",
+		"required", "version", "options", "path", "scope", "scopes", "method",
+	} {
+		if strings.HasSuffix(normalized, suffix) {
+			return false
+		}
+	}
+	if strings.Contains(normalized, "publickey") {
+		return false
+	}
+	return strings.Contains(normalized, "secret") ||
+		strings.Contains(normalized, "token") ||
+		strings.Contains(normalized, "password") ||
+		strings.Contains(normalized, "passwd") ||
+		strings.Contains(normalized, "apikey") ||
+		strings.Contains(normalized, "appkey") ||
+		strings.Contains(normalized, "authkey") ||
+		strings.Contains(normalized, "accesskey") ||
+		strings.Contains(normalized, "privatekey") ||
+		strings.Contains(normalized, "credential")
+}
+
+// maskedConfigValue never echoes a non-empty secret. A nil/empty value stays
+// empty so the UI can distinguish "not configured" from "stored and masked".
+func maskedConfigValue(value any) any {
+	if value == nil || fmt.Sprint(value) == "" {
+		return value
+	}
+	return maskedSecretSentinel
+}
+
+// preserveMaskedProviderSecrets merges a config read-modify-write back into
+// the stored secret values. A client that echoes the "******" sentinel (or
+// sends null for an unchanged secret) must not erase the real credential.
+// Dedicated secret fields retain their existing explicit-empty clear semantics.
+// Free-form HTTP headers additionally treat blank values as unchanged and use
+// an empty object/array or omitted keys for intentional removal. Keys omitted
+// from a full replacement are dropped, matching UpdateConfig semantics.
+func preserveMaskedProviderSecrets(stored, submitted map[string]any) map[string]any {
+	return preserveMaskedProviderSecretsWithin(stored, submitted, false)
+}
+
+func preserveMaskedProviderSecretsWithin(stored, submitted map[string]any, inheritedSensitive bool) map[string]any {
+	if submitted == nil {
+		return nil
+	}
+	result := make(map[string]any, len(submitted))
+	for key, submittedValue := range submitted {
+		storedValue, exists := stored[key]
+		if isProviderHeaderConfigKey(key) {
+			result[key] = preserveProviderHeaderConfigValue(storedValue, submittedValue)
+			continue
+		}
+		sensitive := inheritedSensitive || isSensitiveConfigKey(key)
+		if sensitive && exists && configValueUnchanged(submittedValue) {
+			result[key] = storedValue
+			continue
+		}
+		result[key] = preserveMaskedProviderSecretValue(storedValue, submittedValue, sensitive)
+	}
+	return result
+}
+
+func preserveProviderHeaderConfigValue(stored, submitted any) any {
+	if submitted == nil && stored != nil {
+		return stored
+	}
+	switch submittedValue := submitted.(type) {
+	case string:
+		storedText, _ := stored.(string)
+		return *mergeProviderCustomHeaderSecrets(&submittedValue, storedText)
+	case []any:
+		storedValues := storedProviderHeaderValues(stored)
+		if merged, ok := mergeProviderHeaderArraySecrets(submittedValue, storedValues); ok {
+			return merged
+		}
+		return submitted
+	case map[string]any:
+		storedValues := storedProviderHeaderValues(stored)
+		return mergeProviderHeaderConfigObject(submittedValue, storedValues)
+	case map[string]string:
+		storedValues := storedProviderHeaderValues(stored)
+		submittedValues := make(map[string]any, len(submittedValue))
+		for name, value := range submittedValue {
+			submittedValues[name] = value
+		}
+		merged := mergeProviderHeaderConfigObject(submittedValues, storedValues)
+		result := make(map[string]string, len(merged))
+		for name, value := range merged {
+			if text, ok := value.(string); ok {
+				result[name] = text
+			}
+		}
+		return result
+	default:
+		return preserveMaskedProviderSecretValue(stored, submitted, false)
+	}
+}
+
+func preserveMaskedProviderSecretValue(stored, submitted any, sensitive bool) any {
+	switch submittedValue := submitted.(type) {
+	case map[string]any:
+		storedMap, _ := stored.(map[string]any)
+		return preserveMaskedProviderSecretsWithin(storedMap, submittedValue, sensitive)
+	case []any:
+		storedItems, _ := stored.([]any)
+		items := make([]any, len(submittedValue))
+		for i, item := range submittedValue {
+			var storedItem any
+			if i < len(storedItems) {
+				storedItem = storedItems[i]
+			}
+			items[i] = preserveMaskedProviderSecretValue(storedItem, item, sensitive)
+		}
+		return items
+	default:
+		if sensitive && configValueUnchanged(submitted) && stored != nil {
+			return stored
+		}
+		return submitted
+	}
+}
+
+func configValueUnchanged(value any) bool {
+	if value == nil {
+		return true
+	}
+	text, ok := value.(string)
+	return ok && text == maskedSecretSentinel
+}
+
 func probeHTTP(ctx context.Context, client *http.Client, rawURL string, timeout time.Duration) (*TestConnectionResult, error) {
+	// Backward-compatible test helper: never imply that private targets are
+	// allowed by default. Production strategies pass their explicit policy to
+	// probeHTTPWithPolicy.
+	return probeHTTPWithPolicy(ctx, client, ProviderNetworkPolicy{}, rawURL, timeout)
+}
+
+func probeHTTPWithPolicy(ctx context.Context, client *http.Client, network ProviderNetworkPolicy, rawURL string, timeout time.Duration) (*TestConnectionResult, error) {
 	if err := platformssrf.ValidateURL(rawURL); err != nil {
 		return nil, apperrors.NewInvalidArgumentf("invalid provider endpoint: %v", err)
 	}
 	if client == nil {
-		client = platformssrf.SafeHTTPClientWithAllowlist(timeout, probeAllowlist)
+		client = network.probeClient(timeout)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodHead, rawURL, http.NoBody)
 	if err != nil {

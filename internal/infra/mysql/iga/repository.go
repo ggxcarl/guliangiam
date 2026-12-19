@@ -2,10 +2,12 @@ package iga
 
 import (
 	"context"
+	"database/sql"
 	"time"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/iga"
 	mysqlshared "github.com/guliangiam/guliangiam/internal/infra/mysql/shared"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
 // Repository 是 MySQL 8.4+ 实现的 iga 存储层。
@@ -212,7 +214,11 @@ func (r Repository) CreateLifecycle(ctx context.Context, l *domain.AccessLifecyc
 
 // GetLifecycle 按 id + orgID 取 lifecycle grant。
 func (r Repository) GetLifecycle(ctx context.Context, id, orgID string) (*domain.AccessLifecycle, error) {
-	return scanLifecycle(r.db.QueryRowContext(ctx, qGetLifecycle, id, orgID))
+	l, err := scanLifecycle(r.db.QueryRowContext(ctx, qGetLifecycle, id, orgID))
+	if err == sql.ErrNoRows {
+		return nil, apperrors.NewNotFound("lifecycle grant not found")
+	}
+	return l, err
 }
 
 // UpdateLifecycleStatus 更新 lifecycle grant 的 status（active→revoked/expired）。

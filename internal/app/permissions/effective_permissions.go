@@ -5,6 +5,9 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/guliangiam/guliangiam/internal/app/uow"
+	roledomain "github.com/guliangiam/guliangiam/internal/domain/roles"
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
@@ -37,15 +40,29 @@ func (s *Service) ListUserEffectivePermissions(ctx context.Context, organization
 	if err != nil {
 		return nil, err
 	}
+	// MySQL aggregates do not eager-load role bindings, and JIT grants must
+	// not be presented as ordinary effective role permissions. The snapshot
+	// is exposed only by real UoW implementations; legacy/nil-embedded test
+	// doubles retain their aggregate fixture behavior.
+	excluded := make(map[string]struct{})
+	if provider, ok := any(s.UOW).(interface {
+		UserRoleBindingSnapshot(context.Context, string) ([]userdomain.UserRoleBinding, []string, error)
+	}); ok {
+		bindings, jitRoleIDs, err := provider.UserRoleBindingSnapshot(ctx, userID)
+		if err != nil {
+			return nil, err
+		}
+		user.RoleBindings = bindings
+		for _, roleID := range jitRoleIDs {
+			excluded[roleID] = struct{}{}
+		}
+	}
 
 	grants := make([]EffectivePermission, 0)
 	seen := make(map[string]struct{})
-	for _, binding := range user.RoleBindings {
-		role, err := s.UOW.Roles().GetByIDForOrganization(ctx, binding.RoleID, orgID)
-		if err != nil {
-			// A binding can outlive the role row for a moment during deletion;
-			// skip it rather than failing the whole read.
-			continue
+	collectRole := func(role *roledomain.Role) {
+		if role == nil || role.Name == "" {
+			return
 		}
 		policies, err := s.CasbinManager.GetOrgSubjectPolicies(orgID, role.Name)
 		if err != nil || len(policies) == 0 {
@@ -58,7 +75,7 @@ func (s *Service) ListUserEffectivePermissions(ctx context.Context, organization
 			}
 		}
 		if err != nil || len(policies) == 0 {
-			continue
+			return
 		}
 		for _, policy := range policies {
 			if len(policy) < 4 {
@@ -68,12 +85,68 @@ func (s *Service) ListUserEffectivePermissions(ctx context.Context, organization
 			if resource == "" || action == "" {
 				continue
 			}
-			key := resource + "\x00" + action + "\x00" + role.Name
+			// GetOrgSubjectPolicies expands ancestors and returns p[0] as the
+			// role that actually owns the grant. Attribute and deduplicate by
+			// that subject so querying child then parent does not emit the same
+			// parent policy once under each role.
+			sourceRole := role.Name
+			if policy[0] != "" {
+				sourceRole = policy[0]
+			}
+			key := resource + "\x00" + action + "\x00" + sourceRole
 			if _, ok := seen[key]; ok {
 				continue
 			}
 			seen[key] = struct{}{}
-			grants = append(grants, EffectivePermission{Resource: resource, Action: action, Role: role.Name})
+			grants = append(grants, EffectivePermission{Resource: resource, Action: action, Role: sourceRole})
+		}
+	}
+
+	if _, ok := s.UOW.Roles().(roledomain.GraphRepository); ok {
+		// Expand the same DB role graph used by request-time grouping projection.
+		// Parent grants are attributed to the role that owns the p policy; JIT
+		// role IDs remain excluded from ordinary effective permissions. The
+		// shared organization lock and all reads run in one transaction.
+		err := s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx uow.UnitOfWork) error {
+			roleRepo := tx.Roles()
+			graphStore, ok := roleRepo.(roledomain.GraphRepository)
+			if !ok {
+				return nil
+			}
+			if err := graphStore.LockRoleGraphForOrganization(ctx, orgID); err != nil {
+				return err
+			}
+			allRoles, err := graphStore.ListAllForOrganization(ctx, orgID)
+			if err != nil {
+				return err
+			}
+			directIDs := make([]string, 0, len(user.RoleBindings))
+			for _, binding := range user.RoleBindings {
+				if _, skip := excluded[binding.RoleID]; skip {
+					continue
+				}
+				directIDs = append(directIDs, binding.RoleID)
+			}
+			for _, role := range roledomain.NewGraph(allRoles).ExpandEnabledRoles(directIDs) {
+				collectRole(role)
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		for _, binding := range user.RoleBindings {
+			if _, skip := excluded[binding.RoleID]; skip {
+				continue
+			}
+			role, err := s.UOW.Roles().GetByIDForOrganization(ctx, binding.RoleID, orgID)
+			if err != nil {
+				// A binding can outlive the role row for a moment during deletion;
+				// skip it rather than failing the whole read.
+				continue
+			}
+			collectRole(role)
 		}
 	}
 

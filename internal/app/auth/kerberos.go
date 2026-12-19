@@ -12,6 +12,7 @@ import (
 	kerberosdomain "github.com/guliangiam/guliangiam/internal/domain/kerberostickets"
 	sessiondomain "github.com/guliangiam/guliangiam/internal/domain/sessions"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
 )
 
@@ -87,7 +88,7 @@ func (s *Service) KerberosLogin(ctx context.Context, command KerberosLoginComman
 			return apperrors.NewUnauthorized("user not found for Kerberos principal")
 		}
 
-		if !isUserAllowedToLogin(user.Status, user.IsForbidden) {
+		if !user.CanLogin() {
 			return apperrors.NewForbidden("user cannot sign in")
 		}
 		if err := checkPaidUserSubscription(ctx, tx, user, now); err != nil {
@@ -281,6 +282,23 @@ func (s *Service) ValidateKerberosTicket(ctx context.Context, ticketID string) (
 	if now.After(ticket.ExpiresAt) {
 		_ = s.UOW.KerberosTickets().DeleteByTicketID(ctx, ticketID)
 		return nil, apperrors.NewInvalidArgumentf("kerberos ticket expired: %s", ticketID)
+	}
+	// A ticket minted before disable/lock/delete must not remain a reusable
+	// assertion. The authoritative user row also anchors its current tenant.
+	if strings.TrimSpace(ticket.UserID) == "" {
+		return nil, apperrors.NewUnauthorized("kerberos ticket has no user subject")
+	}
+	// Ticket validation may run without a request tenant. The ID is from the
+	// server-side ticket row, so use system scope only for this narrow read.
+	user, err := s.UOW.Users().GetByID(tenantctx.System(ctx), ticket.UserID)
+	if err != nil {
+		if apperrors.FromError(err).Code == apperrors.CodeNotFound {
+			return nil, apperrors.NewUnauthorized("kerberos ticket user is unavailable")
+		}
+		return nil, err
+	}
+	if user == nil || !user.CanLogin() {
+		return nil, apperrors.NewUnauthorized("kerberos ticket user is inactive")
 	}
 
 	return ticket, nil

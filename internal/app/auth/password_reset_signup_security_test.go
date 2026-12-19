@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -414,6 +415,101 @@ func TestSignupInvitationEmailMismatchRejected(t *testing.T) {
 	if uow.users.user != nil {
 		t.Fatal("user was created despite the email mismatch")
 	}
+}
+
+type signupRoleProjectionManager struct{}
+
+func (signupRoleProjectionManager) SyncUserRoles(context.Context, string, string, string, []string) error {
+	return nil
+}
+
+func enableSignupRoleProjection(service *Service, invitation *invitationsdomain.Invitation) {
+	service.UserRolePolicies = signupRoleProjectionManager{}
+	invitation.RoleIDs = []string{"role-invited"}
+}
+
+func requireSignupProjectionEvent(t *testing.T, uow *historyUoW) {
+	t.Helper()
+	for _, event := range uow.outbox.events {
+		if event.AggregateType != "user_role_projection" {
+			continue
+		}
+		if event.EventType != "user.role_bindings.projection_requested" {
+			t.Fatalf("event type = %q", event.EventType)
+		}
+		var payload struct {
+			UserID string `json:"userId"`
+		}
+		if err := json.Unmarshal(event.Payload, &payload); err != nil {
+			t.Fatalf("decode projection: %v", err)
+		}
+		if payload.UserID != "generated-id" {
+			t.Fatalf("payload user id = %q", payload.UserID)
+		}
+		return
+	}
+	t.Fatal("missing user role projection outbox event")
+}
+
+func TestSignupInvitationRolesEnqueueDurableProjection(t *testing.T) {
+	service, uow := newHistoryStack(0)
+	uow.users.user = nil
+	invitation := newSignupInvitation()
+	enableSignupRoleProjection(service, invitation)
+	uow.invitations.invitation = invitation
+
+	if _, err := service.Signup(context.Background(), SignupCommand{
+		OrganizationSlug: testOrgSlug,
+		Username:         "newuser",
+		Password:         "Signup!A2026Lp4$",
+		InvitationCode:   "invite-code",
+	}); err != nil {
+		t.Fatalf("signup: %v", err)
+	}
+	if len(uow.users.roleBindings) != 1 || uow.users.roleBindings[0].RoleID != "role-invited" {
+		t.Fatalf("role bindings = %+v", uow.users.roleBindings)
+	}
+	requireSignupProjectionEvent(t, uow)
+}
+
+func TestSignupInvitationRoleBindingFailureDoesNotAcceptCode(t *testing.T) {
+	service, uow := newHistoryStack(0)
+	uow.users.user = nil
+	invitation := newSignupInvitation()
+	enableSignupRoleProjection(service, invitation)
+	uow.invitations.invitation = invitation
+	uow.users.replaceRolesErr = errors.New("binding write failed")
+
+	_, err := service.Signup(context.Background(), SignupCommand{
+		OrganizationSlug: testOrgSlug,
+		Username:         "newuser",
+		Password:         "Signup!A2026Lp4$",
+		InvitationCode:   "invite-code",
+	})
+	if err == nil {
+		t.Fatal("expected signup to fail when invitation roles cannot be persisted")
+	}
+	if uow.invitations.updated != nil {
+		t.Fatal("invitation was accepted despite role-binding failure")
+	}
+}
+
+func TestSignupInvitationGroupBindingFailureDoesNotAcceptCode(t *testing.T) {
+	service, uow := newHistoryStack(0)
+	uow.users.user = nil
+	invitation := newSignupInvitation()
+	invitation.GroupIDs = []string{"group-invited"}
+	uow.invitations.invitation = invitation
+	uow.users.replaceGroupsErr = errors.New("group binding write failed")
+
+	_, err := service.Signup(context.Background(), SignupCommand{
+		OrganizationSlug: testOrgSlug,
+		Username:         "newuser",
+		Password:         "Signup!A2026Lp4$",
+		InvitationCode:   "invite-code",
+	})
+	require.Error(t, err)
+	require.Nil(t, uow.invitations.updated, "invitation must remain acceptable for retry")
 }
 
 func TestSignupInvitationEmailInherited(t *testing.T) {

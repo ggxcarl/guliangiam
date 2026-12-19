@@ -107,6 +107,7 @@ type mockUserRepo struct {
 	updateFn                      func(ctx context.Context, user *userdomain.User) error
 	updateForOrganizationFn       func(ctx context.Context, user *userdomain.User, organizationID string) error
 	updateProfileFn               func(ctx context.Context, profile *userdomain.UserProfile) error
+	markContactVerifiedFn         func(ctx context.Context, userID, organizationID, channel, recipient string) error
 	updateCredentialsFn           func(ctx context.Context, credentials *userdomain.UserCredentials) error
 	updatePasswordCredentialFn    func(ctx context.Context, credentials *userdomain.UserCredentials) error
 	replaceIdentitiesFn           func(ctx context.Context, userID string, identities []userdomain.UserIdentity) error
@@ -121,6 +122,8 @@ type mockUserRepo struct {
 	deletePasswordHistoryBeyondFn func(ctx context.Context, userID string, keepCount int) error
 	getByProviderIdentityFn       func(ctx context.Context, providerID, subject string) (*userdomain.User, error)
 	updateCollectionsFn           func(ctx context.Context, userID, organizationID string, collections userdomain.UserCollections) error
+	lockAdminFlagFn               func(ctx context.Context, organizationID string) error
+	countActiveAdminsFn           func(ctx context.Context, organizationID string) (int64, error)
 }
 
 func (r *mockUserRepo) GetByID(ctx context.Context, id string) (*userdomain.User, error) {
@@ -142,6 +145,20 @@ func (r *mockUserRepo) GetByIDForOrganization(ctx context.Context, id, organizat
 // LockByID 是会话记账用的行级锁；本测试不经过并发会话策略，占位即可。
 func (r *mockUserRepo) LockByID(context.Context, string) error { return nil }
 
+func (r *mockUserRepo) LockAdminFlagMutations(ctx context.Context, organizationID string) error {
+	if r.lockAdminFlagFn != nil {
+		return r.lockAdminFlagFn(ctx, organizationID)
+	}
+	return nil
+}
+
+func (r *mockUserRepo) CountActiveAdmins(ctx context.Context, organizationID string) (int64, error) {
+	if r.countActiveAdminsFn != nil {
+		return r.countActiveAdminsFn(ctx, organizationID)
+	}
+	return 2, nil
+}
+
 func (r *mockUserRepo) GetByUsername(ctx context.Context, organizationID, username string) (*userdomain.User, error) {
 	if r.getByUsernameFn != nil {
 		return r.getByUsernameFn(ctx, organizationID, username)
@@ -152,6 +169,14 @@ func (r *mockUserRepo) GetByUsername(ctx context.Context, organizationID, userna
 // GetByLoginIdentifier 只在密码登录入口使用；用户管理用例委托用户名读路径即可。
 func (r *mockUserRepo) GetByLoginIdentifier(ctx context.Context, organizationID, identifier string) (*userdomain.User, error) {
 	return r.GetByUsername(ctx, organizationID, identifier)
+}
+
+func (r *mockUserRepo) CountLoginEmailUsers(context.Context, string, string) (int64, error) {
+	return 1, nil
+}
+
+func (r *mockUserRepo) CountLoginPhoneUsers(context.Context, string, []string) (int64, error) {
+	return 1, nil
 }
 
 func (r *mockUserRepo) List(ctx context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error) {
@@ -189,7 +214,10 @@ func (r *mockUserRepo) UpdateProfile(ctx context.Context, profile *userdomain.Us
 	return nil
 }
 
-func (r *mockUserRepo) SetContactVerifiedForOrganization(context.Context, string, string, bool, bool) error {
+func (r *mockUserRepo) MarkContactVerifiedForOrganization(ctx context.Context, userID, organizationID, channel, recipient string) error {
+	if r.markContactVerifiedFn != nil {
+		return r.markContactVerifiedFn(ctx, userID, organizationID, channel, recipient)
+	}
 	return nil
 }
 
@@ -218,6 +246,10 @@ func (r *mockUserRepo) ReplaceIdentities(ctx context.Context, userID string, ide
 	if r.replaceIdentitiesFn != nil {
 		return r.replaceIdentitiesFn(ctx, userID, identities)
 	}
+	return nil
+}
+
+func (r *mockUserRepo) UpdateIdentity(context.Context, *userdomain.UserIdentity) error {
 	return nil
 }
 
@@ -450,7 +482,7 @@ func (r *mockSessionRepo) RevokeForOrganization(ctx context.Context, id, organiz
 }
 
 func (r *mockSessionRepo) RevokeByUserExcept(ctx context.Context, userID, excludeSessionID string, revokedAt time.Time) (int64, error) {
-	if r.revokeByUserExceptFn != nil {
+	if r != nil && r.revokeByUserExceptFn != nil {
 		return r.revokeByUserExceptFn(ctx, userID, excludeSessionID, revokedAt)
 	}
 	return 0, nil
@@ -582,7 +614,7 @@ func (r *mockTokenRepo) RevokeRefresh(ctx context.Context, id string, revokedAt 
 }
 
 func (r *mockTokenRepo) RevokeByQuery(ctx context.Context, query tokendomain.RevokeQuery, revokedAt time.Time) (int64, error) {
-	if r.revokeByQueryFn != nil {
+	if r != nil && r.revokeByQueryFn != nil {
 		return r.revokeByQueryFn(ctx, query, revokedAt)
 	}
 	return 0, nil
@@ -596,7 +628,7 @@ func (r *mockTokenRepo) RevokeByFamilyID(ctx context.Context, familyID string, r
 }
 
 func (r *mockTokenRepo) RevokeRefreshByUser(ctx context.Context, userID string, revokedAt time.Time) (int64, error) {
-	if r.revokeRefreshByUserFn != nil {
+	if r != nil && r.revokeRefreshByUserFn != nil {
 		return r.revokeRefreshByUserFn(ctx, userID, revokedAt)
 	}
 	return 0, nil
@@ -648,6 +680,7 @@ type testUnitOfWork struct {
 	faceTemplates      userdomain.FaceTemplateRepository
 	outbox             domainoutbox.Repository
 	webauthn           webauthndomain.Repository
+	mfaChallenges      mfachallengedomain.Repository
 }
 
 func (u testUnitOfWork) Applications() applications.Repository                  { return u.apps }
@@ -688,7 +721,7 @@ func (u testUnitOfWork) Consents() consentdomain.Repository                   { 
 func (u testUnitOfWork) Gateway() gatewaydomain.Repository                    { return nil }
 func (u testUnitOfWork) Groups() groupsdomain.Repository                      { return u.groups }
 func (u testUnitOfWork) Invitations() invitationsdomain.Repository            { return nil }
-func (u testUnitOfWork) MfaChallenges() mfachallengedomain.Repository         { return nil }
+func (u testUnitOfWork) MfaChallenges() mfachallengedomain.Repository { return u.mfaChallenges }
 func (u testUnitOfWork) Organizations() orgdomain.Repository                  { return u.organizations }
 func (u testUnitOfWork) Permissions() permissiondomain.Repository             { return nil }
 func (u testUnitOfWork) Providers() providerdomain.Repository                 { return nil }

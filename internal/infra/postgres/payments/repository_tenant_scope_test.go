@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/payments"
 	"github.com/guliangiam/guliangiam/internal/infra/postgres/shared"
@@ -75,6 +76,50 @@ func TestRefundsRepository_GetByIDForOrganization_PassesTrustedOrganization(t *t
 	require.Len(t, gotArgs, 2)
 	assert.Equal(t, "refund-1", gotArgs[0])
 	assert.Equal(t, "org-1", gotArgs[1])
+}
+
+func TestRefundsRepository_TransitionStateFrom_NextStateIsNoop(t *testing.T) {
+	call := 0
+	db := &shared.MockDBTX{QueryRowFn: func(ctx context.Context, sqlText string, args ...any) pgx.Row {
+		call++
+		if call == 1 {
+			assert.Contains(t, sqlText, "AND state=$3")
+			return shared.NewMockRow(nil, pgx.ErrNoRows)
+		}
+		now := time.Now()
+		return shared.NewMockRow([]any{
+			"refund-1", "org-1", "pay-1", "out-1", "stripe", "12.50", "USD", "",
+			domain.RefundStateSucceeded, "ch-1", nil, nil, now, &now, now, now, int64(7),
+		}, nil)
+	}}
+	repo := NewRefundsRepository(db)
+	refund := &domain.Refund{ID: "refund-1", OrganizationID: "org-1", State: domain.RefundStateFailed}
+	changed, err := repo.TransitionStateFrom(context.Background(), refund, domain.RefundStateRequested)
+	require.NoError(t, err)
+	assert.False(t, changed)
+	assert.Equal(t, 2, call, "lost transition re-reads the authoritative scoped row")
+}
+
+func TestRefundsRepository_TransitionStateFrom_SameStateIsRevisionConflict(t *testing.T) {
+	call := 0
+	db := &shared.MockDBTX{QueryRowFn: func(ctx context.Context, sqlText string, args ...any) pgx.Row {
+		call++
+		if call == 1 {
+			return shared.NewMockRow(nil, pgx.ErrNoRows)
+		}
+		now := time.Now()
+		return shared.NewMockRow([]any{
+			"refund-1", "org-1", "pay-1", "out-1", "stripe", "12.50", "USD", "",
+			domain.RefundStateRequested, "", nil, nil, now, nil, now, now, int64(6),
+		}, nil)
+	}}
+	repo := NewRefundsRepository(db)
+	refund := &domain.Refund{ID: "refund-1", OrganizationID: "org-1", State: domain.RefundStateSucceeded}
+	_, err := repo.TransitionStateFrom(context.Background(), refund, domain.RefundStateRequested)
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	assert.Equal(t, apperrors.CodePreconditionFailed, appErr.Code)
+	assert.Equal(t, int64(6), appErr.Meta["revision"])
 }
 
 func TestChannelConfigsRepository_GetByIDForOrganization_PassesTrustedOrganization(t *testing.T) {

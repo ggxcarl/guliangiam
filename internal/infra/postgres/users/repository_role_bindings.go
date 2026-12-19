@@ -26,6 +26,86 @@ func (r Repository) DeleteRoleBindingsByUser(ctx context.Context, userID string)
 	return err
 }
 
+// LockRoleBindingsByUser takes shared locks on every role currently bound to
+// the user. Role deletion takes the corresponding exclusive role lock, so a
+// projection cannot read an old name and write it after terminal cleanup.
+func (r Repository) LockRoleBindingsByUser(ctx context.Context, userID string) error {
+	rows, err := r.db.Query(ctx, queryLockRoleBindingsForUser, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var roleID string
+		if err := rows.Scan(&roleID); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+// ListActiveUserIDsByRole returns direct, non-deleted binding subjects for
+// role enable/disable fan-out. The projection itself reloads each user's
+// current enabled role set, so no role list is embedded in the event.
+func (r Repository) ListActiveUserIDsByRole(ctx context.Context, roleID string) ([]string, error) {
+	rows, err := r.db.Query(ctx, queryListActiveUserIDsByRole, roleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// ListActiveUserIDsByRoleIDs returns distinct non-deleted users directly
+// bound to any of roleIDs. Role-change fan-out first computes the affected
+// descendant set in app and then asks for direct subjects of those roles.
+func (r Repository) ListActiveUserIDsByRoleIDs(ctx context.Context, roleIDs []string) ([]string, error) {
+	if len(roleIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := r.db.Query(ctx, queryListActiveUserIDsByRoleIDs, roleIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// ListJITRoleBindingIDs returns role grants owned by IGA lifecycles. Ordinary
+// role replacement must preserve them and must not report them as removed.
+func (r Repository) ListJITRoleBindingIDs(ctx context.Context, userID string) ([]string, error) {
+	rows, err := r.db.Query(ctx, queryListJITRoleBindingIDs, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := make([]string, 0)
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
 func (r Repository) ListRoleBindingsByUser(ctx context.Context, userID string) ([]domain.UserRoleBinding, error) {
 	rows, err := r.db.Query(ctx, queryListRoleBindingsByUser, userID)
 	if err != nil {

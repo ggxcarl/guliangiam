@@ -23,11 +23,12 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-TRACEABILITY_OUTPUT = ROOT / "docs/traceability-matrix.md"
-REQUIREMENTS_DIR = ROOT / "docs" / "requirements"
-DESIGN_DIR = ROOT / "docs" / "design"
-ADR_DIR = ROOT / "docs" / "adr"
-AC_FILE = ROOT / "docs" / "acceptance-criteria.md"
+DOCS_ROOT = ROOT / "docs"
+TRACEABILITY_OUTPUT = DOCS_ROOT / "traceability-matrix.md"
+REQUIREMENTS_DIR = DOCS_ROOT / "requirements"
+DESIGN_DIR = DOCS_ROOT / "design"
+ADR_DIR = DOCS_ROOT / "adr"
+AC_FILE = DOCS_ROOT / "acceptance-criteria.md"
 ADR_FILE_RE = re.compile(r'^ADR-(\d{3})-[a-z0-9-]+\.md$')
 ADR_COUNT_CELL_RE = re.compile(r'^\*\*\d+\*\*$')
 
@@ -38,12 +39,10 @@ class AdrRangeError(RuntimeError):
 
 # 扫描目录（相对 ROOT）
 SCAN_DIRS = [
-    "docs/requirements",
-    "docs/design",
-    "docs",               # acceptance-criteria.md 在 docs 根目录
-    "docs/adr",
-    # "docs/registries", — 渲染层 md 不扫描（会污染追溯矩阵）；仅 open-items.yaml 独立处理
-    # docs/generated/（注册表渲染层）同理由 EXCLUDE_DIRS 排除
+    str(REQUIREMENTS_DIR),
+    str(DESIGN_DIR),
+    str(DOCS_ROOT),
+    str(ADR_DIR),
 ]
 
 # 需求编号：支持多段族（DATA-WR-001、DB-REQ-005）与含数字前缀（B2B-001）。
@@ -91,6 +90,23 @@ SLASH_RE = re.compile(
 )
 
 
+def configure_docs_root(docs_root: Path) -> None:
+    """Switch all document inputs/outputs to docs/ or a staging root."""
+    global DOCS_ROOT, TRACEABILITY_OUTPUT, REQUIREMENTS_DIR, DESIGN_DIR, ADR_DIR, AC_FILE, SCAN_DIRS
+    DOCS_ROOT = docs_root.resolve()
+    TRACEABILITY_OUTPUT = DOCS_ROOT / "traceability-matrix.md"
+    REQUIREMENTS_DIR = DOCS_ROOT / "requirements"
+    DESIGN_DIR = DOCS_ROOT / "design"
+    ADR_DIR = DOCS_ROOT / "adr"
+    AC_FILE = DOCS_ROOT / "acceptance-criteria.md"
+    SCAN_DIRS = [
+        str(REQUIREMENTS_DIR),
+        str(DESIGN_DIR),
+        str(DOCS_ROOT),
+        str(ADR_DIR),
+    ]
+
+
 def _iter_markdown_files() -> list[Path]:
     """收集所有要扫描的 .md 文件（去重）。
 
@@ -111,9 +127,13 @@ def _iter_markdown_files() -> list[Path]:
         for p in base.rglob("*.md"):
             if p.name in EXCLUDE_NAMES:
                 continue
-            if p.parent.parent.name == "docs" and p.parent.name in EXCLUDE_DIRS:
+            try:
+                rel_to_docs = p.relative_to(DOCS_ROOT)
+            except ValueError:
+                rel_to_docs = p
+            if any(part in EXCLUDE_DIRS for part in rel_to_docs.parts[:-1]):
                 continue
-            if "technical-notes" in p.parts:
+            if "docs-archive" in p.parts or "technical-notes" in p.parts:
                 continue
             if p in seen:
                 continue
@@ -234,12 +254,14 @@ def _validate_design_anchors() -> list[str]:
     index_file = DESIGN_DIR / "README.md"
     expected: dict[str, Path] = {}
     for p in sorted(DESIGN_DIR.rglob("*.md")):
-        if p == index_file:
+        if p == index_file or p.name == "registry.md":
             continue
         expected[str(p.relative_to(DESIGN_DIR).with_suffix(""))] = p
 
     seen: dict[str, list[str]] = defaultdict(list)
     for p in sorted(DESIGN_DIR.rglob("*.md")):
+        if p.name == "registry.md":
+            continue
         rel = str(p.relative_to(DESIGN_DIR))
         text = p.read_text(encoding="utf-8", errors="replace")
         anchors = ANCHOR_PATTERNS["DESIGN"].findall(text)
@@ -307,6 +329,8 @@ def scan_all() -> tuple[dict[str, dict[str, list[str]]], dict[str, str], list[st
         index["REQ"][ident].append(rel)
 
     for md_file in _iter_markdown_files():
+        if md_file.parent == ADR_DIR and not ADR_FILE_RE.match(md_file.name):
+            continue
         rel = str(md_file.relative_to(ROOT))
         text = md_file.read_text(encoding="utf-8", errors="replace")
         anchors = _extract_anchors(text, rel, defs)
@@ -523,10 +547,15 @@ def render(index: dict, defs: dict[str, str]) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description="扫描全仓文档锚点生成追溯矩阵")
     parser.add_argument("--check", action="store_true", help="零差异门禁 + 未定义需求引用校验")
+    parser.add_argument("--docs-root", default="docs", help="文档根目录：docs 或切换前的 docs-next")
     args = parser.parse_args()
+    docs_root = Path(args.docs_root)
+    if not docs_root.is_absolute():
+        docs_root = ROOT / docs_root
+    configure_docs_root(docs_root)
 
     print("=== gen_traceability.py ===")
-    print("扫描范围：docs/requirements, docs/design, docs, docs/adr, contracts/registries")
+    print(f"扫描范围：{DOCS_ROOT.relative_to(ROOT)}/requirements, design, ., adr；contracts/registries")
     print()
 
     index, defs, duplicates = scan_all()

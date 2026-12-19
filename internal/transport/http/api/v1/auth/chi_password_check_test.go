@@ -105,13 +105,15 @@ func TestPasswordResetRoutesDoNotRevealUserExistence(t *testing.T) {
 							ID: "user-1", OrganizationID: "org-1", Username: username,
 							Profile: userdomain.UserProfile{Email: username},
 						}, nil)
+					users.EXPECT().CountLoginEmailUsers(gomock.Any(), "org-1", username).
+						Return(int64(1), nil)
 				} else {
 					users.EXPECT().GetByLoginIdentifier(gomock.Any(), "org-1", username).
 						Return(nil, apperrors.NewNotFound("user not found"))
 				}
-				verifications.EXPECT().GetActiveByRecipientAndCode(gomock.Any(), gomock.Any(), "000000", "email").
+				verifications.EXPECT().GetActiveByRecipientAndCode(gomock.Any(), "org-1", gomock.Any(), "000000", "email").
 					Return(nil, apperrors.NewNotFound("verification not found"))
-				verifications.EXPECT().GetActiveByRecipient(gomock.Any(), gomock.Any(), "email").
+				verifications.EXPECT().GetActiveByRecipient(gomock.Any(), "org-1", gomock.Any(), "email").
 					Return(nil, apperrors.NewNotFound("verification not found"))
 
 				svc := &appauth.Service{

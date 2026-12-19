@@ -60,6 +60,32 @@ func TestUser_CanLogin(t *testing.T) {
 		assert.False(t, u.CanLogin())
 	})
 
+	t.Run("deleted_flag_cannot_login", func(t *testing.T) {
+		u := User{IsDeleted: true}
+		assert.False(t, u.CanLogin())
+	})
+
+	t.Run("inactive_directory_states_cannot_login", func(t *testing.T) {
+		for _, status := range []string{
+			string(UsersStateDisabled_State),
+			string(UsersStateLocked_State),
+			string(UsersStatePendingVerification_State),
+		} {
+			u := User{Status: status}
+			assert.False(t, u.CanLogin(), "status %q must not login", status)
+		}
+	})
+
+	t.Run("active_status_is_case_insensitive", func(t *testing.T) {
+		u := User{Status: " AcTiVe "}
+		assert.True(t, u.CanLogin())
+	})
+
+	t.Run("nil_user_cannot_login", func(t *testing.T) {
+		var u *User
+		assert.False(t, u.CanLogin())
+	})
+
 	t.Run("forbidden_and_deleted_cannot_login", func(t *testing.T) {
 		now := time.Now()
 		u := User{IsForbidden: true, DeletedAt: &now}
@@ -217,6 +243,23 @@ func TestUserProfile_ValidateTest(t *testing.T) {
 	assert.True(t, profile.EmailVerified)
 	assert.False(t, profile.PhoneVerified)
 	assert.NotEmpty(t, profile.RealName)
+}
+
+func TestApplyProvisionedContactsClearsVerificationOnlyForChangedAddress(t *testing.T) {
+	profile := UserProfile{
+		Email: "Alice@Example.test", EmailVerified: true,
+		Phone: "+8613800138000", PhoneVerified: true,
+	}
+	profile.ApplyProvisionedContacts(" alice@example.test ", "+8613800138000")
+	assert.True(t, profile.EmailVerified, "case-only normalization is the same mailbox")
+	assert.True(t, profile.PhoneVerified)
+	assert.Equal(t, "alice@example.test", profile.Email)
+
+	profile.ApplyProvisionedContacts("new@example.test", "+8613900139000")
+	assert.False(t, profile.EmailVerified)
+	assert.False(t, profile.PhoneVerified)
+	assert.Equal(t, "new@example.test", profile.Email)
+	assert.Equal(t, "+8613900139000", profile.Phone)
 }
 
 func TestUserCredentials_Validate_AlgorithmAnswers422(t *testing.T) {

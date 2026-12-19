@@ -1,123 +1,101 @@
-# 设计总纲（Design）
-
-> 目标态规范「设计总纲（Design）」；写作约束见 [docs/README.md](../README.md)。
-
+---
+doc_id: GL-IAM-DES-001
+title: 详细设计导航与锚点规则
+version: 1.0.0
+status: draft
+owner: 架构负责人
+approver: null
+baseline: b90e114
+upstream:
+- GL-IAM-ARC-002
+- GL-IAM-ARC-003
+- GL-IAM-ARC-004
+- GL-IAM-ARC-005
+- GL-IAM-ARC-006
+- GL-IAM-ARC-007
+- GL-IAM-ARC-008
+- GL-IAM-ARC-009
+downstream:
+- GL-IAM-DES-002
+- GL-IAM-DES-003
+- GL-IAM-DES-004
+- GL-IAM-DES-005
+- GL-IAM-DES-006
+- GL-IAM-DES-007
+- GL-IAM-DES-008
+- GL-IAM-DES-009
+related:
+- docs/engineering/document-control.md
+- docs/engineering/document-templates.md
+- docs/requirements/README.md
+- docs/requirements/functional.md
+- docs/requirements/data.md
+- docs/architecture/runtime-and-modules.md
+- docs/architecture/data-flow-and-integration.md
+- docs/architecture/security-architecture.md
+- docs/database/README.md
+- .trae/documents/sdlc-evidence/backend.md
+- .trae/documents/sdlc-evidence/database.md
+- .trae/documents/sdlc-evidence/frontend-delivery-history.md
+- scripts/gen_traceability.py
+- contracts/schema
+- contracts/registries/state-machines.yaml
+- contracts/registries/open-items.yaml
+classification: internal
 ---
 
-## 定位
+# 详细设计导航与锚点规则
 
-`design/` 承载 GuliangIAM 的**目标态详细设计**——当从零构建系统时，每个子域应如何设计与实现。架构层基准见《architecture/system-overview.md》，数据模型见《architecture/data-model.md》，安全模型见《architecture/security-model.md》。
+| 版本 | 日期 | 编制/修改角色 | 修改说明 | 评审/批准 |
+|---|---|---|---|---|
+| 1.0.0 | 2026-12-13 | 架构负责人 | 建立 DES-001 至 DES-009 的域级详细设计导航、需求映射与唯一锚点规则 | 待评审 |
 
-与 `adr/`（架构决策）、`registries/`（运行时事实注册表）的分工：
+## 设计集的位置
 
-| 目录 | 内容 |
-|------|------|
-| `architecture/` | 架构层：系统概览、分层、数据模型、安全模型、多区域、可观测性 |
-| `design/` | **本目录**：子域详细设计、协议规格、前端规范、基础设施组件 |
-| `adr/` | 架构决策记录：为什么选 X 不选 Y |
-| `registries/` | 运行时事实注册表：状态机、错误码、Outbox 参数、SLO、限流等 |
+详细设计把需求中的行为约束、架构中的信任边界和数据库中的持久化规则落实到模块、用例、状态、接口、事务及失败处理。它面向修改代码、编写测试和处理运行故障的工程师，不复制 OpenAPI、Schema、错误码、权限点、环境变量或状态枚举的全量清单，也不把静态代码入口写成验收结论。
 
----
+本版基于 `b90e114` 和三份 SDLC 静态证据重建。证据核查时工作树存在未提交改动；本轮只新增本文档集，没有复跑 Go、前端、数据库、浏览器、外部渠道或部署测试。各文件中的 `[代码事实]` 表示当前源码存在相应入口，`[契约事实]` 表示机器可读契约有相应声明，`[目标设计]` 表示必须补齐或持续保持的设计约束，`[待确认]` 表示需要责任人提供环境、裁决或实测证据。
 
-## 目录索引
+## 文档地图
 
-### `auth/` — 认证与登录
+| ID | 文件 | 域负责人 | 覆盖范围与主要需求 |
+|---|---|---|---|
+| DES-002 | [IAM 核心](iam/core.md) | IAM 技术负责人 | 组织、用户、组、角色、权限、应用、Provider、邀请、资源与身份目录；ORG、USER、APP、PROV、PERM |
+| DES-003 | [认证与会话](auth/authentication.md) | 认证技术负责人 | 密码、验证码、MFA、WebAuthn/Passkey、QR、Face ID、社交与外部登录、步骤增强、令牌和会话；AUTH 中交互式认证及 USER 凭据 |
+| DES-004 | [协议与目录集成](protocol/protocols.md) | 协议技术负责人 | OAuth2/OIDC、SAML、CAS、SCIM、LDAP、RADIUS、Kerberos、Workload 协议边界；AUTH 中协议条目、PROV、INFRA、SEC |
+| DES-005 | [商业、支付与计量](commerce/commerce.md) | 商业技术负责人 | 商品、价格、计划、优惠券、订单、支付、退款、交易、订阅、对账、计量与配额；COMM、METER、ORG 套餐映射 |
+| DES-006 | [AI 网关与 Agent 接入](ai-gateway/ai-gateway.md) | AI 网关技术负责人 | Provider、模型、别名、路由、密钥、配额、价格、用量、健康、MCP、Agent；关联 INFRA-016/017、METER 与新增需求缺口 |
+| DES-007 | [平台基础设施](infrastructure/platform.md) | 平台技术负责人 | UoW、幂等、审计、Outbox、缓存、密钥、通知、Webhook、存储、同步器、任务与可观测支撑；INFRA、SEC、DATA、PRIV |
+| DES-008 | [身份治理与企业身份](governance/identity-governance.md) | 治理技术负责人 | ReBAC、IGA/JIT/SoD/PAM、JML、B2B、Workload、风险、SSF、隐私、Actions；REBAC、IGA、B2B、WLI、RISK、PRIV、EXT |
+| DES-009 | [管理控制台](frontend/console.md) | 前端技术负责人 | 路由、菜单、会话状态、服务端状态、API、权限、i18n、帮助、交互、可视化与测试；FE 及各域页面合同 |
 
-本表是 `docs/design/auth/` 的目录索引；新增、删除或合并设计文档时同步本表。完整清单以该目录为准，不在正文硬编码易漂移的文档数量。
+“负责人”是内容责任角色，不代表仓库已有人员任命，也不替代 `approver`。所有文件当前均为 `draft`、`approver: null`；完成域评审、安全评审和证据核验后，才能按文档治理规则批准。
 
-| 文件 | 内容 |
-|------|------|
-| [login.md](auth/login.md) | 登录认证流程（用户名密码路径、Transport → App → Domain 调用链） |
-| [mfa.md](auth/mfa.md) | MFA Challenge 状态机 + 生命周期参数（TTL、最大验证次数、过期策略） |
-| [oauth2.md](auth/oauth2.md) | OAuth2 授权码流程（SP → IdP → code → token 时序） |
-| [qrcode.md](auth/qrcode.md) | QR Code 登录时序（创建 → 扫码 → 确认 → 换取） |
-| [saml.md](auth/saml.md) | SAML/CAS 协议规格（双角色 IdP/SP、SSO/SLO、元数据、票据模型） |
-| [webauthn.md](auth/webauthn.md) | WebAuthn/Passkey ceremony（注册与认证校验、挑战持久化、应用绑定、BE/BS 语义、浏览器会话安全） |
-| [faceid.md](auth/faceid.md) | Face ID 活体检测登录（init/verify/complete 三步 Ceremony、Provider SPI、TTL 与尝试次数收敛、一次性消费、与 MFA/Session/Audit 集成、等保 2.0 三级对齐） |
-| [network-identity.md](auth/network-identity.md) | 国家网络身份认证接入（规划态设计；NCI 领域端口、国密 TLS/数字信封/时钟自检、去标识化身份绑定、登录与实名分离、会话表与审计口径、前端入口；落地边界见该文件 §1） |
+## 唯一设计锚点规则
 
-### `iam/` — 身份与访问管理域
+每份分组文件在一级标题之后放置一行“设计锚点”，且全文只能出现一次。锚点值按以下规则生成：
 
-| 文件 | 内容 |
-|------|------|
-| [users.md](iam/users.md) | 用户域（创建/更新/状态/身份绑定/批量导入） |
-| [organizations.md](iam/organizations.md) | 组织域（创建/安全策略/套餐/域名联邦） |
-| [applications.md](iam/applications.md) | 应用域（OAuth Client/SAML SP/Provider 绑定/密钥） |
-| [roles.md](iam/roles.md) | 角色域（RBAC 绑定/批量导入、Casbin+ReBAC 求值分工） |
-| [permissions.md](iam/permissions.md) | 权限域：权限标识/模型、Casbin Enforcer、跨租户 scope 授权与 RLS 边界 |
+1. 以 `docs/design/` 为根，取文件的相对路径。
+2. 删除末尾 `.md`，保留子目录和连字符。
+3. 例如 `iam/core.md` 的值为 `iam/core`，`ai-gateway/ai-gateway.md` 的值为 `ai-gateway/ai-gateway`。
+4. 本 README 是导航文件，不设置设计锚点。正文、代码示例、YAML 和 related 字段都不得额外携带锚点标记。
+5. 需求或测试需要引用某份设计时，使用该唯一值；不得在旧 `docs/design/`、代码注释或另一篇文档中复制同一锚点形成第二定义。
 
-### `protocol/` — 协议规格
+`scripts/gen_traceability.py` 当前固定扫描旧 `docs/design/`，尚无切换到 `docs/design/` 的参数，不能把它的运行结果当成本目录的直接校验。本版已按上述规则逐项核对新目录的锚点数量和值；待追溯工具支持新根目录或完成旧文档归档后，再接入同一门禁并生成 RTM。旧 `docs/design/` 仅用于查找历史线索，不参与本目录的新锚点定义；在引用迁移完成前，本版不宣称全仓 RTM 已闭环。
 
-| 文件 | 内容 |
-|------|------|
-| [oauth2.md](protocol/oauth2.md) | OAuth2/OIDC 协议扩展（RFC 7009/7662 等 Token 语义、OIDC Discovery、授权码强制基线、ID Token claims、Back-Channel/RP-Initiated Logout 等集中存放；具体条目以文件章节为准，不在此处计数） |
-| [scim.md](protocol/scim.md) | SCIM 2.0 完整设计（Schema 映射/filter/pagination/Bulk/ETag/出站 Client） |
-| [ldap.md](protocol/ldap.md) | LDAP 接入与同步规格 |
+## 跨域设计约定
 
-### `commerce/` — 商业域
+各分组文件独立说明本域模块，但以下裁决只引用权威来源，不在各域复制成互相冲突的数值表：
 
-| 文件 | 内容 |
-|------|------|
-| [order.md](commerce/order.md) | 订单状态机（created → payment_pending → paid → completed → refunded/closed） |
-| [payment.md](commerce/payment.md) | 支付域完整设计：ChannelGateway SPI、五阶段回调管线、并发退款控制、UNKNOWN 收敛、对账机制、渠道适配器、Schema 与独立菜单树分组 |
-| [metering.md](commerce/metering.md) | 计量与配额管道（事件 → 聚合 → 配额扣减 → 计费导出） |
+- 表、列、索引、外键、RLS、隐式列和迁移以 `contracts/schema/*.yaml` 及 [数据库字典](../generated/database/) 为准。
+- 路由、权限、错误、事件、环境变量、限流、生命周期、短状态和状态迁移以 `contracts/registries/`、路由声明及 `openapi/openapi.yaml` 为准。
+- 需求编号的唯一定义在 [功能性需求](../requirements/functional.md)、[非功能性需求](../requirements/non-functional.md) 和 [数据需求](../requirements/data.md)。设计文件只写映射，不改写需求语义。
+- 可信租户、默认拒绝、对象级授权、敏感字段脱敏、业务审计、Outbox 和管理写幂等适用于所有适用模块。协议端点、公开认证端点和 AI 数据面使用各自登记的专门链路，不能套用管理面响应格式或幂等头要求。
+- PostgreSQL 是产品、安全和升级基线；MySQL 使用独立 SQL 与显式租户条件。GaussDB、openGauss、KingbaseES 属于 PostgreSQL 复用部分适配候选，具体边界见 [持久化与可移植性](../database/persistence-portability.md)。
+- 外部 IdP、KDC、支付渠道、短信/邮件、AI 上游、对象存储和真实浏览器互操作必须保留“未验证”状态，直到对应版本、账户、网络和用例的证据被归档。
 
-### `ai-gateway/` — AI 网关域
+## 维护顺序
 
-| 文件 | 内容 |
-|------|------|
-| [README.md](ai-gateway/README.md) | **AI 网关完整设计**：三协议面（OpenAI + Anthropic + Gemini）+ Canonical 内部规范 + 路由引擎 + 熔断健康 + API Key + 配额治理 + Schema 表 + 独立菜单树分组 |
+修改行为时，先确认需求编号、开放项和机器可读契约是否需要变化，再修改对应分组设计；若改变信任边界、数据流、事务语义或区域策略，还需同步架构与威胁模型。结构变更不能从设计文档直接进入 DDL，必须沿声明式 Schema 生成链执行。
 
-### `infrastructure/` — 基础设施组件
-
-| 文件 | 内容 |
-|------|------|
-| [outbox.md](infrastructure/outbox.md) | Outbox 一致性投递（Worker/状态机/指数退避/死信/统一幂等） |
-| [audit.md](infrastructure/audit.md) | 审计哈希证据链（链列/锚点/验证算法/断链处置） |
-| [integration.md](infrastructure/integration.md) | 外部系统接口适配（IdP/通知/存储/支付 + SSE 实时事件流） |
-| [providers.md](infrastructure/providers.md) | 统一 Provider 注册与配置中心（身份/AI/支付/通知四族收敛、双轨边界、生命周期、密钥与迁移路径） |
-| [agent.md](infrastructure/agent.md) | Agent 运行时与注册中心 |
-| [encryption.md](infrastructure/encryption.md) | 根密钥托管与生产软件 KEK 逃生开关（KeyProvider 基线、ALLOW_SOFTWARE_KEK_IN_PROD 显式 opt-in、启动告警与就绪面投影、三阶段 KMS/Vault 迁移；契约登记与边界见该文件 §1，开放项 OPEN-API-97） |
-
-### `frontend/` — 控制台（前端）规范
-
-| 文件 | 内容 |
-|------|------|
-| [README.md](frontend/README.md) | 前端设计总纲 + 技术栈 + 组件目录结构 + 设计系统（内联）+ a11y（内联） |
-| [interaction.md](frontend/interaction.md) | 页面设计规范 + 响应式 + 字段显示规范 + 交互简化 + CrudListPage 列表页抽象 |
-| [security.md](frontend/security.md) | 前端安全（Cookie/CSRF/SameSite 矩阵/DPoP/令牌绑定） |
-| [registry.md](frontend/registry.md) | 路由/页面/菜单注册表（生成物，禁手改；`scripts/gen_frontend_registry.py`） |
-| [testing.md](frontend/testing.md) | 测试规范（Vitest + RTL + Playwright E2E） |
-| [workbenches.md](frontend/workbenches.md) | IGA/PAM、Risk、WLI 工作台的页面范围、操作面与验收锚点 |
-| [casdoor-parity-checklist.md](frontend/casdoor-parity-checklist.md) | Casdoor 管理页 → GLIAM 对齐决策台账（KEEP/ADD/ADAPT/REJECT/NO_MATCH） |
-
-> 原 design-system.md / navigation.md / data-layer.md / performance.md / a11y.md / i18n.md 子文档中，design-system 与 a11y 已内联至 frontend/README.md；navigation / data-layer / performance / i18n 内容亦覆盖在 frontend/README.md 与 architecture/technology-selection.md 中，故不再作为独立条目。
-
-### 治理域（rebac / iga / risk / b2b / workload / actions）
-
-| 文件 | 内容 |
-|------|------|
-| [rebac/README.md](rebac/README.md) | ReBAC 关系元组授权（命名空间、元组、Zookie 一致性、Why 溯源、求值流程） |
-| [iga/README.md](iga/README.md) | IGA/PAM（访问活动、SoD、JIT 提权与到期回收） |
-| [risk/README.md](risk/README.md) | 身份风险与持续访问评估（信号、分级、会话治理、申诉） |
-| [b2b/README.md](b2b/README.md) | 多级组织树、策略继承、域名认领与 SSO 发现 |
-| [workload/README.md](workload/README.md) | Workload 身份（身份池、OIDC 联邦信任、Service Account） |
-| [actions/README.md](actions/README.md) | Identity Actions 沙箱与执行管控 |
-
-### 合规域（privacy）
-
-| 文件 | 内容 |
-|------|------|
-| [privacy/README.md](privacy/README.md) | 隐私与数据主体权利（DSAR 六类请求、SLA、同意版本、可携导出、擦除边界） |
-
----
-
-## 跨文档引用约定
-
-- 协议域集中于《protocol/oauth2.md》，auth/ 下各文件的「协议域声明」节（位于文件尾部）指向 design/protocol/oauth2.md
-- 跨域引用使用《文档名》§N.M 锚点格式，如《architecture/data-model.md》§3.2
-- 同一事实只在唯一位置定义，禁止重复定义
-
----
-
-旧锚点映射见 `scripts/check-doc-anchors.py`。
+评审一份设计至少核对：需求映射是否覆盖正常、拒绝、重复、并发和故障路径；模块边界是否符合 [运行时模块](../architecture/runtime-and-modules.md) 与 ADR-039；租户、权限、审计和敏感数据是否落实到具体执行点；状态与生命周期是否引用当前注册表；测试是否区分静态检查、单元、隔离数据库、浏览器、外部系统和生产证据。开放项只有满足自身 `close_condition` 才能关闭，不能因为设计稿写明目标就改变状态。

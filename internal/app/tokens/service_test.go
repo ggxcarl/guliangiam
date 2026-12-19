@@ -321,6 +321,13 @@ func (r *mockUserRepo) GetByLoginIdentifier(ctx context.Context, organizationID,
 	return nil, apperrors.NewNotFound("not found")
 }
 
+func (r *mockUserRepo) CountLoginEmailUsers(context.Context, string, string) (int64, error) {
+	return 1, nil
+}
+func (r *mockUserRepo) CountLoginPhoneUsers(context.Context, string, []string) (int64, error) {
+	return 1, nil
+}
+
 // LockByID 是会话记账用的行级锁；本测试的用例不经过并发会话策略，占位即可。
 func (r *mockUserRepo) LockByID(context.Context, string) error { return nil }
 func (r *mockUserRepo) List(ctx context.Context, query userdomain.ListQuery) ([]*userdomain.User, int64, error) {
@@ -348,7 +355,7 @@ func (r *mockUserRepo) UpdateForOrganization(ctx context.Context, user *userdoma
 func (r *mockUserRepo) UpdateProfile(ctx context.Context, profile *userdomain.UserProfile) error {
 	return nil
 }
-func (r *mockUserRepo) SetContactVerifiedForOrganization(context.Context, string, string, bool, bool) error {
+func (r *mockUserRepo) MarkContactVerifiedForOrganization(context.Context, string, string, string, string) error {
 	return nil
 }
 func (r *mockUserRepo) UpdateCollectionsForOrganization(context.Context, string, string, userdomain.UserCollections) error {
@@ -362,6 +369,9 @@ func (r *mockUserRepo) UpdatePasswordCredential(ctx context.Context, credentials
 	return nil
 }
 func (r *mockUserRepo) ReplaceIdentities(ctx context.Context, userID string, identities []userdomain.UserIdentity) error {
+	return nil
+}
+func (r *mockUserRepo) UpdateIdentity(context.Context, *userdomain.UserIdentity) error {
 	return nil
 }
 func (r *mockUserRepo) CreateIdentity(ctx context.Context, identity *userdomain.UserIdentity) error {

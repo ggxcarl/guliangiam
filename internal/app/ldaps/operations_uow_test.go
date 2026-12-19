@@ -10,9 +10,14 @@ import (
 	appuowmock "github.com/guliangiam/guliangiam/internal/app/uow/mock"
 	domain "github.com/guliangiam/guliangiam/internal/domain/ldaps"
 	ldapsmock "github.com/guliangiam/guliangiam/internal/domain/ldaps/mock"
+	sessionsmock "github.com/guliangiam/guliangiam/internal/domain/sessions/mock"
+	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
+	tokensmock "github.com/guliangiam/guliangiam/internal/domain/tokens/mock"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	usersmock "github.com/guliangiam/guliangiam/internal/domain/users/mock"
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	platformhttp "github.com/guliangiam/guliangiam/internal/platform/http"
 	platformpagination "github.com/guliangiam/guliangiam/internal/platform/pagination"
 
 	"github.com/stretchr/testify/assert"
@@ -278,6 +283,151 @@ func TestUpsertLDAPUserExistingAdvancesRevision(t *testing.T) {
 	}, map[string]string{"uuid-1": "u1"})
 	require.NoError(t, err)
 	assert.False(t, added)
+}
+
+func TestUpsertLDAPUserChangedContactsClearVerification(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockUOW := appuowmock.NewAuditUnitOfWork(ctrl)
+	userRepo := usersmock.NewMockRepository(ctrl)
+	existing := &userdomain.User{ID: "u1", OrganizationID: "org1", Status: "active", Profile: userdomain.UserProfile{
+		Email: "old@example.test", EmailVerified: true, Phone: "+8613800138000", PhoneVerified: true,
+	}}
+	mockUOW.EXPECT().Users().Return(userRepo).AnyTimes()
+	mockUOW.EXPECT().WithinTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context, appuow.UnitOfWork) error) error {
+			return fn(ctx, mockUOW)
+		})
+	userRepo.EXPECT().GetByID(gomock.Any(), "u1").Return(existing, nil)
+	userRepo.EXPECT().UpdateProfile(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, profile *userdomain.UserProfile) error {
+			assert.Equal(t, "new@example.test", profile.Email)
+			assert.False(t, profile.EmailVerified)
+			assert.Equal(t, "+8613900139000", profile.Phone)
+			assert.False(t, profile.PhoneVerified)
+			return nil
+		})
+	userRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
+	svc := Service{Clock: fakeClock{fixedTime: time.Now()}, UOW: mockUOW}
+	_, err := svc.upsertLDAPUser(context.Background(), "org1", "ldap1", &domain.LDAPMappedUser{
+		UUID: "uuid-1", Username: "alice", Email: "new@example.test", Phone: "+8613900139000",
+	}, map[string]string{"uuid-1": "u1"})
+	require.NoError(t, err)
+}
+
+func TestUpsertLDAPUserDisabledRevokesAccessOnce(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockUOW := appuowmock.NewAuditUnitOfWork(ctrl)
+	userRepo := usersmock.NewMockRepository(ctrl)
+	now := time.Date(2026, time.December, 12, 10, 0, 0, 0, time.UTC)
+	existing := &userdomain.User{ID: "u1", OrganizationID: "org1", Status: "active", Revision: 3}
+
+	mockUOW.EXPECT().Users().Return(userRepo).AnyTimes()
+	mockUOW.EXPECT().WithinTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context, appuow.UnitOfWork) error) error {
+			return fn(ctx, mockUOW)
+		})
+	userRepo.EXPECT().GetByID(gomock.Any(), "u1").Return(existing, nil)
+	userRepo.EXPECT().UpdateProfile(gomock.Any(), gomock.Any()).Return(nil)
+	userRepo.EXPECT().Update(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, user *userdomain.User) error {
+			assert.Equal(t, "disabled", user.Status)
+			assert.False(t, user.CanLogin())
+			return nil
+		})
+
+	sessionsRepo := sessionsmock.NewMockRepository(ctrl)
+	mockUOW.EXPECT().Sessions().Return(sessionsRepo)
+	sessionsRepo.EXPECT().RevokeByUserExcept(gomock.Any(), "u1", "", now).Return(int64(1), nil)
+	tokensRepo := tokensmock.NewMockRepository(ctrl)
+	mockUOW.EXPECT().Tokens().Return(tokensRepo)
+	tokensRepo.EXPECT().RevokeRefreshByUser(gomock.Any(), "u1", now).Return(int64(1), nil)
+	tokensRepo.EXPECT().RevokeByQuery(gomock.Any(), tokendomain.RevokeQuery{UserID: "u1"}, now).Return(int64(1), nil)
+
+	svc := Service{Clock: fakeClock{fixedTime: now}, UOW: mockUOW}
+	added, err := svc.upsertLDAPUser(context.Background(), "org1", "ldap1", &domain.LDAPMappedUser{
+		UUID: "uuid-1", Username: "alice", Disabled: true,
+	}, map[string]string{"uuid-1": "u1"})
+	require.NoError(t, err)
+	assert.False(t, added)
+}
+
+func TestUpsertLDAPUserAlreadyDisabledDoesNotRepeatRevocation(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockUOW := appuowmock.NewAuditUnitOfWork(ctrl)
+	userRepo := usersmock.NewMockRepository(ctrl)
+	existing := &userdomain.User{ID: "u1", OrganizationID: "org1", Status: "disabled", Revision: 3}
+
+	mockUOW.EXPECT().Users().Return(userRepo).AnyTimes()
+	mockUOW.EXPECT().WithinTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context, appuow.UnitOfWork) error) error {
+			return fn(ctx, mockUOW)
+		})
+	userRepo.EXPECT().GetByID(gomock.Any(), "u1").Return(existing, nil)
+	userRepo.EXPECT().UpdateProfile(gomock.Any(), gomock.Any()).Return(nil)
+	userRepo.EXPECT().Update(gomock.Any(), gomock.Any()).Return(nil)
+
+	svc := Service{Clock: fakeClock{fixedTime: time.Now()}, UOW: mockUOW}
+	_, err := svc.upsertLDAPUser(context.Background(), "org1", "ldap1", &domain.LDAPMappedUser{
+		UUID: "uuid-1", Username: "alice", Disabled: true,
+	}, map[string]string{"uuid-1": "u1"})
+	require.NoError(t, err)
+}
+
+func TestUpsertLDAPUserCreatePopulatesAggregateTimestamps(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockUOW := appuowmock.NewAuditUnitOfWork(ctrl)
+	userRepo := usersmock.NewMockRepository(ctrl)
+	now := time.Date(2026, time.December, 17, 4, 0, 0, 0, time.UTC)
+
+	mockUOW.EXPECT().Users().Return(userRepo).AnyTimes()
+	mockUOW.EXPECT().WithinTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context, appuow.UnitOfWork) error) error {
+			return fn(ctx, mockUOW)
+		})
+	userRepo.EXPECT().GetByUsername(gomock.Any(), "org1", "alice").Return(nil, apperrors.NewNotFound("user not found"))
+	userRepo.EXPECT().Create(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(_ context.Context, user *userdomain.User) error {
+			assert.Equal(t, now, user.CreatedAt)
+			assert.Equal(t, now, user.UpdatedAt)
+			assert.Equal(t, int64(1), user.Revision)
+			return nil
+		})
+
+	svc := Service{Clock: fakeClock{fixedTime: now}, UUID: fakeUUIDGenerator{fixedID: "user-1"}, UOW: mockUOW}
+	added, err := svc.upsertLDAPUser(context.Background(), "org1", "ldap1", &domain.LDAPMappedUser{
+		UUID: "uuid-new", Username: "alice", Email: "alice@example.test",
+	}, nil)
+	require.NoError(t, err)
+	assert.True(t, added)
+}
+
+func TestUpsertLDAPUserEmailConflictRemainsClientConflict(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	mockUOW := appuowmock.NewAuditUnitOfWork(ctrl)
+	userRepo := usersmock.NewMockRepository(ctrl)
+	existing := &userdomain.User{ID: "u1", OrganizationID: "org1", Status: "active", Revision: 3}
+	conflict := apperrors.NewWithMeta(apperrors.CodeConflict, "email already exists",
+		map[string]any{"reason": "email_conflict", "field": "email"})
+
+	mockUOW.EXPECT().Users().Return(userRepo).AnyTimes()
+	mockUOW.EXPECT().WithinTransaction(gomock.Any(), gomock.Any()).DoAndReturn(
+		func(ctx context.Context, fn func(context.Context, appuow.UnitOfWork) error) error {
+			return fn(ctx, mockUOW)
+		})
+	userRepo.EXPECT().GetByID(gomock.Any(), "u1").Return(existing, nil)
+	userRepo.EXPECT().UpdateProfile(gomock.Any(), gomock.Any()).Return(conflict)
+	// Update and audit must not run after the profile write fails.
+
+	svc := Service{Clock: fakeClock{fixedTime: time.Now()}, UOW: mockUOW}
+	_, err := svc.upsertLDAPUser(context.Background(), "org1", "ldap1", &domain.LDAPMappedUser{
+		UUID: "uuid-1", Username: "alice", Email: "Duplicate@Example.test",
+	}, map[string]string{"uuid-1": "u1"})
+	require.Error(t, err)
+	classified := platformhttp.ClassifyError(err)
+	require.NotNil(t, classified)
+	assert.Equal(t, apperrors.CodeConflict, classified.Code)
+	assert.Equal(t, 409, classified.HTTPStatus())
+	assert.Equal(t, "email_conflict", classified.Meta["reason"])
 }
 
 func TestLDAPPreviewUserResult_Fields(t *testing.T) {

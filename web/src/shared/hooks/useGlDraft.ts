@@ -131,10 +131,17 @@ export function useGlDraft(
   const [hasDraft, setHasDraft] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<number | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 草稿恢复只允许在同一实例上执行一次：React StrictMode 开发态会重放 mount
+  // effect，第二次恢复会成为「最后写入」，覆盖 URL 预置/默认播种等后续初始化
+  // （Provider 统一新建页跨类别共用草稿键时曾稳定复现该竞争）。
+  const restoredSignatureRef = useRef<string | null>(null);
 
   // --- Mount: restore draft ------------------------------------------------
   useEffect(() => {
     if (!autoRestore || !key || !form) return;
+    const restoreSignature = `${key}#v${version}#${autoRestore ? 1 : 0}`;
+    if (restoredSignatureRef.current === restoreSignature) return;
+    restoredSignatureRef.current = restoreSignature;
     try {
       const raw = localStorage.getItem(key);
       if (!raw) return;

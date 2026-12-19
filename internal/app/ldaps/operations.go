@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/guliangiam/guliangiam/internal/app/jml"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	appusers "github.com/guliangiam/guliangiam/internal/app/users"
 	"github.com/guliangiam/guliangiam/internal/domain/groups"
 	domain "github.com/guliangiam/guliangiam/internal/domain/ldaps"
 	"github.com/guliangiam/guliangiam/internal/domain/users"
@@ -211,9 +213,9 @@ func (s Service) upsertLDAPUser(ctx context.Context, orgID, ldapProviderID strin
 	}
 
 	if existingUser != nil {
+		wasDeactivated := !existingUser.CanLogin()
 		existingUser.Profile.DisplayName = mu.DisplayName
-		existingUser.Profile.Email = mu.Email
-		existingUser.Profile.Phone = mu.Phone
+		existingUser.Profile.ApplyProvisionedContacts(mu.Email, mu.Phone)
 		existingUser.Profile.FirstName = mu.GivenName
 		existingUser.Profile.LastName = mu.Surname
 
@@ -232,6 +234,16 @@ func (s Service) upsertLDAPUser(ctx context.Context, orgID, ldapProviderID strin
 		existingUser.Profile.Properties["ldapDN"] = mu.DN
 
 		return false, s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
+			if !wasDeactivated && !existingUser.CanLogin() {
+				// Directory disable is another active→inactive provisioning
+				// path. Reuse the last-active-administrator lock/count before
+				// any profile or aggregate write; the guard reloads the
+				// persisted row because existingUser already carries the new
+				// disabled status.
+				if err := appusers.RejectLastActiveAdminDeactivation(ctx, tx, existingUser); err != nil {
+					return err
+				}
+			}
 			if err := tx.Users().UpdateProfile(ctx, &existingUser.Profile); err != nil {
 				return apperrors.WrapInternal(err, "update user profile")
 			}
@@ -252,6 +264,16 @@ func (s Service) upsertLDAPUser(ctx context.Context, orgID, ldapProviderID strin
 			if err := tx.Users().Update(ctx, existingUser); err != nil {
 				return apperrors.WrapInternal(err, "update user")
 			}
+			// Directory disable is an authoritative active→inactive
+			// transition: revoke existing sessions/tokens in the same
+			// transaction instead of waiting for session liveness reads.
+			if !wasDeactivated && !existingUser.CanLogin() {
+				now := s.Clock.Now()
+				if s.JML != nil {
+					return s.JML.OnUserDeactivated(ctx, tx, existingUser.ID, orgID, jml.SafeUserPayload(existingUser))
+				}
+				return jml.RevokeUserAccessWithoutLeaver(ctx, tx, existingUser.ID, now)
+			}
 			return nil
 		})
 	}
@@ -265,6 +287,7 @@ func (s Service) upsertLDAPUser(ctx context.Context, orgID, ldapProviderID strin
 		return false, apperrors.WrapInternal(err, "generate identity id")
 	}
 
+	now := s.Clock.Now().UTC()
 	newUser := &users.User{
 		ID:             id,
 		OrganizationID: orgID,
@@ -273,6 +296,9 @@ func (s Service) upsertLDAPUser(ctx context.Context, orgID, ldapProviderID strin
 		Status:         "active",
 		RegisterType:   identityTypeLDAP,
 		RegisterSource: identityTypeLDAP,
+		CreatedAt:      now,
+		UpdatedAt:      now,
+		Revision:       1,
 		Profile: users.UserProfile{
 			UserID:      "",
 			DisplayName: mu.DisplayName,

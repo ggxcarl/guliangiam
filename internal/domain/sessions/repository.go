@@ -24,11 +24,12 @@ type CredentialRepository interface {
 	GetByTokenHash(ctx context.Context, tokenHash string) (*Session, error)
 }
 
-// ActivityRepository is the narrow authoritative liveness capability used on
-// cache hits. It reads only revocation/expiry state by internal ID so a stale
-// Redis projection (for example after a failed cache deletion) cannot keep a
-// revoked session authenticated. Implementations may return NotFound when the
-// row no longer exists.
+// ActivityRepository is the narrow authoritative security snapshot used on
+// cache hits and privileged-operation audits. It reads liveness plus the
+// trusted user/tenant identity and privilege elevation fields by internal ID,
+// so a stale Redis projection (for example after a failed cache deletion or a
+// direct JIT revocation) cannot keep revoked or elevated authority alive.
+// Implementations may return NotFound when the row no longer exists.
 type ActivityRepository interface {
 	GetActivity(ctx context.Context, id string) (*Session, error)
 }

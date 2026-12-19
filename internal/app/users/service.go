@@ -5,6 +5,7 @@ import (
 
 	"github.com/guliangiam/guliangiam/internal/app/jml"
 	"github.com/guliangiam/guliangiam/internal/app/uow"
+	orgdomain "github.com/guliangiam/guliangiam/internal/domain/organizations"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
 	scopeauth "github.com/guliangiam/guliangiam/internal/platform/scopeauthorizer"
@@ -25,6 +26,9 @@ type Service struct {
 	// RolePolicies projects user_role_bindings into Casbin `g` rows. Nil keeps
 	// legacy behaviour for callers that do not wire a policy store (tests).
 	RolePolicies RolePolicyManager
+	// PermissionCacheInvalidator clears the auth permission-set cache after
+	// Casbin grouping changes. Nil keeps standalone tests/legacy wiring valid.
+	PermissionCacheInvalidator PermissionCacheInvalidator
 	// IdentityVerification initiates a real third-party identity check. Nil
 	// means no provider is wired and verification is refused rather than
 	// self-attested.
@@ -32,6 +36,10 @@ type Service struct {
 	// ContactVerification sends and consumes email/phone verification codes.
 	// Nil means messaging is not wired; callers get 503 instead of a fake pass.
 	ContactVerification ContactVerificationGateway
+	// MfaSetupCodeSender issues subject-bound mfa_setup codes for the
+	// management-side ceremony. Nil keeps standalone tests/embedders working;
+	// the HTTP send endpoint fails closed with 503.
+	MfaSetupCodeSender MfaSetupCodeGateway
 	// DocumentRecognizer runs OCR on uploaded identity documents. Nil means OCR
 	// is not wired; callers get 503 instead of fabricated fields.
 	DocumentRecognizer IdentityDocumentRecognizer
@@ -48,6 +56,10 @@ type Service struct {
 	// TransactionLister reads a user's transaction list from the Commerce
 	// context without this package importing domain/transactions.
 	TransactionLister TransactionLister
+	// PolicyInheritance resolves root→target mfaItems rules at enrollment.
+	// Nil is sufficient for a single organization; a chain with ancestors
+	// fails closed instead of ignoring inherited Disabled rows.
+	PolicyInheritance orgdomain.PolicyInheritanceRepository
 }
 
 type CreateUserCommand struct {

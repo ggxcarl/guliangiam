@@ -19,6 +19,7 @@ import {
   USER_MFA_METHODS,
   USER_MFA_SETUP_ENABLE,
   USER_MFA_SETUP_INITIATE,
+  USER_MFA_SETUP_SEND_CODE,
   USER_MFA_SETUP_VERIFY,
   USER_ORDERS,
   USER_PAYMENTS,
@@ -59,6 +60,7 @@ import {
   userDetailSchema,
   createUserResultSchema,
   updatedUserCredentialsResultSchema,
+  userActionResultSchema,
   userMfaSetupInitiateResultSchema,
   userEffectivePermissionsSchema,
   type PromptUser,
@@ -392,14 +394,19 @@ export async function createUser(payload: CreateUserPayload): Promise<CreateUser
   return createUserResultSchema.parse(response);
 }
 
-export async function updateUser(id: string, payload: PatchUserPayload, organizationId?: string) {
-  await requestDocumentJson(withOrgQuery(USER_BY_ID(id), organizationId), {
+export async function updateUser(
+  id: string,
+  payload: PatchUserPayload,
+  organizationId?: string,
+): Promise<number | undefined> {
+  const response = await requestDocumentJson(withOrgQuery(USER_BY_ID(id), organizationId), {
     method: "PATCH",
     body: JSON.stringify(payload),
     headers: {
       "Content-Type": "application/json",
     },
   });
+  return userActionResultSchema.parse(response).data?.revision;
 }
 
 export async function deleteUser(id: string, organizationId?: string) {
@@ -412,14 +419,15 @@ export async function updateUserProfile(
   id: string,
   payload: UpdateUserProfilePayload,
   organizationId?: string,
-) {
-  await requestDocumentJson(withOrgQuery(USER_PROFILE(id), organizationId), {
+): Promise<number | undefined> {
+  const response = await requestDocumentJson(withOrgQuery(USER_PROFILE(id), organizationId), {
     method: "PUT",
     body: JSON.stringify(payload),
     headers: {
       "Content-Type": "application/json",
     },
   });
+  return userActionResultSchema.parse(response).data?.revision;
 }
 
 /**
@@ -431,14 +439,15 @@ export async function updateUserCollections(
   id: string,
   payload: UserCollectionsPayload,
   organizationId?: string,
-) {
-  await requestDocumentJson(withOrgQuery(USER_COLLECTIONS(id), organizationId), {
+): Promise<number | undefined> {
+  const response = await requestDocumentJson(withOrgQuery(USER_COLLECTIONS(id), organizationId), {
     method: "PATCH",
     body: JSON.stringify(payload),
     headers: {
       "Content-Type": "application/json",
     },
   });
+  return userActionResultSchema.parse(response).data?.revision;
 }
 
 /**
@@ -451,6 +460,8 @@ export async function sendUserContactVerification(
   channel: ContactVerificationChannel,
   organizationId?: string,
   answer?: { captchaId: string; token: string },
+  destination?: string,
+  countryCode?: string,
 ): Promise<ContactVerificationTicket> {
   const response = await requestDocumentJson<ContactVerificationTicket>(
     withOrgQuery(USER_CONTACT_VERIFICATION_SEND(id), organizationId),
@@ -458,6 +469,8 @@ export async function sendUserContactVerification(
       method: "POST",
       body: JSON.stringify({
         channel,
+        destination: destination ?? "",
+        countryCode: countryCode ?? "",
         captchaId: answer?.captchaId ?? "",
         captchaToken: answer?.token ?? "",
       }),
@@ -607,10 +620,17 @@ export async function replaceUserMfaMethods(
   revision: number,
   items: ReplaceUserMfaMethodItem[],
   organizationId?: string,
+  stepUpChallengeId?: string,
 ) {
   await requestDocumentJson(withOrgQuery(USER_MFA_METHODS(id), organizationId), {
     method: "PUT",
-    body: JSON.stringify({ revision, items }),
+    // Destructive replacements (remove/disable a verified factor) require a
+    // one-time consumed step-up proof; non-destructive calls omit the field.
+    body: JSON.stringify({
+      revision,
+      items,
+      ...(stepUpChallengeId?.trim() ? { stepUpChallengeId: stepUpChallengeId.trim() } : {}),
+    }),
     headers: {
       "Content-Type": "application/json",
     },
@@ -648,6 +668,28 @@ export async function initiateUserMfaSetup(
   );
 
   return userMfaSetupInitiateResultSchema.parse(response);
+}
+
+export async function sendUserMfaSetupCode(
+  id: string,
+  payload: {
+    mfaType: string;
+    dest?: string;
+    countryCode?: string;
+    captchaId?: string;
+    captchaToken?: string;
+  },
+  organizationId?: string,
+): Promise<ContactVerificationTicket> {
+  const response = await requestDocumentJson<ContactVerificationTicket>(
+    withOrgQuery(USER_MFA_SETUP_SEND_CODE(id), organizationId),
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+      headers: { "Content-Type": "application/json" },
+    },
+  );
+  return response as ContactVerificationTicket;
 }
 
 export async function verifyUserMfaSetup(

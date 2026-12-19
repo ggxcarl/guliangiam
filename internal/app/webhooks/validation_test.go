@@ -135,8 +135,11 @@ func TestToDetail_HeadersAndMaskedSecret(t *testing.T) {
 		Secret:  "whsec_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
 	}
 	detail := toDetail(w)
-	if detail.Headers != w.Headers {
-		t.Fatalf("Headers = %q, want %q", detail.Headers, w.Headers)
+	if detail.Headers != `{"X-Token":"******"}` {
+		t.Fatalf("Headers = %q, want the credential value masked", detail.Headers)
+	}
+	if w.Headers != `{"X-Token":"abc"}` {
+		t.Fatalf("read masking mutated the stored headers: %q", w.Headers)
 	}
 	if !detail.SecretSet {
 		t.Fatal("SecretSet must be true when a secret is stored")

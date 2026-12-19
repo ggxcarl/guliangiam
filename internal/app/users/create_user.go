@@ -57,6 +57,11 @@ type CreateUserWithProfileCommand struct {
 	GroupIDs              []string
 }
 
+func usernameAlreadyExists(message string) *apperrors.Error {
+	return apperrors.NewWithMeta(apperrors.CodeAlreadyExists, message,
+		map[string]any{"reason": "username_conflict", "field": "username"})
+}
+
 func (s *Service) CreateUser(ctx context.Context, command CreateUserWithProfileCommand) (*userdomain.User, error) {
 	// Transport converges command.OrganizationID through TrustedOrganizationID
 	// before calling this use case; direct callers must still pass a tenant that
@@ -70,8 +75,16 @@ func (s *Service) CreateUser(ctx context.Context, command CreateUserWithProfileC
 		return nil, err
 	}
 
-	user.IsForbidden = command.IsForbidden
+	user.IsForbidden = command.IsForbidden || command.IsDeleted
 	user.IsDeleted = command.IsDeleted
+	if command.IsDeleted {
+		// is_deleted is generated from deleted_at on PostgreSQL. Setting only
+		// the boolean would be silently reverted there, while MySQL would keep
+		// an inconsistent visible-but-deactivated row. Persist the same soft
+		// deletion fact on both dialects.
+		now := s.Clock.Now()
+		user.DeletedAt = &now
+	}
 	user.IpWhitelist = command.IpWhitelist
 	user.Tag = command.Tag
 	user.Score = command.Score
@@ -177,7 +190,7 @@ func (s *Service) CreateUser(ctx context.Context, command CreateUserWithProfileC
 		// Check for active user with the same username in the organization.
 		_, err := tx.Users().GetByUsername(ctx, user.OrganizationID, user.Username)
 		if err == nil {
-			return apperrors.NewAlreadyExists("username already exists in organization")
+			return usernameAlreadyExists("username already exists in organization")
 		}
 		var appErr *apperrors.Error
 		if !errors.As(err, &appErr) || appErr.Code != apperrors.CodeNotFound {
@@ -193,7 +206,7 @@ func (s *Service) CreateUser(ctx context.Context, command CreateUserWithProfileC
 			return err
 		}
 		if hasDeleted {
-			return apperrors.NewAlreadyExists("username already exists in organization (soft-deleted); permanently delete the existing user or use a different username")
+			return usernameAlreadyExists("username already exists in organization (soft-deleted); permanently delete the existing user or use a different username")
 		}
 
 		// Role/group ids are tenant resources: a foreign or missing id must
@@ -261,20 +274,18 @@ func (s *Service) CreateUser(ctx context.Context, command CreateUserWithProfileC
 				return err
 			}
 		}
+		if err := s.enqueueRoleProjection(ctx, tx, user.OrganizationID, user.ID); err != nil {
+			return err
+		}
 
 		return nil
 	}); err != nil {
 		return nil, err
 	}
 
-	// Project the persisted role bindings into Casbin before the user can sign
-	// in; otherwise role-based authorization never sees them.
-	// BE-A-07: 用户已提交成功，resync 失败不应让调用方误判创建失败并重试；
-	// 降级为告警，后续登录/角色变更路径会再次投影。
-	if err := s.resyncUserRoles(ctx, user.ID); err != nil {
-		slog.WarnContext(ctx, "createUser: post-commit role policy resync failed",
-			"user_id", user.ID, "organization_id", user.OrganizationID, "error", err)
-	}
+	// Best-effort fast projection; the transactional outbox event retries any
+	// failure or process crash before this post-commit call completes.
+	s.projectUserRolesAfterCommit(ctx, user.ID)
 
 	return user, nil
 }

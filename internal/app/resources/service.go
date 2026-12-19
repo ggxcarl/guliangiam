@@ -2,6 +2,7 @@ package resources
 
 import (
 	"github.com/guliangiam/guliangiam/internal/app/uow"
+	domainrecords "github.com/guliangiam/guliangiam/internal/domain/records"
 	domainresources "github.com/guliangiam/guliangiam/internal/domain/resources"
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
 	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
@@ -11,6 +12,7 @@ type Service struct {
 	Clock           clock.Clock
 	UUID            platformuuid.Generator
 	UOW             uow.UnitOfWork
+	AuditRecords    domainrecords.Repository
 	Storage         domainresources.StorageProvider
 	StorageResolver domainresources.StorageProviderResolver
 }

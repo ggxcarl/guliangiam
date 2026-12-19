@@ -110,7 +110,7 @@ func (r Repository) Create(ctx context.Context, tx *domain.Transaction) error {
 	return err
 }
 
-// Update 更新 Transaction（带租户谓词）。
+// Update 以 expected revision=tx.Revision-1 更新 Transaction，并区分 404/412 零行结果。
 func (r Repository) Update(ctx context.Context, tx *domain.Transaction) error {
 	var metadataStr string
 	if len(tx.Metadata) > 0 {
@@ -118,9 +118,10 @@ func (r Repository) Update(ctx context.Context, tx *domain.Transaction) error {
 	} else {
 		metadataStr = `{}`
 	}
+	expectedRevision := tx.Revision - 1
 	res, err := r.db.ExecContext(ctx, queryUpdateTransaction,
-		tx.Status, metadataStr, tx.UpdatedAt,
-		tx.ID, tx.OrganizationID,
+		tx.Status, metadataStr, tx.UpdatedAt, tx.Revision,
+		tx.ID, tx.OrganizationID, expectedRevision,
 	)
 	if err != nil {
 		return err
@@ -130,7 +131,10 @@ func (r Repository) Update(ctx context.Context, tx *domain.Transaction) error {
 		return err
 	}
 	if n == 0 {
-		return apperrors.NewNotFound("transaction not found")
+		return mysqlshared.ClassifyRevisionZeroRows(
+			ctx, r.db, querySelectRevision, "transaction", "transaction not found",
+			expectedRevision, tx.ID, tx.OrganizationID,
+		)
 	}
 	return nil
 }

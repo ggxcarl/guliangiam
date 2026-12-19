@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	domainpayment "github.com/guliangiam/guliangiam/internal/domain/payments"
 	domain "github.com/guliangiam/guliangiam/internal/domain/providers"
 	recordsdomain "github.com/guliangiam/guliangiam/internal/domain/records"
+	"github.com/guliangiam/guliangiam/internal/platform/clock"
 	"github.com/guliangiam/guliangiam/internal/platform/crypto/cryptotest"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/stretchr/testify/assert"
@@ -75,6 +78,14 @@ func (r *providerRecordRepo) snapshot() func() {
 	return func() { r.items = items }
 }
 
+type failingProviderRecordRepo struct {
+	providerRecordRepo
+}
+
+func (r *failingProviderRecordRepo) Create(_ context.Context, _ *recordsdomain.Record) error {
+	return errors.New("audit unavailable")
+}
+
 type providerOutboxRepo struct {
 	items []*domainoutbox.OutboxEvent
 }
@@ -92,6 +103,74 @@ func (r *providerOutboxRepo) EnqueueBatch(ctx context.Context, items []*domainou
 func (r *providerOutboxRepo) snapshot() func() {
 	items := append([]*domainoutbox.OutboxEvent(nil), r.items...)
 	return func() { r.items = items }
+}
+
+func TestUnifiedService_GetRejectsTamperedDetailAnchorBeforeNativeRead(t *testing.T) {
+	const (
+		providerID = "provider-1"
+		orgID      = "org-1"
+		foreignID  = "foreign-provider"
+	)
+	repo := &mockProviderRepo{
+		providers: []*domain.Provider{{
+			ID: providerID, OrganizationID: orgID, Family: domain.FamilyPayment,
+			Name: "alipay", DisplayName: "Alipay", Kind: "alipay", Enabled: true,
+		}},
+		configs: []*domain.ProviderConfig{{
+			ProviderID: providerID, ConfigType: registryConfigType,
+			Config: map[string]any{
+				"family": "payment", "kind": "alipay", "variant": "sandbox", "status": "active", "detailId": foreignID,
+			},
+		}},
+	}
+	native := &mockPaymentChannelConfigRepo{}
+	uow := paymentRotationUnitOfWork{testUnitOfWork: &testUnitOfWork{providerRepo: repo}, channelConfigs: native}
+	svc := &UnifiedService{UOW: uow}
+
+	_, err := svc.Get(context.Background(), providerID, "payment", orgID)
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeNotFound, apperrors.FromError(err).Code)
+}
+
+type tenantScopedPaymentDetailRepo struct {
+	*mockPaymentChannelConfigRepo
+	scopedReads int
+}
+
+func (r *tenantScopedPaymentDetailRepo) GetByID(context.Context, string) (*domainpayment.PayChannelConfig, error) {
+	return nil, apperrors.NewInternal("unscoped native read must not be used for tenant requests")
+}
+
+func (r *tenantScopedPaymentDetailRepo) GetByIDForOrganization(ctx context.Context, id, organizationID string) (*domainpayment.PayChannelConfig, error) {
+	r.scopedReads++
+	return &domainpayment.PayChannelConfig{ID: id, OrganizationID: organizationID}, nil
+}
+
+func TestUnifiedService_GetLoadsNativeDetailWithTrustedOrganization(t *testing.T) {
+	const (
+		providerID = "provider-1"
+		orgID      = "org-1"
+	)
+	repo := &mockProviderRepo{
+		providers: []*domain.Provider{{
+			ID: providerID, OrganizationID: orgID, Family: domain.FamilyPayment,
+			Name: "alipay", DisplayName: "Alipay", Kind: "alipay", Enabled: true,
+		}},
+		configs: []*domain.ProviderConfig{{
+			ProviderID: providerID, ConfigType: registryConfigType,
+			Config: map[string]any{
+				"family": "payment", "kind": "alipay", "variant": "sandbox", "status": "active", "detailId": providerID,
+			},
+		}},
+	}
+	native := &tenantScopedPaymentDetailRepo{mockPaymentChannelConfigRepo: &mockPaymentChannelConfigRepo{}}
+	uow := paymentRotationUnitOfWork{testUnitOfWork: &testUnitOfWork{providerRepo: repo}, channelConfigs: native}
+	svc := &UnifiedService{UOW: uow}
+
+	provider, err := svc.Get(context.Background(), providerID, "payment", orgID)
+	require.NoError(t, err)
+	require.NotNil(t, provider.Detail)
+	assert.Equal(t, 1, native.scopedReads)
 }
 
 type mockPaymentChannelConfigRepo struct {
@@ -129,7 +208,7 @@ func (r *mockPaymentChannelConfigRepo) Update(ctx context.Context, config *domai
 
 type paymentRotationUnitOfWork struct {
 	*testUnitOfWork
-	channelConfigs *mockPaymentChannelConfigRepo
+	channelConfigs domainpayment.ChannelConfigsRepo
 }
 
 func (u paymentRotationUnitOfWork) PaymentChannelConfigs() domainpayment.ChannelConfigsRepo {
@@ -208,6 +287,124 @@ func TestUnifiedServiceCreateWithSecretPersistsRegistryAndAudit(t *testing.T) {
 	assert.NotEqual(t, "initial-secret", detail.ClientSecretMasked)
 }
 
+func TestUnifiedServiceProxyNetworkPolicyAuditOnlyOnEffectiveChange(t *testing.T) {
+	now := time.Date(2026, 12, 16, 8, 0, 0, 0, time.UTC)
+	const actorID = "019operator-0000-7000-8000-000000000005"
+
+	t.Run("create with proxy disabled emits no network policy event", func(t *testing.T) {
+		svc, _, records, outbox := newUnifiedTestService(now)
+		command := createIdentityCommand("initial-secret")
+		command.ActorID = actorID
+		_, err := svc.CreateProvider(context.Background(), command)
+		require.NoError(t, err)
+		require.Len(t, records.items, 1)
+		assert.Equal(t, "provider.identity.created", records.items[0].Action)
+		require.Len(t, outbox.items, 1)
+		assert.Equal(t, "provider.identity.created", outbox.items[0].EventType)
+	})
+
+	t.Run("create with proxy enabled records host only and same outbox event", func(t *testing.T) {
+		svc, repo, records, outbox := newUnifiedTestService(now)
+		command := createIdentityCommand("initial-secret")
+		command.ActorID = actorID
+		command.EnableProxy = true
+		command.ProviderURL = "https://idp.internal.example/private?token=must-not-persist"
+		_, err := svc.CreateProvider(context.Background(), command)
+		require.NoError(t, err)
+		require.NotEmpty(t, repo.providers)
+		assert.True(t, repo.providers[0].EnableProxy)
+
+		var policyRecord *recordsdomain.Record
+		for _, record := range records.items {
+			if record.Action == "provider.network_policy.changed" {
+				policyRecord = record
+			}
+		}
+		require.NotNil(t, policyRecord)
+		assert.Equal(t, "org-1", policyRecord.OrganizationID)
+		assert.Equal(t, actorID, policyRecord.ActorID)
+		assert.Equal(t, "provider-1", policyRecord.ResourceID)
+		assert.Equal(t, false, policyRecord.Metadata["previous_enabled"])
+		assert.Equal(t, true, policyRecord.Metadata["enabled"])
+		assert.Equal(t, "create", policyRecord.Metadata["operation"])
+		assert.Equal(t, "idp.internal.example", policyRecord.Metadata["endpoint_host"])
+		assert.NotContains(t, policyRecord.Metadata, "url")
+		encoded, err := json.Marshal(policyRecord.Metadata)
+		require.NoError(t, err)
+		assert.NotContains(t, string(encoded), "must-not-persist")
+		require.Len(t, outbox.items, 2)
+		assert.Equal(t, "provider.network_policy.changed", outbox.items[1].EventType)
+	})
+
+	t.Run("patch emits only on change and is idempotent for same value", func(t *testing.T) {
+		svc, repo, records, outbox := newUnifiedTestService(now)
+		enabled := true
+		name := "renamed"
+		repo.providers = []*domain.Provider{{
+			ID: "provider-1", OrganizationID: "org-1", Name: "github", DisplayName: "GitHub",
+			ProviderType: domain.ProviderType("github"), Kind: domain.Kind("github"),
+			ProviderURL: "https://idp.example.invalid/authorize?client_secret=must-not-persist",
+			EnableProxy: false, Revision: 1,
+		}}
+		repo.configs = []*domain.ProviderConfig{
+			{ProviderID: "provider-1", ConfigType: registryConfigType, Config: map[string]any{
+				"family": "identity", "kind": "github", "status": "draft", "detailId": "provider-1",
+			}},
+			{ProviderID: "provider-1", ConfigType: settingsConfigType, Config: map[string]any{
+				"enableProxy": false,
+			}},
+		}
+
+		_, err := svc.Unified.Patch(context.Background(), PatchProviderCommand{
+			ID: "provider-1", OrganizationID: "org-1", ActorID: actorID, Name: &name,
+		})
+		require.NoError(t, err)
+		for _, record := range records.items {
+			assert.NotEqual(t, "provider.network_policy.changed", record.Action)
+		}
+		baselineRecords := len(records.items)
+		baselineOutbox := len(outbox.items)
+
+		_, err = svc.Unified.Patch(context.Background(), PatchProviderCommand{
+			ID: "provider-1", OrganizationID: "org-1", ActorID: actorID, EnableProxy: &enabled,
+		})
+		require.NoError(t, err)
+		require.Len(t, records.items, baselineRecords+2)
+		policyRecord := records.items[baselineRecords+1]
+		assert.Equal(t, "provider.network_policy.changed", policyRecord.Action)
+		assert.Equal(t, false, policyRecord.Metadata["previous_enabled"])
+		assert.Equal(t, true, policyRecord.Metadata["enabled"])
+		assert.Equal(t, "patch", policyRecord.Metadata["operation"])
+		assert.Equal(t, "idp.example.invalid", policyRecord.Metadata["endpoint_host"])
+		encoded, err := json.Marshal(policyRecord.Metadata)
+		require.NoError(t, err)
+		assert.NotContains(t, string(encoded), "must-not-persist")
+		require.Len(t, outbox.items, baselineOutbox+2)
+
+		beforeNoop := len(records.items)
+		_, err = svc.Unified.Patch(context.Background(), PatchProviderCommand{
+			ID: "provider-1", OrganizationID: "org-1", ActorID: actorID, EnableProxy: &enabled,
+		})
+		require.NoError(t, err)
+		require.Len(t, records.items, beforeNoop+1, "only the ordinary updated event is expected on a no-op patch")
+		assert.Equal(t, "provider.identity.updated", records.items[beforeNoop].Action)
+		require.Len(t, outbox.items, baselineOutbox+3)
+		assert.Equal(t, "provider.identity.updated", outbox.items[len(outbox.items)-1].EventType)
+
+		beforeDisable := len(records.items)
+		disabled := false
+		_, err = svc.Unified.Patch(context.Background(), PatchProviderCommand{
+			ID: "provider-1", OrganizationID: "org-1", ActorID: actorID, EnableProxy: &disabled,
+		})
+		require.NoError(t, err)
+		require.Len(t, records.items, beforeDisable+2)
+		disabledRecord := records.items[beforeDisable+1]
+		assert.Equal(t, "provider.network_policy.changed", disabledRecord.Action)
+		assert.Equal(t, true, disabledRecord.Metadata["previous_enabled"])
+		assert.Equal(t, false, disabledRecord.Metadata["enabled"])
+	})
+}
+
 func TestUnifiedServiceTestConnectionPassesIDVConfig(t *testing.T) {
 	svc, repo, _, _ := newUnifiedTestService(time.Now())
 	repo.providers = []*domain.Provider{{
@@ -229,6 +426,77 @@ func TestUnifiedServiceTestConnectionPassesIDVConfig(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, result.Connected)
 	assert.Equal(t, "scene-1", received["idvSceneId"])
+}
+
+func TestUnifiedServiceTestConnectionPersistsPrivateProbeAudit(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+
+	newFixture := func(allowPrivate bool) (*UnifiedService, *mockProviderRepo, *providerRecordRepo, *providerOutboxRepo) {
+		repo := &mockProviderRepo{providers: []*domain.Provider{{
+			ID: "smtp-http-1", OrganizationID: "org-1", Name: "internal-http",
+			Category: domain.ProviderCategory("OAuth"), Kind: domain.Kind("custom"),
+			ProviderType: domain.ProviderType("custom"), ProviderURL: server.URL + "/probe?token=must-not-persist",
+		}}}
+		records := &providerRecordRepo{}
+		outbox := &providerOutboxRepo{}
+		uow := &testUnitOfWork{providerRepo: repo, recordRepo: records, outboxRepo: outbox}
+		svc := NewUnifiedService(clock.SystemClock{}, &uuidSequence{ids: []string{"record-1", "event-1"}}, uow)
+		svc.NetworkPolicy = ProviderNetworkPolicy{AllowPrivateTargets: allowPrivate}
+		return svc, repo, records, outbox
+	}
+
+	t.Run("strict default blocks before request and writes no audit", func(t *testing.T) {
+		svc, _, records, outbox := newFixture(false)
+		result, err := svc.TestConnection(context.Background(), "smtp-http-1", "", "org-1", "actor-1")
+		require.NoError(t, err)
+		assert.False(t, result.Connected)
+		assert.Empty(t, records.items)
+		assert.Empty(t, outbox.items)
+	})
+
+	t.Run("explicit exception records host only and same-transaction outbox", func(t *testing.T) {
+		svc, _, records, outbox := newFixture(true)
+		result, err := svc.TestConnection(context.Background(), "smtp-http-1", "", "org-1", "actor-1")
+		require.NoError(t, err)
+		assert.True(t, result.Connected)
+		require.Len(t, records.items, 1)
+		record := records.items[0]
+		assert.Equal(t, "provider.private_probe", record.Action)
+		assert.Equal(t, "org-1", record.OrganizationID)
+		assert.Equal(t, "actor-1", record.ActorID)
+		assert.Equal(t, "smtp-http-1", record.ResourceID)
+		assert.Equal(t, server.Listener.Addr().String(), record.Metadata["endpoint_host"])
+		assert.Equal(t, true, record.Metadata["connected"])
+		assert.NotContains(t, record.Metadata, "url")
+		encoded, err := json.Marshal(record.Metadata)
+		require.NoError(t, err)
+		assert.NotContains(t, string(encoded), "must-not-persist")
+		require.Len(t, outbox.items, 1)
+		assert.Equal(t, "provider.private_probe", outbox.items[0].EventType)
+	})
+}
+
+func TestUnifiedServiceTestConnectionPrivateProbeAuditFailureFailsClosed(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	repo := &mockProviderRepo{providers: []*domain.Provider{{
+		ID: "probe-1", OrganizationID: "org-1", Category: domain.ProviderCategory("OAuth"),
+		Kind: domain.Kind("custom"), ProviderType: domain.ProviderType("custom"), ProviderURL: server.URL,
+	}}}
+	records := &failingProviderRecordRepo{}
+	outbox := &providerOutboxRepo{}
+	uow := &testUnitOfWork{providerRepo: repo, recordRepo: records, outboxRepo: outbox}
+	svc := NewUnifiedService(clock.SystemClock{}, &uuidSequence{ids: []string{"record-1", "event-1"}}, uow)
+	svc.NetworkPolicy = ProviderNetworkPolicy{AllowPrivateTargets: true}
+
+	_, err := svc.TestConnection(context.Background(), "probe-1", "", "org-1", "actor-1")
+	require.Error(t, err)
+	assert.Empty(t, outbox.items)
 }
 
 func TestNewRegistrationRowPersistsClassification(t *testing.T) {
@@ -300,6 +568,24 @@ func TestUnifiedServiceRotateSecretAdvancesVersionWithoutPlaintextResult(t *test
 	assert.Equal(t, "provider.identity.secret.rotated", records.items[1].Action)
 	assert.Equal(t, "provider.identity.secret.rotated", outbox.items[1].EventType)
 	assert.NotContains(t, string(outbox.items[1].Payload), "rotated-secret")
+}
+
+func TestUnifiedRotateSecretRejectsCrossTenantBeforeWrite(t *testing.T) {
+	now := time.Date(2026, 10, 27, 8, 0, 0, 0, time.UTC)
+	svc, repo, records, outbox := newUnifiedTestService(now)
+	_, err := svc.CreateProvider(context.Background(), createIdentityCommand("initial-secret"))
+	require.NoError(t, err)
+	recordsBefore, outboxBefore := len(records.items), len(outbox.items)
+
+	_, err = svc.Unified.RotateSecret(context.Background(), RotateProviderSecretCommand{
+		ID: "provider-1", Family: "identity", OrganizationID: "org-other",
+		Plaintext: "rotated-secret", Revision: 1,
+	})
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeNotFound, apperrors.FromError(err).Code)
+	assert.Len(t, repo.secretStatus, 1)
+	assert.Len(t, records.items, recordsBefore)
+	assert.Len(t, outbox.items, outboxBefore)
 }
 
 func TestUnifiedServicePaymentRotationProviderAnchor(t *testing.T) {
@@ -427,4 +713,30 @@ func TestEnableProvider_ReenablesDisabledProvider(t *testing.T) {
 	metadata, err := getRegistryMetadata(context.Background(), repo, "provider-1")
 	require.NoError(t, err)
 	assert.Equal(t, string(domain.StatusActive), metadata.Status)
+}
+
+// TestDisableProvider_ThenDeleteClosesLifecycle guards the UI-014 dead-end:
+// an active provider must be pausable through the Service disable entry so the
+// DELETE active 409 ("disable it first") can actually be resolved.
+func TestDisableProvider_ThenDeleteClosesLifecycle(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	svc, repo, _, _ := newUnifiedTestService(now)
+	command := createIdentityCommand("initial-secret")
+	command.AuthUrl = "https://github.com/login/oauth/authorize"
+	command.TokenUrl = "https://github.com/login/oauth/access_token"
+	_, err := svc.CreateProvider(context.Background(), command)
+	require.NoError(t, err)
+
+	_, err = svc.EnableProvider(context.Background(), "provider-1", "org-1", "actor-1")
+	require.NoError(t, err)
+
+	_, err = svc.DisableProvider(context.Background(), "provider-1", "org-1", "actor-1")
+	require.NoError(t, err)
+	metadata, err := getRegistryMetadata(context.Background(), repo, "provider-1")
+	require.NoError(t, err)
+	assert.Equal(t, string(domain.StatusDisabled), metadata.Status)
+
+	// Disabled rows pass the Delete active guard; the lifecycle is no longer a
+	// dead-end that can only be resolved by direct database writes.
+	require.NoError(t, svc.DeleteProvider(context.Background(), "provider-1", "org-1", "actor-1"))
 }

@@ -38,7 +38,9 @@ func NewManager(adapter PolicyStore) *Manager {
 		adapter:      adapter,
 		cache:        NewEnforceCache(0), // 0 = use default maxSize (1M)
 	}
-	mgr.jitEnforce = adapter.EnforceJIT
+	mgr.jitEnforce = func(ctx context.Context, enforcerID, lifecycleID string, rvals ...interface{}) (bool, error) {
+		return adapter.Scoped(enforcerID).EnforceJIT(ctx, enforcerID, lifecycleID, rvals...)
+	}
 	return mgr
 }
 
@@ -149,6 +151,10 @@ func (mgr *Manager) enforce(ctx context.Context, enforcerID, modelText, lifecycl
 	}
 	allowed, err := e.Enforce(rvals...)
 	if err == nil && !allowed && strings.TrimSpace(lifecycleID) != "" {
+		// The default hook resolves the enforcer-scoped store. PostgreSQL and
+		// MySQL implement different JIT window evaluation (SQL JSON/timestamptz
+		// vs Go parsing of VARCHAR metadata); a root PG adapter must not handle
+		// a MySQL enforcer's fallback.
 		allowed, err = mgr.jitEnforce(ctx, enforcerID, lifecycleID, rvals...)
 	}
 	if err != nil {
@@ -424,14 +430,11 @@ func (mgr *Manager) SyncRole(ctx context.Context, orgID string, role *domainrole
 			return err
 		}
 	}
-	for _, parentRoleID := range role.RoleIDs {
-		if strings.TrimSpace(parentRoleID) == "" {
-			continue
-		}
-		if _, err := e.AddRoleForUser(role.ID, parentRoleID); err != nil {
-			return err
-		}
-	}
+	// RoleIDs are parent role IDs, not Casbin subjects. Name-shaped,
+	// domain-scoped role inheritance is projected by SyncRoleInheritance from
+	// the committed tenant graph. Never write legacy (roleID, parentRoleID)
+	// rows here: without a domain they do not participate in request decisions
+	// and can poison models whose g arity differs.
 
 	// g 行已写入 casbin_rules；请求时 enforcer 与判定缓存可能仍持旧策略，
 	// 与 SyncUserRoles 一致地失效，下一次 Enforce 重新加载。
@@ -469,6 +472,65 @@ func (mgr *Manager) SyncUserRoles(ctx context.Context, orgID, orgSlug, username 
 
 	// Grouping rows changed underneath the in-memory enforcers; drop them so the
 	// next Enforce call reloads casbin_rules.
+	mgr.Invalidate(enforcerID)
+	mgr.InvalidateOrg(orgID)
+	if mgr.cache != nil {
+		mgr.cache.Invalidate()
+	}
+	return nil
+}
+
+// SyncRoleInheritance rewrites name-shaped role→parent edges. It never uses
+// role IDs as request subjects and never touches p policies.
+func (mgr *Manager) SyncRoleInheritance(ctx context.Context, orgID, orgSlug string, edges [][2]string, legacyRoleIDs []string) error {
+	if mgr == nil || strings.TrimSpace(orgID) == "" || strings.TrimSpace(orgSlug) == "" {
+		return nil
+	}
+	enforcerID, err := mgr.ResolveEnforcerUUID(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	type inheritanceReplacer interface {
+		ReplaceRoleInheritance(context.Context, string, [][2]string, []string) error
+	}
+	replacer, ok := mgr.adapter.Scoped(enforcerID).(inheritanceReplacer)
+	if !ok {
+		return apperrors.NewUnavailable("casbin policy store does not support role inheritance projection")
+	}
+	if err := replacer.ReplaceRoleInheritance(ctx, orgSlug, edges, legacyRoleIDs); err != nil {
+		return err
+	}
+	mgr.Invalidate(enforcerID)
+	mgr.InvalidateOrg(orgID)
+	if mgr.cache != nil {
+		mgr.cache.Invalidate()
+	}
+	return nil
+}
+
+// CleanupDeletedRole is the durable outbox handler entry point for a terminal
+// role deletion. The role name is carried in the event because the roles row
+// has already been deleted when the worker runs.
+func (mgr *Manager) CleanupDeletedRole(ctx context.Context, orgID, roleID, roleName string, includeRoleName bool) error {
+	if mgr == nil {
+		return nil
+	}
+	enforcerID, err := mgr.ResolveEnforcerUUID(ctx, orgID)
+	if err != nil {
+		return err
+	}
+	cleaner, ok := mgr.adapter.Scoped(enforcerID).(interface {
+		RemoveDeletedRoleGroupings(context.Context, string, string, string) error
+	})
+	if !ok {
+		return apperrors.NewUnavailable("casbin policy store does not support deleted-role cleanup")
+	}
+	if !includeRoleName {
+		roleName = ""
+	}
+	if err := cleaner.RemoveDeletedRoleGroupings(ctx, enforcerID, roleID, roleName); err != nil {
+		return err
+	}
 	mgr.Invalidate(enforcerID)
 	mgr.InvalidateOrg(orgID)
 	if mgr.cache != nil {

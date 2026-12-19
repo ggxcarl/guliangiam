@@ -340,10 +340,11 @@ func (r Repository) List(ctx context.Context, query domain.ListQuery) ([]*domain
 	offset := mysqlshared.PageOffset(query.Page, query.PageSize)
 	limit := mysqlshared.ClampPageSize(query.PageSize)
 
-	// List: keyword × 3, status × 2, limit, offset = 7
+	// List: keyword × 3, status × 2, organization × 2, limit, offset = 9
 	rows, err := r.db.QueryContext(ctx, queryListOrganizations,
 		query.Keyword, query.Keyword, query.Keyword,
 		query.Status, query.Status,
+		query.OrganizationID, query.OrganizationID,
 		limit, offset,
 	)
 	if err != nil {
@@ -367,11 +368,12 @@ func (r Repository) List(ctx context.Context, query domain.ListQuery) ([]*domain
 		return nil, 0, rowsErr
 	}
 
-	// Count: keyword × 3, status × 2 = 5
+	// Count: keyword × 3, status × 2, organization × 2 = 7
 	var total int64
 	if err := r.db.QueryRowContext(ctx, queryCountOrganizations,
 		query.Keyword, query.Keyword, query.Keyword,
 		query.Status, query.Status,
+		query.OrganizationID, query.OrganizationID,
 	).Scan(&total); err != nil {
 		return nil, 0, err
 	}

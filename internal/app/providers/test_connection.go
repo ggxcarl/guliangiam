@@ -2,14 +2,29 @@ package providers
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
+	"net"
 	"net/smtp"
+	"time"
 
 	domain "github.com/guliangiam/guliangiam/internal/domain/providers"
 	"github.com/guliangiam/guliangiam/internal/platform/smtpclient"
+	platformssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
-var dialSMTPContext = smtpclient.DialContext
+var dialSMTPContext = dialProviderSMTPWithPolicy
+
+func dialProviderSMTPWithPolicy(ctx context.Context, host string, port int, config *tls.Config, network ProviderNetworkPolicy) (*smtp.Client, error) {
+	// The strict default rejects private/loopback relays. Self-hosted deployments
+	// can explicitly opt in through PROVIDER_ALLOW_PRIVATE_TARGETS; metadata and
+	// other dangerous ranges stay blocked. This policy is scoped to the
+	// administrator-triggered connection test; mail sending is unchanged.
+	dialer := func(ctx context.Context, networkName, address string) (net.Conn, error) {
+		return platformssrf.SafeDialContext(ctx, networkName, address, 10*time.Second, network.probeDialAllowlist())
+	}
+	return smtpclient.DialContextWithDialer(ctx, host, port, config, dialer)
+}
 
 // TestConnectionResult contains the result of a provider connection test.
 type TestConnectionResult struct {
@@ -34,6 +49,10 @@ func (s Service) TestConnection(ctx context.Context, id, organizationID, actorID
 // testEmailConnection tests SMTP connectivity by dialing the mail server and attempting
 // to start a TLS session. It does not send an actual email.
 func testEmailConnection(ctx context.Context, p *domain.Provider) (*TestConnectionResult, error) {
+	return testEmailConnectionWithPolicy(ctx, p, ProviderNetworkPolicy{})
+}
+
+func testEmailConnectionWithPolicy(ctx context.Context, p *domain.Provider, network ProviderNetworkPolicy) (*TestConnectionResult, error) {
 	if p.Host == "" {
 		return &TestConnectionResult{Connected: false, Error: "SMTP host is required"}, nil
 	}
@@ -43,7 +62,7 @@ func testEmailConnection(ctx context.Context, p *domain.Provider) (*TestConnecti
 		addr = fmt.Sprintf("%s:25", p.Host)
 	}
 
-	client, err := dialSMTPContext(ctx, p.Host, p.Port, nil)
+	client, err := dialSMTPContext(ctx, p.Host, p.Port, nil, network)
 	if err != nil {
 		return &TestConnectionResult{
 			Connected: false,

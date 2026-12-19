@@ -91,6 +91,7 @@ export function AccountContactBindingSection({
         try {
           await sendVerificationCode({
             organizationId,
+            purpose: "contact_binding",
             dest: recipient,
             type: values.type,
             countryCode,

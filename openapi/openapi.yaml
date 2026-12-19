@@ -3208,6 +3208,12 @@ paths:
       operationId: EnableSelfMfaSetup
       summary: Enable a verified MFA factor for the authenticated user (rotates the session)
       x-permission: auth.mfa:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnableMfaSetupRequest'
       responses:
         '200':
           description: Enable a verified MFA factor for the authenticated user (rotates the session)
@@ -3224,6 +3230,12 @@ paths:
       operationId: InitiateSelfMfaSetup
       summary: Initiate MFA setup for the authenticated user
       x-permission: auth.mfa:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InitiateMfaSetupRequest'
       responses:
         '200':
           description: Initiate MFA setup for the authenticated user
@@ -3254,6 +3266,28 @@ paths:
                 type: string
         '500':
           $ref: '#/components/responses/ErrorResponse'
+  /api/v1/auth/mfa-setup/send-code:
+    post:
+      tags:
+        - "authentication: users"
+      operationId: SendSelfMfaSetupCode
+      summary: Send a subject-bound email or SMS MFA setup code to the authenticated user
+      x-permission: auth.mfa:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMfaSetupCodeRequest'
+      responses:
+        '200':
+          description: Send a subject-bound email or SMS MFA setup code to the authenticated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationStatusResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
   /api/v1/auth/mfa-setup/verify:
     post:
       tags:
@@ -3261,6 +3295,12 @@ paths:
       operationId: VerifySelfMfaSetup
       summary: Verify an MFA setup passcode for the authenticated user
       x-permission: auth.mfa:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyMfaSetupRequest'
       responses:
         '200':
           description: Verify an MFA setup passcode for the authenticated user
@@ -4645,7 +4685,7 @@ paths:
         - "management: captchaproviders"
       operationId: DeleteCaptchaProvider
       summary: Delete captcha provider
-      x-permission: captcha-providers:write
+      x-permission: captcha-providers:delete
       parameters:
         - name: id
           in: path
@@ -5917,7 +5957,7 @@ paths:
         - "management: faceidproviders"
       operationId: DeleteFaceIdProvider
       summary: Delete face id provider
-      x-permission: face-id-providers:write
+      x-permission: face-id-providers:delete
       parameters:
         - name: id
           in: path
@@ -9420,7 +9460,7 @@ paths:
         - "management: notificationproviders"
       operationId: DeleteNotificationProvider
       summary: Delete notification provider
-      x-permission: notification-providers:write
+      x-permission: notification-providers:delete
       parameters:
         - name: id
           in: path
@@ -10146,6 +10186,28 @@ paths:
       responses:
         '200':
           description: Get default application for an organization
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ResourceDetail'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
+  /api/v1/organizations/{id}/parent-move-constraints:
+    get:
+      tags:
+        - "management: organizations"
+      operationId: GetOrganizationParentMoveConstraints
+      summary: Get same-tree and ancestor-lock constraints for changing an organization parent
+      x-permission: organizations:read
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Get same-tree and ancestor-lock constraints for changing an organization parent
           content:
             application/json:
               schema:
@@ -12506,6 +12568,28 @@ paths:
       responses:
         '200':
           description: Update provider config
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationStatusResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
+  /api/v1/providers/{id}/disable:
+    post:
+      tags:
+        - "management: providers"
+      operationId: DisableProvider
+      summary: Disable an active provider before deletion or pausing
+      x-permission: providers:write
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Disable an active provider before deletion or pausing
           content:
             application/json:
               schema:
@@ -15573,7 +15657,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationStatusResponse'
+                $ref: '#/components/schemas/UserWriteResponse'
         '500':
           $ref: '#/components/responses/ErrorResponse'
   /api/v1/users/{id}/collections:
@@ -15595,7 +15679,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationStatusResponse'
+                $ref: '#/components/schemas/UserWriteResponse'
         '500':
           $ref: '#/components/responses/ErrorResponse'
   /api/v1/users/{id}/consents:
@@ -15665,6 +15749,12 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendContactVerificationRequest'
       responses:
         '200':
           description: Send a verification code to the user's stored email or phone
@@ -15687,6 +15777,12 @@ paths:
           required: true
           schema:
             type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyContactVerificationRequest'
       responses:
         '200':
           description: Verify a code and mark the contact channel verified
@@ -15721,7 +15817,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationStatusResponse'
+                $ref: '#/components/schemas/UpdateUserCredentialsResponse'
         '500':
           $ref: '#/components/responses/ErrorResponse'
   /api/v1/users/{id}/exit-impersonate:
@@ -16091,6 +16187,34 @@ paths:
                 $ref: '#/components/schemas/OperationStatusResponse'
         '500':
           $ref: '#/components/responses/ErrorResponse'
+  /api/v1/users/{id}/mfa-setup/send-code:
+    post:
+      tags:
+        - "management: users"
+      operationId: SendUserMfaSetupCode
+      summary: Send a subject-bound email or SMS code for MFA setup
+      x-permission: users:write
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SendMfaSetupCodeRequest'
+      responses:
+        '200':
+          description: Send a subject-bound email or SMS code for MFA setup
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationStatusResponse'
+        '500':
+          $ref: '#/components/responses/ErrorResponse'
   /api/v1/users/{id}/mfa-setup/verify:
     post:
       tags:
@@ -16268,7 +16392,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/OperationStatusResponse'
+                $ref: '#/components/schemas/UserWriteResponse'
         '500':
           $ref: '#/components/responses/ErrorResponse'
   /api/v1/users/{id}/remove-from-group:
@@ -17981,6 +18105,33 @@ components:
           type: object
           additionalProperties: true
           description: Operation-specific details such as the IDV provider redirect URL.
+    UserWriteResponse:
+      type: object
+      properties:
+        status:
+          type: string
+        msg:
+          type: string
+        data:
+          type: object
+          properties:
+            revision:
+              type: integer
+              format: int64
+              minimum: 0
+              description: Persisted user revision after the write; collection-only writes leave it unchanged.
+    UpdateUserCredentialsResponse:
+      type: object
+      properties:
+        status:
+          type: string
+        accessKey:
+          type: string
+        accessSecret:
+          type: string
+        revision:
+          type: integer
+          format: int64
     CreateApplicationResponse:
       type: object
       required:
@@ -19501,6 +19652,12 @@ components:
       properties:
         client_id:
           type: string
+        client_secret:
+          type: string
+        client_assertion:
+          type: string
+        client_assertion_type:
+          type: string
         scope:
           type: string
     DeviceAuthorizeResponse:
@@ -19536,6 +19693,12 @@ components:
         device_code:
           type: string
         client_id:
+          type: string
+        client_secret:
+          type: string
+        client_assertion:
+          type: string
+        client_assertion_type:
           type: string
     DeviceVerifyRequest:
       type: object
@@ -20229,6 +20392,7 @@ components:
           type: object
           additionalProperties:
             type: string
+          description: Sensitive header values are returned as ******; echo that mask to preserve the stored secret, or send a new value to rotate it. Omitting a key removes it; an empty map clears all headers.
         requireMessageAuthenticator:
           type: boolean
         enableSignAuthnRequest:
@@ -20657,6 +20821,17 @@ components:
               displayName:
                 type: string
                 description: Human-readable label stored with the factor.
+        stepUpChallengeId:
+          type: string
+          description: |
+            One-time approved step_up challenge id returned by
+            POST /api/v1/auth/step-up/finish with operationScope
+            mfa.replace_methods:{targetUserId}. Required only when the
+            replacement removes or disables an existing verified factor; the
+            challenge is atomically consumed by the write and cannot be
+            replayed or reused concurrently. Missing/invalid/expired/replayed
+            proofs are rejected with 401 and error.details.reason
+            step_up_required or step_up_invalid.
     ReplaceUserRoleBindingsRequest:
       type: object
       properties:
@@ -20773,6 +20948,24 @@ components:
           type: integer
         pageSize:
           type: integer
+    SendContactVerificationRequest:
+      type: object
+      required:
+        - channel
+      properties:
+        channel:
+          type: string
+          enum: [email, phone]
+        destination:
+          type: string
+          description: Optional NEW contact for the pre-update binding ceremony; empty verifies the stored contact.
+        countryCode:
+          type: string
+          description: ISO country code used to normalize a new phone destination.
+        captchaId:
+          type: string
+        captchaToken:
+          type: string
     SendEmailRequest:
       type: object
       required:
@@ -20785,6 +20978,23 @@ components:
         subject:
           type: string
         body:
+          type: string
+    SendMfaSetupCodeRequest:
+      type: object
+      required:
+        - mfaType
+      properties:
+        mfaType:
+          type: string
+          enum: [email, sms]
+        dest:
+          type: string
+          description: Optional setup destination; when omitted the stored profile contact is used.
+        countryCode:
+          type: string
+        captchaId:
+          type: string
+        captchaToken:
           type: string
     SendNotificationRequest:
       type: object
@@ -20812,16 +21022,36 @@ components:
     SendVerificationCodeRequest:
       type: object
       required:
-        - dest
+        - recipient
         - type
       properties:
-        dest:
+        organizationId:
+          type: string
+          description: Tenant slug or UUID; ignored in favour of trusted TenantScope when one exists.
+        applicationId:
           type: string
         type:
           type: string
           enum:
             - email
-            - sms
+            - phone
+        purpose:
+          type: string
+          description: Public flow label. contact_binding requires an authenticated self-service session. Unknown values normalize to general.
+          enum:
+            - login
+            - mfa
+            - mfa_setup
+            - password_reset
+            - signup
+            - contact_binding
+        recipient:
+          type: string
+          description: Email address or E.164 phone number.
+        captchaToken:
+          type: string
+        captchaId:
+          type: string
     SetUserPasswordRequest:
       type: object
       required:
@@ -21288,7 +21518,17 @@ components:
         config:
           type: object
           additionalProperties: true
-          description: Non-secret provider configuration. Secret rotation uses PATCH /api/v1/providers/{id}.
+          description: Non-secret provider configuration. Secret rotation normally uses PATCH /api/v1/providers/{id}.
+        clientSecret:
+          type: string
+          format: password
+          writeOnly: true
+          description: Optional fresh credential required when an IDV endpoint host changes outside IDV_ALLOWED_ENDPOINT_HOSTS; rotated in the same transaction and never stored in config.
+        password:
+          type: string
+          format: password
+          writeOnly: true
+          description: Password counterpart for AccessKey-based IDV kinds (Aliyun/Tencent), subject to the same endpoint-change rule.
     UpdateTranslationsRequest:
       type: object
       properties:
@@ -21311,6 +21551,10 @@ components:
     UpdateUserProfileRequest:
       type: object
       properties:
+        revision:
+          type: integer
+          format: int64
+          description: Optional optimistic-lock precondition; zero/omitted preserves legacy last-write-wins behavior.
         firstName:
           type: string
         lastName:
@@ -21318,6 +21562,21 @@ components:
         bio:
           type: string
         avatarUrl:
+          type: string
+        email:
+          type: string
+          description: New email; when changed and verificationCode is supplied the code must be a target-user contact_binding proof for this exact recipient.
+        phone:
+          type: string
+          description: New phone; verificationCode, when supplied, must prove this exact recipient and phone channel.
+        verificationCode:
+          type: string
+          description: Optional one-time contact_binding proof consumed atomically with an email or phone update. Empty preserves the trusted admin edit and marks a changed contact unverified.
+        verificationChannel:
+          type: string
+          enum: [email, phone]
+          description: Required when neither contact changes (re-verification); otherwise must agree with the unique changed channel.
+        countryCode:
           type: string
     VerifyCodeRequest:
       type: object
@@ -21332,6 +21591,17 @@ components:
           enum:
             - email
             - sms
+    VerifyContactVerificationRequest:
+      type: object
+      required:
+        - channel
+        - code
+      properties:
+        channel:
+          type: string
+          enum: [email, phone]
+        code:
+          type: string
     VerifyIdentificationRequest:
       type: object
       properties:
@@ -21353,13 +21623,33 @@ components:
     VerifyVerificationCodeRequest:
       type: object
       required:
-        - dest
+        - recipient
         - code
+        - type
       properties:
-        dest:
+        organizationId:
+          type: string
+          description: Never widens the trusted tenant resolved by middleware.
+        applicationId:
+          type: string
+        type:
+          type: string
+          enum:
+            - email
+            - phone
+        recipient:
           type: string
         code:
           type: string
+        purpose:
+          type: string
+          enum:
+            - login
+            - mfa
+            - mfa_setup
+            - password_reset
+            - signup
+            - contact_binding
     Web3InitiateRequest:
       type: object
       properties:

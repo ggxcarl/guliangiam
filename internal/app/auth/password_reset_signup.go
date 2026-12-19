@@ -15,6 +15,7 @@ import (
 	sessionsdomain "github.com/guliangiam/guliangiam/internal/domain/sessions"
 	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
+	verificationsdomain "github.com/guliangiam/guliangiam/internal/domain/verifications"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 )
@@ -270,11 +271,66 @@ func (s *Service) ResetPassword(ctx context.Context, command ResetPasswordComman
 	err = s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
 		// Verify the verification code WITHIN the transaction to prevent TOCTOU attacks.
 		// A concurrent request cannot consume the same code between validation and consumption.
-		verification, err := matchVerificationCode(
+		// The unknown-user/no-contact dummy path is handled before the real
+		// transaction. Here recipient always belongs to a resolved account.
+		if !verificationIPAllowed(command.ClientIP) || !verificationAttemptAllowed(organization.ID, vType, recipient) {
+			return apperrors.NewTooManyRequests("too many failed attempts, please request a new code")
+		}
+		uniqueContact, uniqueErr := loginContactIsUnique(ctx, tx.Users(), organization.ID, vType, recipient, user)
+		if uniqueErr != nil {
+			return uniqueErr
+		}
+		if !uniqueContact {
+			recordVerificationMatchFailure(organization.ID, vType, recipient, command.ClientIP)
+			return classifyResetVerificationError(errResetCodeMismatch)
+		}
+		verification, err := matchVerificationCodeForPurpose(
 			ctx, tx.Verifications(), organization.ID, recipient, vType, strings.TrimSpace(command.VerificationCode),
+			verificationsdomain.PurposePasswordReset,
 		)
 		if err != nil {
 			return classifyResetVerificationError(err)
+		}
+		// Claim the code with a current-row conditional UPDATE before touching
+		// the user credential row. Besides making one-time use atomic, this
+		// establishes a single lock ordering for concurrent resets on MySQL:
+		// the loser waits here and then affects zero rows instead of holding an
+		// S lock on the user while attempting an X upgrade (InnoDB deadlock).
+		// Any later failure rolls this claim back, so a rejected password
+		// policy or audit write does not consume the code.
+		if err := tx.Verifications().UpdateStatus(ctx, verification.ID, "consumed"); err != nil {
+			if apperrors.FromError(err).Code == apperrors.CodeConflict {
+				return errResetCodeMismatch
+			}
+			return err
+		}
+
+		// Resolve rotation context BEFORE any credential/audit write and before
+		// RevokeByUser removes the caller's row. A real read/application-policy
+		// failure aborts the whole reset; only missing/unusable old sessions are
+		// treated as "no replacement session".
+		var oldSess *sessionsdomain.Session
+		effectiveTTL := sessionTTL
+		if strings.TrimSpace(command.PreviousSessionID) != "" {
+			sess, getErr := tx.Sessions().GetByID(ctx, command.PreviousSessionID)
+			if getErr != nil {
+				if !isIgnorableLogoutError(getErr) {
+					return apperrors.WrapInternal(getErr, "read previous session before password reset rotation")
+				}
+			} else {
+				oldSess = sess
+			}
+			if oldSess != nil && oldSess.ApplicationID != "" {
+				application, appErr := tx.Applications().GetByID(ctx, oldSess.ApplicationID)
+				if appErr != nil {
+					code := apperrors.FromError(appErr).Code
+					if code != apperrors.CodeNotFound && code != apperrors.CodeUnauthorized {
+						return apperrors.WrapInternal(appErr, "read application session policy for password reset")
+					}
+				} else if application != nil && !application.EnableSigninSession {
+					effectiveTTL = shortSessionTTL
+				}
+			}
 		}
 
 		// Check password history within the transaction
@@ -351,10 +407,8 @@ func (s *Service) ResetPassword(ctx context.Context, command ResetPasswordComman
 			_ = tx.Users().DeletePasswordHistoryBeyond(ctx, user.ID, policy.PasswordHistoryCount)
 		}
 
-		// Consume the verification code within the same transaction.
-		if err := tx.Verifications().UpdateStatus(ctx, verification.ID, "consumed"); err != nil {
-			return err
-		}
+		// The verification code was claimed immediately after matching so that
+		// concurrent resets serialize on its row before user-row writes.
 
 		// AC-AUTH-009: password reset is a credential-changing operation. Cascade
 		// revoke the user's ENTIRE session set + refresh family + access tokens.
@@ -372,32 +426,17 @@ func (s *Service) ResetPassword(ctx context.Context, command ResetPasswordComman
 		}
 
 		// Only a resolvable previous session opts this browser into a replacement
-		// session, inheriting its application's sign-in session policy. An absent,
-		// expired or revoked cookie must not suppress the global revocation above.
-		if strings.TrimSpace(command.PreviousSessionID) != "" {
-			var oldSess *sessionsdomain.Session
-			if sess, getErr := tx.Sessions().GetByID(ctx, command.PreviousSessionID); getErr == nil {
-				oldSess = sess
+		// session. An absent, expired or revoked cookie does not suppress the
+		// global revocation above; rotation context was loaded before the writes.
+		if oldSess != nil {
+			fresh, credential, issErr := rotateSessionIssuance(s, oldSess, now, now.Add(effectiveTTL))
+			if issErr != nil {
+				return issErr
 			}
-
-			if oldSess != nil {
-				// 轮换会话继承原会话应用的签到会话策略（login_flow.go 同口径）：
-				// 未启用 EnableSigninSession 的应用只发短 TTL，不再硬编码 30 天。
-				effectiveTTL := sessionTTL
-				if oldSess.ApplicationID != "" {
-					if application, appErr := tx.Applications().GetByID(ctx, oldSess.ApplicationID); appErr == nil && application != nil && !application.EnableSigninSession {
-						effectiveTTL = shortSessionTTL
-					}
-				}
-				fresh, credential, issErr := rotateSessionIssuance(s, oldSess, now, now.Add(effectiveTTL))
-				if issErr != nil {
-					return issErr
-				}
-				if cErr := createRotatedSession(ctx, tx, fresh); cErr != nil {
-					return cErr
-				}
-				sessionCredential = credential
+			if cErr := createRotatedSession(ctx, tx, fresh); cErr != nil {
+				return cErr
 			}
+			sessionCredential = credential
 		}
 		return nil
 	})
@@ -503,11 +542,13 @@ func (s *Service) Signup(ctx context.Context, command SignupCommand) (*SignupRes
 		applicationReference = organization.Slug
 	}
 	captchaVisible := true
+	resolvedSignupAppID := strings.TrimSpace(command.SignupAppID)
 	if applications := s.UOW.Applications(); applications != nil {
 		application, appErr := resolveApplicationReference(ctx, applications, organization, applicationReference)
 		if appErr != nil {
 			return nil, appErr
 		}
+		resolvedSignupAppID = application.ID
 		captchaVisible = application.CaptchaSignupVisible()
 	}
 	if captchaVisible {
@@ -592,7 +633,8 @@ func (s *Service) Signup(ctx context.Context, command SignupCommand) (*SignupRes
 		// to prevent race conditions between the check and the insert.
 		existingUser, err := tx.Users().GetByUsername(ctx, organization.ID, command.Username)
 		if err == nil && existingUser != nil {
-			return apperrors.NewConflict("username already exists in this organization")
+			return apperrors.NewWithMeta(apperrors.CodeConflict, "username already exists in this organization",
+				map[string]any{"reason": "username_conflict", "field": "username"})
 		}
 
 		// Verify the verification code WITHIN the transaction if provided.
@@ -606,8 +648,9 @@ func (s *Service) Signup(ctx context.Context, command SignupCommand) (*SignupRes
 			if recipient == "" {
 				return apperrors.NewInvalidArgument("email or phone is required when providing a verification code")
 			}
-			verification, err := matchVerificationCode(
+			verification, err := matchVerificationCodeForPurpose(
 				ctx, tx.Verifications(), organization.ID, recipient, vType, strings.TrimSpace(command.VerificationCode),
+				verificationsdomain.PurposeSignup, "", resolvedSignupAppID,
 			)
 			if err != nil {
 				return verificationMatchError(err, "verification code is invalid or expired")
@@ -629,7 +672,7 @@ func (s *Service) Signup(ctx context.Context, command SignupCommand) (*SignupRes
 			Username:            strings.TrimSpace(command.Username),
 			UserType:            userTypeNormal,
 			Status:              statusActive,
-			SignupApplicationID: strings.TrimSpace(command.SignupAppID),
+			SignupApplicationID: resolvedSignupAppID,
 			RegisterType:        "Application Signup",
 			RegisterSource:      organization.Slug + "/" + strings.TrimSpace(command.SignupAppID),
 			Score:               organization.InitScore,
@@ -710,8 +753,14 @@ func (s *Service) Signup(ctx context.Context, command SignupCommand) (*SignupRes
 				for _, roleID := range invitationRoleIDs {
 					roleBindings = append(roleBindings, userdomain.UserRoleBinding{UserID: id, RoleID: roleID})
 				}
+				// Invitation acceptance consumes a one-time code in this same
+				// transaction. Silently continuing after a binding failure
+				// would permanently drop the invited roles; roll back instead.
 				if err := tx.Users().ReplaceRoleBindings(ctx, id, roleBindings); err != nil {
-					slog.WarnContext(ctx, "failed to apply invitation role bindings", "error", err, "user_id", id)
+					return apperrors.WrapInternal(err, "apply invitation role bindings")
+				}
+				if err := enqueueSignupRoleProjection(ctx, tx, s, user.OrganizationID, id); err != nil {
+					return err
 				}
 			}
 			if len(invitationGroupIDs) > 0 {
@@ -720,7 +769,11 @@ func (s *Service) Signup(ctx context.Context, command SignupCommand) (*SignupRes
 					groupMemberships = append(groupMemberships, userdomain.UserGroupMembership{UserID: id, GroupID: groupID})
 				}
 				if err := tx.Users().ReplaceGroupMemberships(ctx, id, groupMemberships); err != nil {
-					slog.WarnContext(ctx, "failed to apply invitation group memberships", "error", err, "user_id", id)
+					// As with roles, accepting the invitation after dropping group
+					// memberships would consume the one-time code and commit an
+					// incomplete identity. Roll back the user and invitation so the
+					// caller can retry after the directory failure is resolved.
+					return apperrors.WrapInternal(err, "apply invitation group memberships")
 				}
 			}
 			// Mark the invitation as accepted. 失败必须回滚注册：否则邀请码可被无限复用。

@@ -3,11 +3,12 @@ package scim
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/guliangiam/guliangiam/internal/app/jml"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
-	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
+	appusers "github.com/guliangiam/guliangiam/internal/app/users"
 	"github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
@@ -116,7 +117,9 @@ func (s Service) CreateUser(ctx context.Context, orgID string, scimUser ScimUser
 
 		existing, err := repo.GetByUsername(ctx, orgID, scimUser.UserName)
 		if err == nil && existing != nil {
-			return apperrors.NewConflictf("user with userName %q already exists", scimUser.UserName)
+			return apperrors.NewWithMeta(apperrors.CodeConflict,
+				fmt.Sprintf("user with userName %q already exists", scimUser.UserName),
+				map[string]any{"reason": "username_conflict", "field": "userName"})
 		}
 		if err != nil && !isNotFoundError(err) {
 			return err
@@ -208,7 +211,7 @@ func (s Service) ReplaceUser(ctx context.Context, orgID, id string, scimUser Sci
 	}
 
 	// Update fields from SCIM
-	wasForbidden := user.IsForbidden
+	wasDeactivated := !user.CanLogin()
 	user.Username = scimUser.UserName
 	user.ExternalID = scimUser.ExternalID
 	user.IsForbidden = !scimUser.Active
@@ -238,7 +241,7 @@ func (s Service) ReplaceUser(ctx context.Context, orgID, id string, scimUser Sci
 
 	user.UpdatedAt = s.Clock.Now()
 	user.Revision++
-	if err := s.persistUserWithProfile(ctx, user, orgID, s.leaverHook(user, orgID, wasForbidden)); err != nil {
+	if err := s.persistUserWithProfile(ctx, user, orgID, s.leaverHook(user, orgID, wasDeactivated)); err != nil {
 		return nil, err
 	}
 
@@ -257,7 +260,7 @@ func (s Service) PatchUser(ctx context.Context, orgID, id string, patchOp ScimPa
 		return nil, err
 	}
 
-	wasForbidden := user.IsForbidden
+	wasDeactivated := !user.CanLogin()
 	for _, op := range patchOp.Operations {
 		switch strings.ToLower(op.Op) {
 		case "replace":
@@ -277,7 +280,7 @@ func (s Service) PatchUser(ctx context.Context, orgID, id string, patchOp ScimPa
 
 	user.UpdatedAt = s.Clock.Now()
 	user.Revision++
-	if err := s.persistUserWithProfile(ctx, user, orgID, s.leaverHook(user, orgID, wasForbidden)); err != nil {
+	if err := s.persistUserWithProfile(ctx, user, orgID, s.leaverHook(user, orgID, wasDeactivated)); err != nil {
 		return nil, err
 	}
 
@@ -310,6 +313,9 @@ func (s Service) DeleteUser(ctx context.Context, orgID, id string) error {
 		if user.OrganizationID != orgID {
 			return apperrors.NewNotFound("user not found")
 		}
+		if err := appusers.RejectLastActiveAdminDeactivation(ctx, tx, user); err != nil {
+			return err
+		}
 
 		now := s.Clock.Now()
 		user.IsForbidden = true
@@ -325,17 +331,12 @@ func (s Service) DeleteUser(ctx context.Context, orgID, id string) error {
 		); err != nil {
 			return err
 		}
-		if _, err := tx.Sessions().RevokeByUserExcept(ctx, user.ID, "", now); err != nil {
-			return err
-		}
-		if _, err := tx.Tokens().RevokeByQuery(ctx, tokendomain.RevokeQuery{UserID: user.ID}, now); err != nil {
-			return err
-		}
 		if s.JML != nil {
-			// Leaver（ADR-030）：停用同事务清理角色绑定并写出站事件。
+			// Leaver（ADR-030）：统一吊销会话、refresh/access token，清理角色
+			// 绑定并写出站事件，避免重复执行两遍撤销。
 			return s.JML.OnUserDeactivated(ctx, tx, user.ID, orgID, jml.SafeUserPayload(user))
 		}
-		return nil
+		return jml.RevokeUserAccessWithoutLeaver(ctx, tx, user.ID, now)
 	})
 }
 
@@ -360,6 +361,14 @@ func (s Service) persistUserWithProfile(ctx context.Context, user *users.User, o
 
 	err := s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
 		repo := tx.Users()
+		if !user.CanLogin() {
+			// user already contains the requested forbidden/status change, so
+			// the guard reloads the persisted row instead of treating it as an
+			// already-inactive administrator and skipping the check.
+			if err := appusers.RejectLastActiveAdminDeactivation(ctx, tx, user); err != nil {
+				return err
+			}
+		}
 		if err := repo.UpdateForOrganization(ctx, user, orgID); err != nil {
 			return err
 		}
@@ -382,14 +391,20 @@ func (s Service) persistUserWithProfile(ctx context.Context, user *users.User, o
 	return nil
 }
 
-// leaverHook 在 active → forbidden 翻转时返回同事务 Leaver 钩子；
-// 其余情况（JML 未注入、本就停用、未停用）返回 nil。
-func (s Service) leaverHook(user *users.User, orgID string, wasForbidden bool) func(ctx context.Context, tx appuow.UnitOfWork) error {
-	if s.JML == nil || wasForbidden || !user.IsForbidden {
+// leaverHook returns the same-transaction Leaver hook on any active→inactive
+// transition (forbidden, disabled/locked status or soft deletion), not only
+// the SCIM active boolean. Already-inactive users do not duplicate the event.
+func (s Service) leaverHook(user *users.User, orgID string, wasDeactivated bool) func(ctx context.Context, tx appuow.UnitOfWork) error {
+	if wasDeactivated || user.CanLogin() {
 		return nil
 	}
+	if s.JML != nil {
+		return func(ctx context.Context, tx appuow.UnitOfWork) error {
+			return s.JML.OnUserDeactivated(ctx, tx, user.ID, orgID, jml.SafeUserPayload(user))
+		}
+	}
 	return func(ctx context.Context, tx appuow.UnitOfWork) error {
-		return s.JML.OnUserDeactivated(ctx, tx, user.ID, orgID, jml.SafeUserPayload(user))
+		return jml.RevokeUserAccessWithoutLeaver(ctx, tx, user.ID, s.Clock.Now())
 	}
 }
 

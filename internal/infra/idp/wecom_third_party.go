@@ -5,11 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 // WeComThirdPartyProvider implements WeCom Third-party (service provider) login.
@@ -101,7 +101,7 @@ func (p *WeComThirdPartyProvider) ExchangeCode(ctx context.Context, code string)
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxOAuthResponseBodyBytes)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "read token response")
 	}
@@ -149,7 +149,7 @@ func (p *WeComThirdPartyProvider) GetUserInfo(ctx context.Context, token *OAuthT
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxOAuthResponseBodyBytes)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "read login info response")
 	}

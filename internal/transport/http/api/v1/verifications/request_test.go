@@ -1,10 +1,41 @@
 package verifications
 
 import (
+	"context"
 	"testing"
 
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
+	authtransport "github.com/guliangiam/guliangiam/internal/transport/http/api/v1/auth"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestTrustedVerificationOrganizationIgnoresEmptyAndUsesScope(t *testing.T) {
+	orgID, ok := trustedVerificationOrganization(context.Background())
+	assert.False(t, ok)
+	assert.Empty(t, orgID)
+
+	ctx := tenantctx.WithTenantScope(context.Background(), "01900000-0000-7000-8000-000000000001", "acme", tenantctx.TenantFilterOptional)
+	orgID, ok = trustedVerificationOrganization(ctx)
+	assert.True(t, ok)
+	assert.Equal(t, "01900000-0000-7000-8000-000000000001", orgID)
+}
+
+func TestTrustedBindingUserID(t *testing.T) {
+	userID, err := trustedBindingUserID(context.Background(), "login")
+	require.NoError(t, err)
+	assert.Empty(t, userID)
+
+	_, err = trustedBindingUserID(context.Background(), "contact_binding")
+	require.Error(t, err)
+	assert.Equal(t, apperrors.CodeUnauthorized, apperrors.FromError(err).Code)
+
+	ctx := authtransport.WithSessionContext(context.Background(), authtransport.SessionContext{UserID: "user-a"})
+	userID, err = trustedBindingUserID(ctx, " CONTACT_BINDING ")
+	require.NoError(t, err)
+	assert.Equal(t, "user-a", userID)
+}
 
 func TestSendVerificationCodeRequest_Fields(t *testing.T) {
 	t.Run("full_fields", func(t *testing.T) {

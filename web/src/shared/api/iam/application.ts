@@ -472,7 +472,9 @@ export const applicationDetailSchema = applicationListItemSchema.extend({
       z.object({
         provider: z.string(),
         canSignUp: z.boolean().default(false),
-        canSignIn: z.boolean().default(false),
+        // Historical provider rows omitted this field; preserve their legacy
+        // allowed behavior. New editor rows still start with explicit false.
+        canSignIn: z.boolean().default(true),
         canUnlink: z.boolean().default(false),
         alertType: z.string().optional(),
         prompt: z.string().optional(),

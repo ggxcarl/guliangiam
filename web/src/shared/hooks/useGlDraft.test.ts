@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createElement, StrictMode } from "react";
 import { renderHook, act } from "@testing-library/react";
 import { useGlDraft } from "./useGlDraft";
 
@@ -68,6 +69,23 @@ describe("useGlDraft", () => {
     expect(result.current.hasDraft).toBe(true);
     expect(result.current.lastSavedAt).toBe(1700000000000);
     expect(result.current.dirty).toBe(false);
+  });
+
+  it("restores a draft at most once per identity under StrictMode effect replay", () => {
+    // React StrictMode replays mount effects on the same hook instance in dev.
+    // A second restore would become the last write and race with later
+    // URL-preset/default-seed effects (Provider unified-create FaceId bug).
+    writeLocal(
+      DRAFT_KEY,
+      JSON.stringify({ v: 1, values: { category: "FaceId" }, savedAt: 1700000000000 }),
+    );
+    const form = createMockForm();
+    renderHook(() => useGlDraft(form as never, BASE_OPTS), {
+      wrapper: ({ children }) => createElement(StrictMode, null, children),
+    });
+
+    expect(form.setFieldsValue).toHaveBeenCalledTimes(1);
+    expect(form.setFieldsValue).toHaveBeenCalledWith({ category: "FaceId" });
   });
 
   it("discards drafts whose version does not match the hook's version", () => {

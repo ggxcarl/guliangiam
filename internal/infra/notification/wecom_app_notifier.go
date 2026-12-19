@@ -12,6 +12,7 @@ import (
 	"time"
 
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
 )
 
 // WeComAppNotifier delivers messages through a self-built WeCom application
@@ -46,7 +47,7 @@ func NewWeComAppNotifier(corpID, secret, agentID string) (*WeComAppNotifier, err
 		return nil, apperrors.NewInvalidArgument("wecom_app notification: corp_id and secret are required")
 	}
 	return &WeComAppNotifier{
-		HTTPClient: &http.Client{Timeout: 10 * time.Second},
+		HTTPClient: ssrf.SafeHTTPClient(10 * time.Second),
 		BaseURL:    "https://qyapi.weixin.qq.com",
 		CorpID:     corpID,
 		Secret:     secret,

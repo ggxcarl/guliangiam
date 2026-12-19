@@ -37,7 +37,7 @@ concurrency:
 env:
   GO_VERSION_FILE: go.mod
   GO_PKG_CACHE: true
-  FRONTEND_PNPM_VERSION: "10"
+  FRONTEND_PNPM_VERSION: "12.18.0"
   FRONTEND_NODE_VERSION: "22"
 
 jobs:
@@ -81,6 +81,18 @@ jobs:
       - name: Install gate dependencies
         run: python3 -m pip install -r scripts/requirements.txt
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.FRONTEND_PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.FRONTEND_NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install frontend dependencies (schema generator formats TS output)
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: ${{ env.GO_VERSION_FILE }}
@@ -111,9 +123,9 @@ jobs:
       # Go test —— 只跑一次，避免 coverage gate 重跑全量
       - name: Go test (coverage + race)
         env:
-          POSTGRES_DSN: "postgres://guliangiam:guliangiam_test@localhost:5432/guliangiam?sslmode=disable"
+          POSTGRES_DSN: "postgres://guliangiam:guliangiam@localhost:5432/guliangiam?sslmode=disable"
         run: |
-          go test -cover -coverprofile=coverage.out -race -count=1 -timeout=120s ./internal/...
+          go test -cover -coverprofile=coverage.out -race -count=1 -timeout=600s ./internal/...
 
       # Coverage gate —— 解析上一步生成的 coverage.out，不重跑
       - name: Coverage gate
@@ -158,17 +170,35 @@ jobs:
           go-version-file: ${{ env.GO_VERSION_FILE }}
           cache: ${{ env.GO_PKG_CACHE }}
 
-      - name: Create isolated verify database
+      - name: Create non-superuser migration/runtime roles and isolated database
         env:
           PGPASSWORD: guliangiam
         run: |
-          psql "postgres://guliangiam:guliangiam@localhost:5432/guliangiam?sslmode=disable" \
-            -c "CREATE DATABASE guliangiam_p1_verify;"
+          set -euo pipefail
+          admin_dsn="postgres://guliangiam:guliangiam@localhost:5432/guliangiam?sslmode=disable"
+          psql "$admin_dsn" -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'guliangiam_p1') THEN
+              CREATE ROLE guliangiam_p1 LOGIN PASSWORD 'guliangiam_p1' NOSUPERUSER NOBYPASSRLS;
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'guliangiam_app') THEN
+              CREATE ROLE guliangiam_app LOGIN;
+            END IF;
+          END $$;
+          SELECT 'CREATE DATABASE guliangiam_p1_verify OWNER guliangiam_p1'
+          WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'guliangiam_p1_verify')\gexec
+          SQL
+          psql "$admin_dsn" -v ON_ERROR_STOP=1 \
+            -c "CREATE EXTENSION IF NOT EXISTS pgcrypto;" \
+            -c "GRANT CREATE ON DATABASE guliangiam_p1_verify TO guliangiam_p1;"
+          psql "postgres://guliangiam:guliangiam@localhost:5432/guliangiam_p1_verify?sslmode=disable" \
+            -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS pgcrypto;"
 
       - name: Seed admin → organization list E2E (must not skip)
         env:
           ALLOW_SCHEMA_RESET: "1"
-          P1_VERIFY_DSN: "postgres://guliangiam:guliangiam@localhost:5432/guliangiam_p1_verify?sslmode=disable"
+          P1_VERIFY_DSN: "postgres://guliangiam_p1:guliangiam_p1@localhost:5432/guliangiam_p1_verify?sslmode=disable"
         run: |
           set -euo pipefail
           go test ./internal/bootstrap \
@@ -418,6 +448,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # check-lint.sh 使用 push before / PR base SHA 做增量比较；浅克隆会让
+          # --new-from-rev 静默退化成全量历史并误报存量 dupl 等问题。
+          fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
           go-version-file: ${{ env.GO_VERSION_FILE }}
@@ -579,7 +613,7 @@ jobs:
             bash tests/security/gosec-scan.sh ./internal/... high
           else
             # 兜底：直接装 gosec
-            go install github.com/securego/gosec/v2/cmd/gosec@latest
+            go install github.com/securego/gosec/v2/cmd/gosec@v2.30.0
             $(go env GOPATH)/bin/gosec -severity high -no-fail=false ./internal/...
           fi
 

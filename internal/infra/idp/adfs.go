@@ -5,14 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 
-	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
-
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/guliangiam/guliangiam/internal/platform/httpbody"
 )
 
 // ADFSProvider implements IdP authentication via Active Directory Federation Services (ADFS).
@@ -69,13 +67,13 @@ func (p *ADFSProvider) ExchangeCode(ctx context.Context, code string) (*OAuthTok
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
-	resp, err := ssrf.DefaultHTTPClient.Do(req)
+	resp, err := p.httpClient().Do(req)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "exchange code")
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxOAuthResponseBodyBytes)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "read token response")
 	}
@@ -124,13 +122,13 @@ func (p *ADFSProvider) getUserInfoFromEndpoint(ctx context.Context, token *OAuth
 	}
 	req.Header.Set("Authorization", "Bearer "+token.AccessToken)
 
-	resp, err := ssrf.DefaultHTTPClient.Do(req)
+	resp, err := p.httpClient().Do(req)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "get user info")
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := httpbody.ReadLimited(resp.Body, maxOAuthResponseBodyBytes)
 	if err != nil {
 		return nil, apperrors.WrapInternalf(err, "read user info response")
 	}

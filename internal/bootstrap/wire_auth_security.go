@@ -42,6 +42,7 @@ import (
 	platformjwks "github.com/guliangiam/guliangiam/internal/platform/jwks"
 	platformmtls "github.com/guliangiam/guliangiam/internal/platform/mtls"
 	"github.com/guliangiam/guliangiam/internal/platform/ssrf"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	httpmiddleware "github.com/guliangiam/guliangiam/internal/transport/http/middleware"
 
 	"github.com/guliangiam/guliangiam/internal/platform/clock"
@@ -185,6 +186,7 @@ func wireAuthSecurity(
 	authService.GeoLookup = geoLookup
 	// Casbin manager for permissions_query.go to resolve real p-policies (role inheritance included).
 	authService.CasbinPolicyManager = casbinManager
+	authService.UserRolePolicies = casbinManager
 
 	// Federation Trust uses a distinct remote-JWKS cache and an SSRF-safe client.
 	federationJWKSCache := configureFederation(authService)
@@ -200,11 +202,22 @@ func wireAuthSecurity(
 	verificationService := appverifications.NewServiceWithMessaging(
 		clockProvider, uuidGenerator, unitOfWork, messagingResolver,
 	)
+	verificationService.WithOrganizationTransaction = func(ctx context.Context, orgID string, fn func(context.Context, appuow.AuthUoW) error) error {
+		scopedCtx := tenantctx.WithTenantScope(ctx, orgID, "", tenantctx.TenantFilterStrict)
+		return unitOfWork.WithinTransaction(scopedCtx, func(txCtx context.Context, tx appuow.UnitOfWork) error {
+			return fn(txCtx, tx)
+		})
+	}
 	// Login one-time-code channel shares the verification service so expiry,
 	// one-time consumption and recipient/per-IP rate limits stay identical.
-	appauth.WireLoginVerificationConsumer(verificationService.ConsumeVerificationCodeWithClientIP)
+	appauth.WireLoginVerificationConsumer(func(ctx context.Context, organizationID, verificationType, recipient, code, clientIP, purpose, applicationID string) error {
+		return verificationService.ConsumeVerificationCodeForPurposeAndApplication(ctx, organizationID, applicationID, verificationType, recipient, code, clientIP, purpose)
+	})
 	// 事务内码匹配（重置/注册/联系方式绑定）与服务侧消费共用同一失败预算
 	// （「失败 3 次即失效该码」，B06）。
+	if provider, ok := sessionCache.(interface{ RedisClient() *redis.Client }); ok {
+		verificationService.RateLimiter.EnableSharedCounter(infracache.NewVerificationFailureCounter(provider.RedisClient()))
+	}
 	appauth.WireVerificationAttemptLimiter(verificationService.RateLimiter)
 
 	captchaFactory := registerCaptchaProviders()
@@ -218,7 +231,18 @@ func wireAuthSecurity(
 	// MFA enrollment shares the same code owner: 验证 matches the pending row and
 	// 启用 consumes it, so the recipient failure budget, tenant binding and digest
 	// rotation behave exactly like the login one-time-code channel.
-	appusers.WireMfaCodeVerification(verificationService.VerifyMfaCode, verificationService.ConsumeMfaCode)
+	appusers.WireMfaCodeVerification(
+		func(ctx context.Context, organizationID, verificationType, recipient, code, expectedUserID string) error {
+			return verificationService.VerifyMfaCode(ctx, organizationID, verificationType, recipient, code, expectedUserID)
+		},
+		func(ctx context.Context, organizationID, verificationType, recipient, code, expectedUserID string) error {
+			return verificationService.ConsumeMfaCode(ctx, organizationID, verificationType, recipient, code, expectedUserID)
+		},
+	)
+
+	appusers.WireMfaCodeTransactionConsumer(func(ctx context.Context, tx appuow.AuthUoW, organizationID, verificationType, recipient, code, expectedUserID string) error {
+		return verificationService.ConsumeMfaCodeTx(ctx, tx, organizationID, verificationType, recipient, code, expectedUserID)
+	})
 
 	notificationFactory, notificationWorker := registerNotificationProviders(
 		senderFactory, emailProvider, smsProvider, unitOfWork,

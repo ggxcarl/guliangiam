@@ -20,7 +20,15 @@ vi.mock("@/shared/lib/auth-captcha-shim", () => ({
 
 type Answer = { captchaId: string; token: string };
 
-function Harness({ send }: { send: (answer: Answer) => unknown }) {
+function Harness({
+  send,
+  okText,
+  hint,
+}: {
+  send: (answer: Answer) => unknown;
+  okText?: string;
+  hint?: string;
+}) {
   const gate = useCaptchaSendGate("org-1", { force: true });
   return (
     <>
@@ -28,7 +36,7 @@ function Harness({ send }: { send: (answer: Answer) => unknown }) {
       <button type="button" onClick={() => void gate.requestSend(send)}>
         send-trigger
       </button>
-      <CaptchaChallengeModal gate={gate} />
+      <CaptchaChallengeModal gate={gate} okText={okText} hint={hint} />
     </>
   );
 }
@@ -71,6 +79,23 @@ describe("CaptchaChallengeModal", () => {
     fireEvent.click(ok);
     await waitFor(() => expect(send).toHaveBeenCalledWith({ captchaId: "cap-1", token: "abcd" }));
     await waitFor(() => expect(screen.getByTestId("gate-open").textContent).toBe("false"));
+  });
+
+  it("allows non-send gates to override the confirm label and hint (UI-013)", async () => {
+    const send = vi.fn<(answer: Answer) => unknown>();
+    render(<Harness send={send} okText="注册" hint="请先完成人机验证，确认后继续提交注册" />, {
+      wrapper: createTestWrapper(),
+    });
+    fireEvent.click(screen.getByRole("button", { name: "send-trigger" }));
+    await waitFor(() => expect(screen.getByTestId("gate-open").textContent).toBe("true"));
+    await waitFor(() => expect(mocks.getCaptcha).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByPlaceholderText("enterCaptcha")).toBeTruthy());
+
+    // AntD inserts a visual space between two CJK chars ("注册" -> "注 册").
+    expect(screen.getByRole("button", { name: /注\s*册/ })).toBeTruthy();
+    expect(screen.getByText("请先完成人机验证，确认后继续提交注册")).toBeTruthy();
+    // The default code-send label must not be rendered for this override.
+    expect(screen.queryByRole("button", { name: "captchaGateConfirm" })).toBeNull();
   });
 
   it("sends nothing when the challenge is dismissed", async () => {

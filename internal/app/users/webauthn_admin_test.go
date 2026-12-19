@@ -249,6 +249,126 @@ func TestDeleteUserWebAuthnCredential_RotationPreservesAuthenticationLevel(t *te
 	}
 }
 
+func TestDeleteUserWebAuthnCredential_CallerSessionLookupFailureAborts(t *testing.T) {
+	cascadeStarted := false
+	uow := &testUnitOfWork{
+		users: &mockUserRepo{getByIDForOrganizationFn: func(context.Context, string, string) (*userdomain.User, error) {
+			return newTestUser(), nil
+		}},
+		sessions: &mockSessionRepo{
+			getByIDFn: func(context.Context, string) (*sessiondomain.Session, error) {
+				return nil, errors.New("session database unavailable")
+			},
+			revokeByUserFn: func(context.Context, string, time.Time) (int64, error) {
+				cascadeStarted = true
+				return 0, nil
+			},
+		},
+		tokens:  &mockTokenRepo{},
+		records: &fakeRecordsRepo{},
+		webauthn: &waMockRepo{
+			getByCredentialIDFn: func(context.Context, []byte) (*webauthndomain.Credential, error) {
+				return &webauthndomain.Credential{ID: "cred-1", UserID: testUserID, Status: webauthndomain.CredentialStatusActive}, nil
+			},
+			deleteFn: func(context.Context, string) error { return nil },
+		},
+	}
+	svc := Service{Clock: svcFakeClock{fixedTime: waFixedNow}, UUID: svcFakeUUID{fixedID: "rotated-session"}, UOW: uow}
+	credential, err := svc.DeleteUserWebAuthnCredential(
+		context.Background(), testOrganizationID, testUserID,
+		base64.RawURLEncoding.EncodeToString([]byte("credential-id")), "caller-session",
+	)
+	require.Error(t, err)
+	assert.Empty(t, credential)
+	assert.False(t, cascadeStarted, "target-user revocation must not start before caller session context is safely resolved")
+}
+
+func TestUpdateWebAuthnCredentialStatus_DisabledPolicyAllowsDeactivateButDeniesRestore(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		from       webauthndomain.CredentialStatus
+		to         webauthndomain.CredentialStatus
+		wantErr    bool
+		wantUpdate int
+	}{
+		{name: "deactivate remains available", from: webauthndomain.CredentialStatusActive, to: webauthndomain.CredentialStatusDeactivated, wantUpdate: 1},
+		{name: "restore denied", from: webauthndomain.CredentialStatusDeactivated, to: webauthndomain.CredentialStatusActive, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			updates := 0
+			organizations := &mockOrgRepo{getByIDFn: func(_ context.Context, id string) (*orgdomain.Organization, error) {
+				return &orgdomain.Organization{
+					ID: id, Slug: "built-in",
+					Settings: orgdomain.OrganizationSettings{MfaItems: []orgdomain.MfaItem{{Name: "WebAuthn", Rule: "Disabled"}}},
+				}, nil
+			}}
+			webauthn := &waMockRepo{
+				getByCredentialIDFn: func(context.Context, []byte) (*webauthndomain.Credential, error) {
+					return &webauthndomain.Credential{ID: "cred-1", UserID: testUserID, Status: tt.from}, nil
+				},
+				updateStatusFn: func(context.Context, string, webauthndomain.CredentialStatus) error {
+					updates++
+					return nil
+				},
+			}
+			uow := &testUnitOfWork{
+				users: &mockUserRepo{getByIDForOrganizationFn: func(context.Context, string, string) (*userdomain.User, error) {
+					return newTestUser(), nil
+				}},
+				organizations: organizations, webauthn: webauthn, records: &fakeRecordsRepo{},
+				sessions: &mockSessionRepo{}, tokens: &mockTokenRepo{},
+			}
+			svc := Service{Clock: svcFakeClock{fixedTime: waFixedNow}, UOW: uow}
+			_, err := svc.UpdateWebAuthnCredentialStatus(context.Background(), UpdateWebAuthnCredentialStatusCommand{
+				OrganizationID: testOrganizationID, UserID: testUserID,
+				CredentialID: base64.RawURLEncoding.EncodeToString([]byte("cred-1")), Status: tt.to,
+			})
+			if tt.wantErr {
+				require.Error(t, err)
+				requireAppCode(t, err, apperrors.CodeForbidden)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tt.wantUpdate, updates)
+		})
+	}
+}
+
+func TestRevokeUserAccessCascade_AdminCallerDiffersFromTarget(t *testing.T) {
+	const targetUserID = "target-user"
+	adminSession := &sessiondomain.Session{
+		ID: "admin-session", UserID: "admin-user", OrganizationID: testOrganizationID, Username: "admin",
+		AuthenticationLevel: "mfa", AssuranceLevel: sessiondomain.AssuranceLevelAAL2,
+	}
+	var revokedTarget string
+	var created *sessiondomain.Session
+	uow := &testUnitOfWork{
+		sessions: &mockSessionRepo{
+			getByIDFn: func(_ context.Context, id string) (*sessiondomain.Session, error) {
+				require.Equal(t, adminSession.ID, id)
+				return adminSession, nil
+			},
+			revokeByUserFn: func(_ context.Context, userID string, _ time.Time) (int64, error) {
+				revokedTarget = userID
+				return 1, nil
+			},
+			createFn: func(_ context.Context, session *sessiondomain.Session) error {
+				created = session
+				return nil
+			},
+		},
+		tokens: &mockTokenRepo{},
+	}
+	svc := Service{Clock: svcFakeClock{fixedTime: waFixedNow}, UUID: svcFakeUUID{fixedID: "rotated-session"}, UOW: uow}
+	_, credential, err := svc.revokeUserAccessCascade(context.Background(), uow, targetUserID, adminSession.ID)
+	require.NoError(t, err)
+	assert.Equal(t, targetUserID, revokedTarget)
+	require.NotNil(t, created)
+	assert.Equal(t, adminSession.UserID, created.UserID)
+	assert.NotEqual(t, targetUserID, created.UserID)
+	assert.Equal(t, sessiondomain.HashCredential(credential), created.TokenHash)
+}
+
 // ---------------------------------------------------------------------------
 // CBOR / authenticatorData builders (mirror internal/platform/webauthn tests)
 // ---------------------------------------------------------------------------

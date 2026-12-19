@@ -9,6 +9,7 @@ import (
 	appiga "github.com/guliangiam/guliangiam/internal/app/iga"
 	domainiga "github.com/guliangiam/guliangiam/internal/domain/iga"
 	domainsessions "github.com/guliangiam/guliangiam/internal/domain/sessions"
+	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	"github.com/stretchr/testify/require"
 )
@@ -97,6 +98,21 @@ func TestAuditPrivilegedOperation_RechecksLifecycleWindow(t *testing.T) {
 	require.ErrorContains(t, err, "outside its time window")
 	require.Len(t, uow.records.items, 1, "expired privileged operations must not emit a success audit")
 	require.Len(t, uow.outbox.items, 1)
+}
+
+func TestAuditPrivilegedOperation_MissingLifecycleIsForbidden(t *testing.T) {
+	repo, sessions := newPAMFixture()
+	sessions.session.IsPrivileged = true
+	sessions.session.LifecycleID = "lifecycle-missing"
+	service, uow := newWorkflowService(repo, sessions)
+
+	err := service.AuditPrivilegedOperation(context.Background(), "org-uuid", "session-1", "user-1", "get", "orders")
+	require.Error(t, err)
+	var appErr *apperrors.Error
+	require.ErrorAs(t, err, &appErr)
+	require.Equal(t, apperrors.CodeForbidden, appErr.Code)
+	require.Len(t, uow.records.items, 0)
+	require.Len(t, uow.outbox.items, 0)
 }
 
 func TestListPrivilegedSessions_UsesTenantTransaction(t *testing.T) {

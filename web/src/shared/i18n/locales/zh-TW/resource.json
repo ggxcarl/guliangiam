@@ -1,5 +1,7 @@
 {
   "user": {
+    "unrecognizedBirthday": "無法識別的日期值：{{value}}",
+    "unrecognizedBirthdayHint": "儲存前請選擇有效日期。生日欄是 DATE 類型；如果此值來自已儲存資料，還需要排查資料完整性。",
     "title": "使用者",
     "jobTitle": "職位",
     "detailTitle": "使用者: {{name}}",
@@ -496,7 +498,7 @@
     "trustedDeviceStatusRevoked": "已撤銷",
     "trustedDeviceStatusExpired": "已過期",
     "propertiesOwnerHint": "共 {{count}} 個自訂屬性，請到「屬性」頁籤統一編輯，避免兩個頁籤重複維護。",
-    "adminHint": "管理員可繞過基於角色的權限校驗。",
+    "adminHint": "用於主控台權限投影和相容流程的歷史管理員標誌。修改需要 users:admin；禁止自我降權，也不能移除最後一個活躍管理員。",
     "contactVerification": "聯絡方式驗證",
     "contactVerificationDesc": "驗證碼只會傳送到帳號已儲存的電子郵件或手機號；如需驗證新聯絡方式，請先修改資料並儲存。",
     "manageProviders": "管理身分提供者",
@@ -1284,6 +1286,11 @@
     "footerHtml": "頁尾 HTML",
     "signupPageHtml": "註冊頁 HTML",
     "signinPageHtml": "登入頁 HTML",
+    "signinHtmlOverrideHint": "整頁覆蓋：填寫後真實登入頁僅渲染此 HTML，頁首頁尾、自訂 CSS、表單 CSS、側欄 HTML 與登入項佈局均不再疊加；HTML 會經安全淨化（指令碼與事件屬性將被移除）。",
+    "signinHtmlOverrideActive": "登入頁整頁 HTML 目前生效中：真實登入頁將只渲染該 HTML，內建登入表單及下方其他登入頁訂製均被旁路。",
+    "signupHtmlOverrideHint": "整頁覆蓋：填寫後真實註冊頁僅渲染此 HTML，頁首頁尾、自訂 CSS、表單 CSS、側欄 HTML 與註冊項佈局均不再疊加；HTML 會經安全淨化（指令碼與事件屬性將被移除）。",
+    "signupHtmlOverrideActive": "註冊頁整頁 HTML 目前生效中：真實註冊頁將只渲染該 HTML，內建註冊表單及下方其他註冊頁訂製均被旁路。",
+    "fullPageHtmlOverriddenPrefix": "以下設定已填寫，但在整頁模式下不會疊加：",
     "customCss": "自訂 CSS（全域）",
     "customHeader": "自訂頁首（meta/外部樣式）",
     "brandSection": "應用程式品牌",
@@ -2067,6 +2074,9 @@
     "providerEnabled": "供應商已啟用。",
     "enableFailed": "啟用供應商失敗。",
     "enableConfirm": "確認啟用此供應商？啟用後立即參與路由。",
+    "disableConfirm": "確認停用此供應商？停用後將停止參與路由；設定與憑證會保留，可隨時重新啟用。",
+    "providerDisabled": "供應商已停用。",
+    "disableFailed": "停用供應商失敗。",
     "mfa": {
       "radiusServer": "RADIUS 伺服器",
       "radiusServerHint": "帶主機與連接埠的絕對 URL，例如 radius://radius.example.com:1812。登入執行期從該值解析 RADIUS 主機與連接埠。",
@@ -3124,6 +3134,8 @@
     "edit": "編輯"
   },
   "faceId": {
+    "accessKeyId": "AccessKey ID",
+    "accessKeySecret": "AccessKey Secret",
     "title": "人臉識別提供商",
     "description": "管理人臉識別認證提供商。",
     "searchPlaceholder": "按提供商名稱過濾",

@@ -5,42 +5,54 @@ import (
 
 	"github.com/guliangiam/guliangiam/internal/app/jml"
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	userdomain "github.com/guliangiam/guliangiam/internal/domain/users"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 )
 
 type PatchUserCommand struct {
-	OrganizationID      string
-	ID                  string
-	ExternalID          *string
-	SignupApplicationID *string
-	UserType            *string
-	Status              *string
-	IsAdmin             *bool
-	IsForbidden         *bool
-	IsDeleted           *bool
-	IsOnline            *bool
-	CreatedIp           *string
-	Tag                 *string
-	Score               *int
-	Karma               *int
-	Ranking             *int
-	Language            *string
-	Title               *string
-	Balance             *float64
-	BalanceCredit       *float64
-	BalanceCurrency     *string
-	IpWhitelist         *string
-	Custom1             *string
-	Custom2             *string
-	Custom3             *string
-	Custom4             *string
-	Custom5             *string
-	Custom6             *string
-	Custom7             *string
-	Custom8             *string
-	Custom9             *string
-	Custom10            *string
-	Revision            int64
+	OrganizationID string
+	ID             string
+	// ActorID is the authenticated operator from the transport session. It is
+	// used for self-demotion and platform-admin management guards; audit
+	// attribution falls back to the trusted actor context when empty.
+	ActorID string
+	// ActorIsPlatformAdmin is derived only from the trusted session principal
+	// by transport, never from a request body field.
+	ActorIsPlatformAdmin bool
+	ExternalID           *string
+	SignupApplicationID  *string
+	UserType             *string
+	Status               *string
+	IsAdmin              *bool
+	IsForbidden          *bool
+	IsDeleted            *bool
+	IsOnline             *bool
+	CreatedIp            *string
+	Tag                  *string
+	Score                *int
+	Karma                *int
+	Ranking              *int
+	Language             *string
+	Title                *string
+	Balance              *float64
+	BalanceCredit        *float64
+	BalanceCurrency      *string
+	IpWhitelist          *string
+	Custom1              *string
+	Custom2              *string
+	Custom3              *string
+	Custom4              *string
+	Custom5              *string
+	Custom6              *string
+	Custom7              *string
+	Custom8              *string
+	Custom9              *string
+	Custom10             *string
+	Revision             int64
+	// ResultRevision is an optional app-internal output slot. Transport may
+	// pass a pointer to learn the persisted post-write revision without
+	// changing the historical PatchUser error-only signature.
+	ResultRevision *int64
 }
 
 func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error {
@@ -56,7 +68,9 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 		return apperrors.NewPreconditionRequired("user patch requires a revision precondition")
 	}
 
-	return runInTx(ctx, s.UOW, func(ctx context.Context, tx appuow.UnitOfWork) error {
+	var adminAccessChanged bool
+	var resultingRevision int64
+	if err := runInTx(ctx, s.UOW, func(ctx context.Context, tx appuow.UnitOfWork) error {
 		// Ownership is decided before any mutation, so a cross-tenant request
 		// leaves no write and no audit record behind.
 		user, err := tx.Users().GetByIDForOrganization(ctx, command.ID, command.OrganizationID)
@@ -71,7 +85,40 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 				"user revision mismatch", map[string]any{"revision": user.Revision})
 		}
 
-		wasForbidden := user.IsForbidden
+		// Status/deletion/admin mutations are destructive or privilege-changing
+		// operations and need the same platform-target protection as DELETE and
+		// password reset. Ordinary profile edits do not probe platform admin
+		// tables and remain available to their existing authorized workflows.
+		if command.Status != nil || command.IsForbidden != nil || command.IsDeleted != nil || command.IsAdmin != nil {
+			if err := assertCanManagePlatformAdmin(ctx, tx, command.ActorIsPlatformAdmin, user.ID); err != nil {
+				return err
+			}
+		}
+
+		demotingAdmin := command.IsAdmin != nil && user.IsAdmin && !*command.IsAdmin
+		deactivatingAdmin := patchDeactivatesActiveAdmin(user, command)
+		if demotingAdmin && effectiveActorID(ctx, command.ActorID) == user.ID {
+			return apperrors.NewForbidden("administrators cannot revoke their own admin flag")
+		}
+		if demotingAdmin || deactivatingAdmin {
+			guard, err := lockAdminFlagMutation(ctx, tx, user.OrganizationID)
+			if err != nil {
+				return err
+			}
+			if err := rejectIfLastActiveAdmin(ctx, guard, user); err != nil {
+				return err
+			}
+			adminAccessChanged = true
+		} else if command.IsAdmin != nil && user.IsAdmin != *command.IsAdmin {
+			// Granting admin also takes the same lock so a concurrent last-admin
+			// count can never race with a newly granted administrator.
+			if _, err := lockAdminFlagMutation(ctx, tx, user.OrganizationID); err != nil {
+				return err
+			}
+			adminAccessChanged = true
+		}
+
+		wasDeactivated := userDeactivated(user)
 
 		if command.ExternalID != nil {
 			user.ExternalID = *command.ExternalID
@@ -92,7 +139,21 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 			user.IsForbidden = *command.IsForbidden
 		}
 		if command.IsDeleted != nil {
-			user.IsDeleted = *command.IsDeleted
+			if *command.IsDeleted {
+				// is_deleted is generated from deleted_at on PostgreSQL and is
+				// not sufficient by itself to hide the row from scoped reads.
+				// Route the patch through the same soft-delete fact as
+				// DeleteUser; restoring a deleted account has no supported
+				// endpoint and must not silently clear deleted_at.
+				now := s.Clock.Now()
+				user.IsDeleted = true
+				user.DeletedAt = &now
+				if command.IsForbidden == nil {
+					user.IsForbidden = true
+				}
+			} else if user.SoftDeleted() {
+				return apperrors.NewUnprocessableEntity("deleted users cannot be restored through patch")
+			}
 		}
 		if command.IsOnline != nil {
 			user.IsOnline = *command.IsOnline
@@ -170,6 +231,7 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 
 		user.UpdatedAt = s.Clock.Now()
 		user.Revision++
+		resultingRevision = user.Revision
 
 		if err := tx.Users().UpdateForOrganization(ctx, user, command.OrganizationID); err != nil {
 			return err
@@ -195,12 +257,38 @@ func (s *Service) PatchUser(ctx context.Context, command PatchUserCommand) error
 			return err
 		}
 
-		// Leaver（ADR-030）：停用转变同事务吊销会话/令牌并投递下游停用事件。
-		if s.JML != nil && !wasForbidden && user.IsForbidden {
-			if err := s.JML.OnUserDeactivated(ctx, tx, user.ID, user.OrganizationID, jml.SafeUserPayload(user)); err != nil {
+		// Leaver（ADR-030）：任何由活动进入不可登录状态的转变（禁用、锁定、
+		// forbidden、软删除）都必须同事务吊销会话/令牌并投递下游停用事件。
+		// 只看 IsForbidden 会让 status=disabled/locked 的旧会话继续有效。
+		if !wasDeactivated && userDeactivated(user) {
+			if s.JML != nil {
+				if err := s.JML.OnUserDeactivated(ctx, tx, user.ID, user.OrganizationID, jml.SafeUserPayload(user)); err != nil {
+					return err
+				}
+			} else if err := jml.RevokeUserAccessWithoutLeaver(ctx, tx, user.ID, s.Clock.Now()); err != nil {
 				return err
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+
+	if command.ResultRevision != nil {
+		*command.ResultRevision = resultingRevision
+	}
+	if adminAccessChanged && s.PermissionCacheInvalidator != nil {
+		// The flag changes both frontend permissions and the auth service's
+		// IsAdmin branch. A full invalidation also covers an operator changing
+		// another account while avoiding a second organization lookup after
+		// commit; the TTL remains the fallback for multi-process deployments.
+		s.PermissionCacheInvalidator.InvalidateAllPermissionCaches()
+	}
+	return nil
+}
+
+// userDeactivated mirrors the login admission rule: empty/active may sign in;
+// disabled, locked, pending verification, forbidden and deleted may not.
+func userDeactivated(user *userdomain.User) bool {
+	return user == nil || user.IsForbidden || user.SoftDeleted() || user.IsDeleted || !user.IsActiveDirectoryState()
 }

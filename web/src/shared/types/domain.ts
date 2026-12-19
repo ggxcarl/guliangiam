@@ -216,6 +216,7 @@ export const applicationSchema = z
     organization: z.string().optional().nullable(),
     name: z.string(),
     clientId: z.string().optional().nullable(),
+    redirectUris: z.array(z.string()).optional().nullable(),
     displayName: z.string().optional().nullable(),
     description: z.string().optional().nullable(),
     logo: z.string().optional().nullable(),

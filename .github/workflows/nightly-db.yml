@@ -29,7 +29,7 @@ jobs:
         image: mysql:8.4
         env:
           MYSQL_ROOT_PASSWORD: root
-          MYSQL_DATABASE: guliangiam
+          MYSQL_DATABASE: guliangiam_verify
           MYSQL_CHARACTER_SET_SERVER: utf8mb4
           MYSQL_COLLATION_SERVER: utf8mb4_unicode_ci
         ports:
@@ -49,6 +49,18 @@ jobs:
       - name: Install gate dependencies
         run: python3 -m pip install -r scripts/requirements.txt --quiet
 
+      - uses: pnpm/action-setup@v4
+        with:
+          version: "12.18.0"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Install frontend dependencies (schema generator formats TS output)
+        working-directory: web
+        run: pnpm install --frozen-lockfile
+
       # ── gen_schema mysql DDL ──
       - name: Generate MySQL DDL
         run: python3 scripts/gen_schema.py --dialect mysql --all
@@ -56,13 +68,13 @@ jobs:
       # ── DDL 重放（第一次）──
       - name: Apply MySQL DDL (first)
         run: |
-          mysql -h 127.0.0.1 -P 3306 -u root -proot guliangiam \
+          mysql -h 127.0.0.1 -P 3306 -u root -proot guliangiam_verify \
             < db/mysql/V1__guliangiam_schema_init.sql
 
       # ── 幂等性断言：第二次重放必须零错误 ──
       - name: Apply MySQL DDL (idempotency check)
         run: |
-          mysql -h 127.0.0.1 -P 3306 -u root -proot guliangiam \
+          mysql -h 127.0.0.1 -P 3306 -u root -proot guliangiam_verify \
             < db/mysql/V1__guliangiam_schema_init.sql
           echo "✅ Idempotent — second replay zero error"
 
@@ -77,5 +89,19 @@ jobs:
           MYSQL_PORT: "3306"
           MYSQL_USER: "root"
           MYSQL_PASSWORD: "root"
-          MYSQL_DATABASE: "guliangiam"
+          MYSQL_DATABASE: "guliangiam_verify"
         run: python3 scripts/check-schema-vs-db.py --dialect mysql --fail-fast
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Real MySQL repository + composition-root tests
+        env:
+          MYSQL_DSN: "root:root@tcp(127.0.0.1:3306)/guliangiam_verify?charset=utf8mb4&parseTime=True&loc=Local"
+        run: |
+          go test ./internal/infra/mysql/... -count=1 -p=1 -timeout=15m
+          go test ./internal/bootstrap \
+            -run '^(TestMySQLRuntimeStarts|TestMySQLHTTPLoginManagementReadAndPaymentConfig)$' \
+            -count=1 -timeout=3m -v

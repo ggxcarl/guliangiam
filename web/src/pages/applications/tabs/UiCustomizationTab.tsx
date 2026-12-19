@@ -1,4 +1,5 @@
 import {
+  Alert,
   App,
   Button,
   Col,
@@ -53,6 +54,45 @@ type UiCustomizationTabProps = {
   /** setFieldValue 不经过 onValuesChange，程序化写入后手动补脏检查。 */
   onProgrammaticChange: () => void;
 };
+
+/**
+ * UI-012：signinHtml/signupHtml 是整页替换入口（真实页与预览共用的
+ * LoginShellLayout 在其非空时提前返回），同页的页眉页脚/CSS/侧栏等装饰字段
+ * 不会叠加。空值时给常驻说明，非空时升级为警告并列出当前已填写但被旁路的字段，
+ * 避免管理员配置后在登录/注册页「静默不生效」。
+ */
+function FullPageHtmlExtra({
+  active,
+  hint,
+  activeWarning,
+  overlappedPrefix,
+  overlapLabels,
+}: {
+  active: boolean;
+  hint: string;
+  activeWarning: string;
+  overlappedPrefix: string;
+  overlapLabels: string[];
+}) {
+  if (!active) {
+    return <>{hint}</>;
+  }
+  return (
+    <Alert
+      type="warning"
+      showIcon
+      style={{ marginTop: 8 }}
+      message={activeWarning}
+      description={
+        overlapLabels.length > 0 ? (
+          <span>
+            {overlappedPrefix} {overlapLabels.join("、")}
+          </span>
+        ) : undefined
+      }
+    />
+  );
+}
 
 type PreviewBreakpoint = "desktop" | "mobile";
 
@@ -264,6 +304,22 @@ export function UiCustomizationTab({
     () => getSignupItems({ signupItems: rawSignupItems }),
     [rawSignupItems],
   );
+
+  // UI-012：整页 HTML 模式下被旁路的装饰字段（登录/注册共用同一 LoginShellLayout
+  // 提前返回，故两份 HTML 共用同一份重叠清单）。仅列当前确有非空内容的字段。
+  const fullPageOverlapLabels = useMemo(() => {
+    const candidates: Array<[string | undefined, string]> = [
+      [headerHtml, t("application.headerHtml")],
+      [footerHtml, t("application.footerHtml")],
+      [customCss, t("application.customCss")],
+      [formCss, t("application.formCss")],
+      [formCssMobile, t("application.formCssMobile")],
+      [formSideHtml, t("application.formSideHtml")],
+    ];
+    return candidates
+      .filter(([value]) => typeof value === "string" && value.trim().length > 0)
+      .map(([, label]) => label);
+  }, [headerHtml, footerHtml, customCss, formCss, formCssMobile, formSideHtml, t]);
 
   // 登录预览的真实化输入（OPEN-FE-12）：绑定项来自本表单（ProvidersTab 编辑的同一份
   // providerItems），提供商档案与组织语言列表按同一 queryKey 复用既有缓存查询。
@@ -680,10 +736,34 @@ export function UiCustomizationTab({
             {t("application.resetToDefault", "Reset to Default")}
           </Button>
         </div>
-        <Form.Item label={t("application.signupPageHtml")} name="signupHtml">
+        <Form.Item
+          label={t("application.signupPageHtml")}
+          name="signupHtml"
+          extra={
+            <FullPageHtmlExtra
+              active={Boolean(signupHtml?.trim())}
+              hint={t("application.signupHtmlOverrideHint")}
+              activeWarning={t("application.signupHtmlOverrideActive")}
+              overlappedPrefix={t("application.fullPageHtmlOverriddenPrefix")}
+              overlapLabels={fullPageOverlapLabels}
+            />
+          }
+        >
           <CodeEditor language="html" height={200} placeholder={t("common:customSignupPage")} />
         </Form.Item>
-        <Form.Item label={t("application.signinPageHtml")} name="signinHtml">
+        <Form.Item
+          label={t("application.signinPageHtml")}
+          name="signinHtml"
+          extra={
+            <FullPageHtmlExtra
+              active={Boolean(signinHtml?.trim())}
+              hint={t("application.signinHtmlOverrideHint")}
+              activeWarning={t("application.signinHtmlOverrideActive")}
+              overlappedPrefix={t("application.fullPageHtmlOverriddenPrefix")}
+              overlapLabels={fullPageOverlapLabels}
+            />
+          }
+        >
           <CodeEditor language="html" height={200} placeholder={t("common:customSigninPage")} />
         </Form.Item>
         <CodeFieldWithTools

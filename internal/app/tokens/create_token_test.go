@@ -74,6 +74,8 @@ import (
 	webhookdomain "github.com/guliangiam/guliangiam/internal/domain/webhooks"
 	workloaddomain "github.com/guliangiam/guliangiam/internal/domain/workload"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // ---------------------------------------------------------------------------
@@ -448,6 +450,47 @@ func TestService_RefreshAccessToken_Success(t *testing.T) {
 	}
 	if result.ID == "" {
 		t.Error("TokenDetail.ID should not be empty")
+	}
+}
+
+func TestService_RefreshAccessToken_InactiveApplication(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		app  *applications.Application
+	}{
+		{name: "inactive", app: &applications.Application{ID: "app-1", OrganizationID: "org-1", Status: "inactive"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			now := time.Now()
+			refresh := &domain.RefreshToken{
+				ID: "rt-1", AccessTokenID: "at-1", UserID: "user-1", OrganizationID: "org-1",
+				ApplicationID: "app-1", RefreshTokenHash: hashTokenValue("gl_prt_disabled_app"),
+				FamilyID: "family-1", ExpiresAt: now.Add(24 * time.Hour), CreatedAt: now.Add(-time.Hour),
+			}
+			access := &domain.Token{
+				ID: "at-1", UserID: "user-1", OrganizationID: "org-1", ApplicationID: "app-1",
+				ExpiresAt: now.Add(time.Hour), CreatedAt: now.Add(-time.Hour),
+			}
+			repo := &mockTokenRepo{refreshTokens: []*domain.RefreshToken{refresh}, tokens: []*domain.Token{access}}
+			svc := Service{
+				Clock: fakeClock{fixedTime: now}, UUID: &fakeUUIDGenerator{fixedID: "uuid-1234"},
+				UOW: &testUnitOfWork{
+					tokenRepo: repo,
+					orgRepo:   &mockOrgRepo{orgs: []*orgdomain.Organization{{ID: "org-1"}}},
+					userRepo:  &mockUserRepo{users: []*userdomain.User{{ID: "user-1", OrganizationID: "org-1", Status: "active"}}},
+					appRepo:   &mockAppRepo{apps: []*applications.Application{tc.app}},
+				},
+			}
+
+			_, err := svc.RefreshAccessToken(context.Background(), RefreshAccessTokenCommand{RefreshToken: "gl_prt_disabled_app"})
+			require.Error(t, err)
+			var appErr *apperrors.Error
+			require.True(t, errors.As(err, &appErr))
+			assert.Equal(t, apperrors.CodeInvalidArgument, appErr.Code)
+			assert.Nil(t, access.RevokedAt, "rejected refresh must not rotate/revoke the old access token")
+			assert.Len(t, repo.tokens, 1, "rejected refresh must not mint a new access token")
+			assert.Len(t, repo.refreshTokens, 1, "rejected refresh must not mint a new refresh token")
+		})
 	}
 }
 

@@ -153,7 +153,7 @@ function DashboardContent() {
         </Card>
       ) : (
         <>
-          <section className="gl-metrics">
+          <section className="gl-metrics gl-dashboard-metrics" aria-label={t("dashboard.title")}>
             <StatCard
               icon={<BankOutlined />}
               title={t("dashboard.totalOrganizations")}
@@ -182,9 +182,6 @@ function DashboardContent() {
               loading={resourceQuery.isLoading}
               onClick={() => navigate("/providers")}
             />
-          </section>
-
-          <section className="gl-metrics">
             <StatCard
               icon={<SafetyCertificateOutlined />}
               title={t("dashboard.totalRoles")}
@@ -213,9 +210,6 @@ function DashboardContent() {
               loading={authQuery.isLoading}
               onClick={() => navigate("/sessions")}
             />
-          </section>
-
-          <section className="gl-metrics">
             <StatCard
               icon={<ClockCircleOutlined />}
               title={t("dashboard.todayNewUsers")}

@@ -68,6 +68,46 @@ func (r Repository) List(ctx context.Context, query domain.ListQuery) ([]*domain
 	return items, total, nil
 }
 
+// ListAllForOrganization returns every role in the trusted tenant, including
+// disabled roles, so inheritance validation can distinguish a missing parent
+// from a disabled one and expansion can stop at disabled nodes.
+func (r Repository) ListAllForOrganization(ctx context.Context, organizationID string) ([]*domain.Role, error) {
+	rows, err := r.db.Query(ctx, queryListAllRolesForOrganization, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]*domain.Role, 0)
+	for rows.Next() {
+		var row roleRow
+		if err := rows.Scan(&row.ID, &row.OrganizationID, &row.Name, &row.DisplayName, &row.Description, &row.Users, &row.GroupIDs, &row.RoleIDs, &row.Domains, &row.IsEnabled, &row.CreatedAt, &row.UpdatedAt, &row.Revision); err != nil {
+			return nil, err
+		}
+		role, err := toRole(row)
+		if err != nil {
+			return nil, apperrors.NewInternal("decode role")
+		}
+		items = append(items, role)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+// LockRoleGraphForOrganization holds a shared organization lock until commit.
+// Role create/update/delete uses the same organization row FOR UPDATE.
+func (r Repository) LockRoleGraphForOrganization(ctx context.Context, organizationID string) error {
+	var id string
+	if err := r.db.QueryRow(ctx, queryLockRoleGraphForOrganization, organizationID).Scan(&id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperrors.NewNotFound("organization not found")
+		}
+		return err
+	}
+	return nil
+}
+
 func (r Repository) Create(ctx context.Context, role *domain.Role) error {
 	users, err := shared.MarshalJSON(role.Users)
 	if err != nil {
@@ -131,6 +171,52 @@ func (r Repository) Update(ctx context.Context, role *domain.Role) error {
 		return err
 	}
 	role.Revision = newRevision
+	return nil
+}
+
+// LockOrganizationForRoleMutations serializes role creation/deletion with the
+// deleted-role outbox name check. The lock is transaction-scoped.
+func (r Repository) LockOrganizationForRoleMutations(ctx context.Context, organizationID string) error {
+	var id string
+	if err := r.db.QueryRow(ctx, queryLockOrganizationForRoleMutations, organizationID).Scan(&id); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperrors.NewNotFound("organization not found")
+		}
+		return err
+	}
+	return nil
+}
+
+// DeleteStaleRoleNameGroupings removes historical user→role-name g rows in
+// the same transaction that creates a previously unused role name. Calling it
+// only after ExistsByNameForOrganization=false prevents deleting a live
+// same-name role's bindings.
+func (r Repository) DeleteStaleRoleNameGroupings(ctx context.Context, organizationID, roleName string) error {
+	_, err := r.db.Exec(ctx, queryDeleteStaleRoleNameGroupings, organizationID, roleName)
+	return err
+}
+
+// ExistsByNameForOrganization reports whether a role name has been reused.
+// It is intentionally not part of the core Repository interface; the role
+// lifecycle outbox uses it to avoid deleting a recreated role's groupings.
+func (r Repository) ExistsByNameForOrganization(ctx context.Context, organizationID, name string) (bool, error) {
+	var exists bool
+	if err := r.db.QueryRow(ctx, queryRoleExistsByName, organizationID, name).Scan(&exists); err != nil {
+		return false, err
+	}
+	return exists, nil
+}
+
+// LockByIDForOrganization serializes terminal role deletion with projections
+// that hold SHARE locks on the role row while reading enabled bindings.
+func (r Repository) LockByIDForOrganization(ctx context.Context, id, organizationID string) error {
+	var lockedID string
+	if err := r.db.QueryRow(ctx, queryLockRoleByIDForOrganization, id, organizationID).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperrors.NewNotFound("role not found")
+		}
+		return err
+	}
 	return nil
 }
 

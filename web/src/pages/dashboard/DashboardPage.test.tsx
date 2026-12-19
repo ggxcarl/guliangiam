@@ -199,6 +199,15 @@ describe("DashboardPage main stats states", () => {
     expect(screen.queryByText("loadFailed")).not.toBeInTheDocument();
   });
 
+  it("renders all overview metrics in one dense responsive grid", async () => {
+    const { container } = render(<DashboardPage />, { wrapper: createTestWrapper() });
+
+    expect(await screen.findByText("dashboard.totalOrganizations:6")).toBeInTheDocument();
+    const grids = container.querySelectorAll(".gl-dashboard-metrics");
+    expect(grids).toHaveLength(1);
+    expect(grids[0].querySelectorAll("[data-testid='main-stat']")).toHaveLength(12);
+  });
+
   it("keeps the dashboard visible but skips system metrics without system:read", async () => {
     mockHasAction.mockImplementation((action: unknown) => action !== "system:read");
 

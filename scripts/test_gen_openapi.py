@@ -222,7 +222,24 @@ class ProviderRequestSchemaTests(unittest.TestCase):
             maxsplit=1,
         )[0]
         self.assertIn("        configType:", config)
-        self.assertNotIn("        clientSecret:", config)
+        # 95911db5 intentionally added dedicated top-level write-only
+        # credential re-entry for the IDV endpoint-host-change binding. The
+        # secrets must stay separate from the non-secret ``config`` blob and
+        # are only consumed by validateIDVEndpointCredentialBinding; runtime
+        # masking/rotation/audit guarantees are covered by the Go provider
+        # tests (idv_endpoint_patch_test.go, service_test.go).
+        self.assertIn("        clientSecret:", config)
+        self.assertIn("        password:", config)
+        for secret_field in ("clientSecret", "password"):
+            secret_block = re.split(
+                r"\n        [A-Za-z]\w*:\n",
+                config.split(f"        {secret_field}:\n", 1)[1],
+                maxsplit=1,
+            )[0]
+            self.assertIn("          type: string", secret_block)
+            self.assertIn("          format: password", secret_block)
+            self.assertIn("          writeOnly: true", secret_block)
+        self.assertIn("never stored in config", config)
 
 
 class PatchUserGroupSchemaTests(unittest.TestCase):

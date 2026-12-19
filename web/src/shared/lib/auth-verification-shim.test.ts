@@ -47,6 +47,7 @@ describe("sendVerificationCode", () => {
       organizationId: "built-in",
       type: "email",
       recipient: "user@example.com",
+      purpose: undefined,
     });
   });
 

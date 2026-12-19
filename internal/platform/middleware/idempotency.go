@@ -25,6 +25,16 @@ import (
 // to achieve end-to-end idempotency (ADR-018).
 const IdempotencyKeyHeader = "Idempotency-Key"
 
+type idempotencyKeyContextKey struct{}
+
+// IdempotencyKeyFromContext returns the validated key bound to this request.
+// It is available to downstream use cases that must fix a provider-side
+// idempotency reference before a network call.
+func IdempotencyKeyFromContext(ctx context.Context) string {
+	key, _ := ctx.Value(idempotencyKeyContextKey{}).(string)
+	return key
+}
+
 // IdempotencyReplayedHeader is the response header set when a request was
 // served from cache rather than executed fresh.
 const IdempotencyReplayedHeader = "Idempotency-Replayed"
@@ -49,9 +59,17 @@ const idempotencyCompleteTimeout = 5 * time.Second
 // is not exempt: its downstream side effects need the same replay protection.
 // identity must resolve the trusted organization ID and authenticated user or
 // client ID from verified context, never from request parameters.
-func IdempotencyMiddleware(repo idempotency.Repository, identity func(ctx context.Context) (organizationID, subject string)) func(http.Handler) http.Handler {
+func IdempotencyMiddleware(repo idempotency.Repository, identity func(ctx context.Context) (organizationID, subject string), exempt ...func(*http.Request) bool) func(http.Handler) http.Handler {
+	var exemptRequest func(*http.Request) bool
+	if len(exempt) > 0 {
+		exemptRequest = exempt[0]
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if exemptRequest != nil && exemptRequest(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
 			switch r.Method {
 			case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
 			default:
@@ -173,7 +191,9 @@ func IdempotencyMiddleware(repo idempotency.Repository, identity func(ctx contex
 				}
 			}
 
-			// 成功获取（或 failed 重试）— 包装 ResponseWriter 来捕获响应
+			// 成功获取（或 failed 重试）— 包装 ResponseWriter 来捕获响应。
+			// Expose only the validated key, never a raw/unvalidated header.
+			r = r.WithContext(context.WithValue(r.Context(), idempotencyKeyContextKey{}, key))
 			cw := &captureWriter{ResponseWriter: w}
 			next.ServeHTTP(cw, r)
 

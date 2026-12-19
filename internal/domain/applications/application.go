@@ -1,6 +1,7 @@
 package applications
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 )
@@ -148,9 +149,13 @@ type SignupItem struct {
 
 // ProviderItem configures how a provider is used within an application.
 type ProviderItem struct {
-	Provider     string   `json:"provider"`
-	CanSignUp    bool     `json:"canSignUp"`
-	CanSignIn    bool     `json:"canSignIn"`
+	Provider  string `json:"provider"`
+	CanSignUp bool   `json:"canSignUp"`
+	CanSignIn bool   `json:"canSignIn"`
+	// CanSignInSet distinguishes an explicit false from historical JSON that
+	// omitted the field. Infrastructure decoders set it from the raw object;
+	// callers constructing a ProviderItem in code may set it explicitly.
+	CanSignInSet bool     `json:"-"`
 	CanUnlink    bool     `json:"canUnlink"`
 	AlertType    string   `json:"alertType,omitempty"`
 	Prompt       string   `json:"prompt,omitempty"`
@@ -193,6 +198,36 @@ type SigninItemConfig struct {
 	Placeholder string `json:"placeholder,omitempty"`
 	Rule        string `json:"rule,omitempty"`
 	IsCustom    bool   `json:"isCustom,omitempty"`
+}
+
+// UnmarshalJSON preserves whether canSignIn was present without changing the
+// public boolean JSON contract or requiring a schema migration.
+func (p *ProviderItem) UnmarshalJSON(data []byte) error {
+	type providerItemAlias ProviderItem
+	var decoded providerItemAlias
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	_, decoded.CanSignInSet = fields["canSignIn"]
+	*p = ProviderItem(decoded)
+	return nil
+}
+
+// TokensAllowed reports whether the application itself is active. An empty
+// status is accepted for legacy rows; the console vocabulary is active/inactive.
+func (a Application) TokensAllowed() bool {
+	return !strings.EqualFold(strings.TrimSpace(a.Status), "inactive")
+}
+
+// SigninAllowed additionally honors the interactive sign-in kill switch.
+// Help define disableSignin as blocking new sign-ins through the app while
+// leaving existing tokens and API access to their own policies.
+func (a Application) SigninAllowed() bool {
+	return !a.DisableSignin && a.TokensAllowed()
 }
 
 func (a Application) CaptchaSigninVisible() bool {

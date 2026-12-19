@@ -16,6 +16,7 @@ import (
 	casdomain "github.com/guliangiam/guliangiam/internal/domain/castickets"
 	apperrors "github.com/guliangiam/guliangiam/internal/platform/errors"
 	ssrf "github.com/guliangiam/guliangiam/internal/platform/ssrf"
+	"github.com/guliangiam/guliangiam/internal/platform/tenantctx"
 	platformuuid "github.com/guliangiam/guliangiam/internal/platform/uuid"
 )
 
@@ -121,8 +122,25 @@ func (s Service) CASLogin(ctx context.Context, command CASLoginCommand) (*CASLog
 	ticketID := casGenerateTicketID("ST")
 	uid := user.ID
 	var ticketCreateErr error
-	err = s.UOW.WithinTransaction(ctx, func(ctx context.Context, tx appuow.UnitOfWork) error {
+	loginCtx := tenantctx.WithTenantScope(ctx, organization.ID, organization.Slug, tenantctx.TenantFilterStrict)
+	err = s.UOW.WithinTransaction(loginCtx, func(ctx context.Context, tx appuow.UnitOfWork) error {
 		now := s.Clock.Now()
+		// Re-read inside the ticket transaction so a concurrent disable/lock
+		// cannot be bypassed by the password-verification snapshot.
+		currentUser, err := tx.Users().GetByIDForOrganization(ctx, user.ID, organization.ID)
+		if err != nil {
+			if apperrors.FromError(err).Code == apperrors.CodeNotFound {
+				return apperrors.NewUnauthorized("invalid credentials")
+			}
+			return err
+		}
+		if currentUser.OrganizationID != organization.ID {
+			return apperrors.NewUnauthorized("invalid credentials")
+		}
+		if err := checkLoginAdmission(ctx, tx, organization, nil, currentUser, now); err != nil {
+			return err
+		}
+		user = currentUser
 		if err := checkPaidUserSubscription(ctx, tx, user, now); err != nil {
 			return err
 		}
@@ -204,8 +222,14 @@ func (s Service) casValidateTicket(ctx context.Context, command CASServiceValida
 	if now.After(ticket.ExpiresAt) {
 		return nil, apperrors.NewInvalidArgument("INVALID_TICKET: ticket has expired")
 	}
-	if !strings.HasPrefix(command.Service, ticket.Service) {
+	// CAS binds a ticket to the exact service URL presented at issuance.
+	// Prefix matching would let https://app.example.com.evil/ reuse a ticket
+	// issued for https://app.example.com/callback (设计 §6).
+	if command.Service != ticket.Service {
 		return nil, apperrors.NewInvalidArgument("INVALID_SERVICE")
+	}
+	if err := s.validateCASTicketUserActive(ctx, ticket); err != nil {
+		return nil, err
 	}
 
 	result := &CASValidateResult{
@@ -298,6 +322,28 @@ func (s Service) notifyPgtURL(ctx context.Context, pgtURL, pgtIou string) {
 	resp.Body.Close()
 }
 
+// validateCASTicketUserActive closes the interval between CAS login and ticket
+// validation/proxy issuance. Ticket rows do not carry organization_id, so the
+// authoritative user row supplies both tenant and current admission state.
+func (s Service) validateCASTicketUserActive(ctx context.Context, ticket *casdomain.Ticket) error {
+	if ticket == nil || strings.TrimSpace(ticket.UserID) == "" {
+		return apperrors.NewInvalidArgument("INVALID_TICKET: ticket has no user subject")
+	}
+	// CAS validation is anonymous and has no trusted request organization yet;
+	// the user ID comes from the server-consumed ticket, not request input.
+	user, err := s.UOW.Users().GetByID(tenantctx.System(ctx), ticket.UserID)
+	if err != nil {
+		if apperrors.FromError(err).Code == apperrors.CodeNotFound {
+			return apperrors.NewInvalidArgument("INVALID_TICKET: user is unavailable")
+		}
+		return err
+	}
+	if user == nil || !user.CanLogin() {
+		return apperrors.NewInvalidArgument("INVALID_TICKET: user is inactive")
+	}
+	return nil
+}
+
 // casGeneratePGTIOU produces a 20-char opaque token for PGTIOU.
 // CAS convention: IOU = "I owe you" (one-time-use binding).
 func casGeneratePGTIOU() string {
@@ -341,6 +387,9 @@ func (s Service) CASGenerateProxyTicket(ctx context.Context, pgtID, targetServic
 	now := s.Clock.Now()
 	if now.After(pgt.ExpiresAt) {
 		return "", apperrors.NewInvalidArgument("proxy-granting ticket has expired")
+	}
+	if err := s.validateCASTicketUserActive(ctx, pgt); err != nil {
+		return "", err
 	}
 
 	proxyTicketID := casGenerateTicketID("PT")

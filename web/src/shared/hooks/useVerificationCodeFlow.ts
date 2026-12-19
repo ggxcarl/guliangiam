@@ -70,6 +70,7 @@ export function useVerificationCodeFlow<TValues extends VerificationCodeFormValu
         organizationId: formValues.organization,
         // 应用级提供商优先级：登录用户所在应用已绑定的短信/邮件提供商先于组织级。
         applicationId: application?.id ?? undefined,
+        purpose: "login",
         dest: target.dest,
         type: target.type,
         countryCode: target.type === "phone" ? formValues.countryCode : undefined,

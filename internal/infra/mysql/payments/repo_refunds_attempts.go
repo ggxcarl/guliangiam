@@ -83,6 +83,17 @@ func (r RefundsRepository) GetByOutRefundNo(ctx context.Context, channel, outRef
 	return ref, nil
 }
 
+func (r RefundsRepository) GetByOutRefundNoForOrganization(ctx context.Context, organizationID, channel, outRefundNo string) (*domain.Refund, error) {
+	ref, err := scanRefund(r.db.QueryRowContext(ctx, refundGetByOutRefundNoForOrganization, organizationID, channel, outRefundNo))
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, apperrors.NewNotFound("refund not found by channel refund no for organization")
+		}
+		return nil, err
+	}
+	return ref, nil
+}
+
 func (r RefundsRepository) Update(ctx context.Context, ref *domain.Refund) error {
 	var channelRefundNo sql.NullString
 	if ref.ChannelRefundNo != "" {
@@ -105,6 +116,59 @@ func (r RefundsRepository) Update(ctx context.Context, ref *domain.Refund) error
 		ref.UpdatedAt, ref.ID,
 	)
 	return err
+}
+
+func (r RefundsRepository) TransitionStateFrom(ctx context.Context, ref *domain.Refund, fromState string) (bool, error) {
+	var channelRefundNo, errorCode, errorMessage sql.NullString
+	if ref.ChannelRefundNo != "" {
+		channelRefundNo = sql.NullString{String: ref.ChannelRefundNo, Valid: true}
+	}
+	if ref.ErrorCode != nil {
+		errorCode = sql.NullString{String: *ref.ErrorCode, Valid: true}
+	}
+	if ref.ErrorMessage != nil {
+		errorMessage = sql.NullString{String: *ref.ErrorMessage, Valid: true}
+	}
+	var completedAt sql.NullTime
+	if ref.CompletedAt != nil {
+		completedAt = sql.NullTime{Time: *ref.CompletedAt, Valid: true}
+	}
+	res, err := r.db.ExecContext(ctx, refundTransitionStateFrom,
+		channelRefundNo, ref.State, errorCode, errorMessage, completedAt, ref.UpdatedAt,
+		ref.ID, ref.OrganizationID, fromState,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n > 0 {
+		ref.Revision++
+		return true, nil
+	}
+	current, err := r.GetByIDForOrganization(ctx, ref.ID, ref.OrganizationID)
+	if err != nil {
+		return false, err
+	}
+	if current.State == fromState {
+		return false, apperrors.NewRevisionMismatch("refund", current.Revision)
+	}
+	return false, nil
+}
+
+// ListProcessingAfter is the MySQL recovery-scanner capability. MySQL has no
+// RLS, so this method is only reached from the explicit system background UoW;
+// every subsequent payment read and CAS still carries organization_id.
+func (r RefundsRepository) ListProcessingAfter(ctx context.Context, afterID string, limit int) ([]*domain.Refund, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	if afterID == "" {
+		afterID = "00000000-0000-0000-0000-000000000000"
+	}
+	return r.list(ctx, refundListProcessingAfter, afterID, limit)
 }
 
 func (r RefundsRepository) ListByPayment(ctx context.Context, paymentID string) ([]*domain.Refund, error) {
@@ -136,9 +200,10 @@ func (r RefundsRepository) list(ctx context.Context, query string, args ...any) 
 func (r RefundsRepository) LockPaymentForRefund(ctx context.Context, paymentID string) (*domain.LockedPayment, error) {
 	var p domain.LockedPayment
 	var refunded, refunding, price domain.Amount
+	var channelOrderNo sql.NullString
 	err := r.db.QueryRowContext(ctx, refundLockPayment, paymentID).Scan(
 		&refunded, &refunding, &price, &p.Status,
-		&p.Provider, &p.OutTradeNo, &p.Currency,
+		&p.Provider, &p.OutTradeNo, &channelOrderNo, &p.Currency,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -149,6 +214,9 @@ func (r RefundsRepository) LockPaymentForRefund(ctx context.Context, paymentID s
 	p.RefundedAmount = refunded.Float64()
 	p.RefundingAmount = refunding.Float64()
 	p.Price = price.Float64()
+	if channelOrderNo.Valid {
+		p.ChannelOrderNo = channelOrderNo.String
+	}
 	return &p, nil
 }
 

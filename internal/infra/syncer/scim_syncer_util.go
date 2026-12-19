@@ -3,7 +3,6 @@ package syncer
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -55,12 +54,17 @@ func (s *SCIMSyncer) listSCIMUsers(ctx context.Context, baseURL string, config *
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := readSyncerBody(resp.Body)
 		return nil, apperrors.NewInternalf("scim list users HTTP error: status=%d, body=%s", resp.StatusCode, string(body))
 	}
 
+	rawBody, err := readSyncerBody(resp.Body)
+	if err != nil {
+		return nil, apperrors.Wrapf(apperrors.CodeUnavailable, err, "scim: read response body")
+	}
+
 	var listResp scimListResponse
-	if err := json.NewDecoder(resp.Body).Decode(&listResp); err != nil {
+	if err := json.Unmarshal(rawBody, &listResp); err != nil {
 		return nil, apperrors.WrapInternalf(err, "scim decode users list")
 	}
 
@@ -95,12 +99,17 @@ func (s *SCIMSyncer) listSCIMGroups(ctx context.Context, baseURL string, config 
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
+		body, _ := readSyncerBody(resp.Body)
 		return nil, apperrors.NewInternalf("scim list groups HTTP error: status=%d, body=%s", resp.StatusCode, string(body))
 	}
 
+	rawBody, err := readSyncerBody(resp.Body)
+	if err != nil {
+		return nil, apperrors.Wrapf(apperrors.CodeUnavailable, err, "scim: read response body")
+	}
+
 	var listResp scimListResponse
-	if err := json.NewDecoder(resp.Body).Decode(&listResp); err != nil {
+	if err := json.Unmarshal(rawBody, &listResp); err != nil {
 		return nil, apperrors.WrapInternalf(err, "scim decode groups list")
 	}
 

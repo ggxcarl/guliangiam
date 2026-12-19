@@ -1,6 +1,9 @@
 package deviceauthcodes
 
-import "time"
+import (
+	"database/sql"
+	"time"
+)
 
 type deviceAuthCodeRow struct {
 	ID              string
@@ -12,9 +15,9 @@ type deviceAuthCodeRow struct {
 	PollIntervalSec int
 	Verified        bool
 	VerifiedAt      *time.Time
-	UserID          string
+	UserID          sql.NullString
 	Username        string
-	OrganizationID  string
+	OrganizationID  sql.NullString
 	LastPolledAt    *time.Time
 	SlowDownCount   int
 	CreatedAt       time.Time

@@ -123,6 +123,40 @@ func (s Store) RemoveFilteredPolicy(_, ptype string, fieldIndex int, fieldValues
 	return nil
 }
 
+// RemoveDeletedRoleGroupings mirrors the PostgreSQL cleanup for terminal role
+// deletion: user→name edges plus legacy role-ID parent/child edges.
+func (s Store) RemoveDeletedRoleGroupings(ctx context.Context, enforcerID, roleID, roleName string) error {
+	if s.db == nil || enforcerID == "" || roleID == "" {
+		return nil
+	}
+	statements := make([]struct {
+		query string
+		args  []any
+	}, 0, 2)
+	if roleName != "" {
+		statements = append(statements, struct {
+			query string
+			args  []any
+		}{
+			`DELETE FROM ` + "`casbin_rules`" + ` WHERE enforcer_id = ? AND ptype = 'g' AND v1 = ? AND v3 = ''`,
+			[]any{enforcerID, roleName},
+		})
+	}
+	statements = append(statements, struct {
+		query string
+		args  []any
+	}{
+		`DELETE FROM ` + "`casbin_rules`" + ` WHERE enforcer_id = ? AND ptype = 'g' AND v2 = '' AND (v0 = ? OR v1 = ?)`,
+		[]any{enforcerID, roleID, roleID},
+	})
+	for _, statement := range statements {
+		if _, err := s.db.ExecContext(ctx, statement.query, statement.args...); err != nil {
+			return apperrors.WrapInternal(err, "delete deleted-role groupings")
+		}
+	}
+	return nil
+}
+
 func (s Store) insertRuleTx(ctx context.Context, tx mysqlshared.DBTX, ptype string, rule []string) error {
 	id, err := platformuuid.V7Generator{}.NewString()
 	if err != nil {

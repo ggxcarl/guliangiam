@@ -96,9 +96,9 @@ iam:
     frontend_prefix: "app"
     scenario: "应用管理：GET=read，POST/PATCH=write，DELETE=delete（运行时按 DELETE → delete 判定；前端 action 前缀为 app）"
   users:
-    actions: [read, write, delete, "password:reset"]
+    actions: [read, write, delete, admin, "password:reset"]
     frontend_prefix: "users"
-    scenario: "用户管理：创建、资料、状态、MFA、会话与 Passkey/信任设备的读与写；DELETE=delete；POST /users/{id}/set-password 使用独立权限点 users:password:reset，users:write 不再可改口令；前缀与路由声明同为复数 users"
+    scenario: "用户管理：创建、资料、状态、MFA、会话与 Passkey/信任设备的读与写；DELETE=delete；is_admin 的创建、设置与撤销必须额外通过 users:admin（Casbin users/admin），users:write 不能隐式授予该兼容管理员标志；POST /users/{id}/set-password 使用独立权限点 users:password:reset，users:write 不再可改口令；前缀与路由声明同为复数 users"
   organizations:
     actions: [read, write, delete]
     frontend_prefix: "organizations"
@@ -107,12 +107,12 @@ iam:
     actions: [read, write, delete]
     casbin_resource: "platform-admins"
     frontend_prefix: "platform-admins"
-    scenario: "平台管理员名册管理（BE-A-05，高敏）：GET=read，POST/PATCH/set-active=write，DELETE=delete；嵌套 /platform-admins/{id}/scopes 读写随宿主资源 platform-admins（PEP 按路径首段派生）；默认角色不授予，Casbin 默认拒绝"
+    scenario: "平台管理员名册管理（BE-A-05，高敏）：GET=read，POST/PATCH/set-active=write，DELETE=delete；嵌套 /platform-admins/{id}/scopes 读写随宿主资源 platform-admins（PEP 按路径首段派生）；2026-12-13 用户裁决仅 all 作用域平台管理员可访问该治理面，传输组在 Casbin 后额外要求显式 all（targeted/none/unknown/未分类 403），禁止自我停用/删除；默认角色不授予，Casbin 默认拒绝"
   platform-admin-scopes:
     actions: [read, write, delete]
     casbin_resource: "platform-admin-scopes"
     frontend_prefix: "platform-admin-scopes"
-    scenario: "平台管理员租户作用域（BE-A-05，高敏）：GET=read，POST :approve=write，DELETE=delete；审批者/创建者审计字段取可信会话身份；默认角色不授予，Casbin 默认拒绝"
+    scenario: "平台管理员租户作用域（BE-A-05，高敏）：GET=read，POST :approve=write，DELETE=delete；审批者/创建者审计字段取可信会话身份；与平台管理员名册同属 all-only 治理组，targeted/none/unknown/未分类 403；默认角色不授予，Casbin 默认拒绝"
   search:
     actions: [read]
     casbin_resource: "search"
@@ -149,20 +149,20 @@ iam:
     frontend_prefix: "permission"
     scenario: "权限点与 Casbin 策略：GET=read，增删改/批量导入归 write，enforce/batch-enforce 单独登记 enforce；DELETE /permissions/{id} 归 write，无独立 delete 动作"
   captcha-providers:
-    actions: [read, write]
+    actions: [read, write, delete]
     casbin_resource: "captcha-providers"
     frontend_prefix: "captcha-provider"
-    scenario: "安全扩展：验证码供应商配置；GET=read，POST/PUT/DELETE 归 write（路由无独立 delete 动作，前端 action 前缀为单数 captcha-provider）"
+    scenario: "安全扩展：验证码供应商配置；GET=read，POST/PATCH 归 write，DELETE 归 delete（PEP 按 HTTP 方法派生 delete，路由声明 captcha-providers:delete；内置 editor 仅 read/write，operator 经 *:delete 可删，前端 action 前缀为单数 captcha-provider）"
   face-id-providers:
-    actions: [read, write]
+    actions: [read, write, delete]
     casbin_resource: "face-id-providers"
     frontend_prefix: "face-id-provider"
-    scenario: "安全扩展：人脸识别供应商配置；GET=read，POST/PUT/DELETE 归 write（路由无独立 delete 动作，前端 action 前缀为单数 face-id-provider）"
+    scenario: "安全扩展：人脸识别供应商配置；GET=read，POST/PATCH 归 write，DELETE 归 delete（PEP 按 HTTP 方法派生 delete，路由声明 face-id-providers:delete；内置 editor 仅 read/write，operator 经 *:delete 可删，前端 action 前缀为单数 face-id-provider）"
   notification-providers:
-    actions: [read, write]
+    actions: [read, write, delete]
     casbin_resource: "notification-providers"
     frontend_prefix: "notification-provider"
-    scenario: "安全扩展：通知渠道供应商配置；GET=read，POST/PUT/DELETE 归 write（路由无独立 delete 动作，前端 action 前缀为单数 notification-provider）"
+    scenario: "安全扩展：通知渠道供应商配置；GET=read，POST/PATCH 归 write，DELETE 归 delete（PEP 按 HTTP 方法派生 delete，路由声明 notification-providers:delete；内置 editor 仅 read/write，operator 经 *:delete 可删，前端 action 前缀为单数 notification-provider）"
   notifications:
     actions: [read, write]
     casbin_resource: "notifications"
