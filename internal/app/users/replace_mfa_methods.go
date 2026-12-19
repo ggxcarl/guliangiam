@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	appuow "github.com/guliangiam/guliangiam/internal/app/uow"
+	mfachallengedomain "github.com/guliangiam/guliangiam/internal/domain/mfachallenges"
 	remembermedomain "github.com/guliangiam/guliangiam/internal/domain/rememberme"
 	tokendomain "github.com/guliangiam/guliangiam/internal/domain/tokens"
 	trusteddevicesdomain "github.com/guliangiam/guliangiam/internal/domain/trusteddevices"
@@ -39,6 +41,34 @@ func (s *Service) ReplaceUserMfaMethods(ctx context.Context, organizationID, use
 	if len(previousSessionIDs) > 0 {
 		previousSessionID = previousSessionIDs[0]
 	}
+	// The legacy entry carries no step-up proof, so destructive replacements
+	// fail closed inside the transaction. HTTP handlers must call
+	// ReplaceUserMfaMethodsWithStepUp with the actor's one-time proof.
+	return s.replaceUserMfaMethods(ctx, organizationID, userID, revision, commands, ReplaceUserMfaMethodsStepUp{}, previousSessionID)
+}
+
+// ReplaceUserMfaMethodsWithStepUp is the production entry for the admin and
+// self-service HTTP handlers. proof is consumed atomically only when the
+// replacement removes or disables an existing verified factor.
+func (s *Service) ReplaceUserMfaMethodsWithStepUp(
+	ctx context.Context,
+	organizationID, userID string,
+	revision int64,
+	commands []ReplaceUserMfaMethodCommand,
+	proof ReplaceUserMfaMethodsStepUp,
+	previousSessionID string,
+) error {
+	return s.replaceUserMfaMethods(ctx, organizationID, userID, revision, commands, proof, previousSessionID)
+}
+
+func (s *Service) replaceUserMfaMethods(
+	ctx context.Context,
+	organizationID, userID string,
+	revision int64,
+	commands []ReplaceUserMfaMethodCommand,
+	proof ReplaceUserMfaMethodsStepUp,
+	previousSessionID string,
+) error {
 	if err := requireOrganizationID(organizationID); err != nil {
 		return err
 	}
@@ -163,6 +193,16 @@ func (s *Service) ReplaceUserMfaMethods(ctx context.Context, organizationID, use
 		}
 
 		removedTypes := removedMfaMethodTypes(user, methods)
+		// SEC-INFO-004 / OPEN-API-108: weakening the second-factor set (removal
+		// or disable of an existing verified factor) requires a fresh one-time
+		// step-up proof. Verify and atomically consume it before any mutation so
+		// a stolen session cannot silently delete MFA, and a replay/concurrent
+		// request cannot redeem the same proof twice.
+		if mfaRequiresStepUp(user, methods, removedTypes) || strings.TrimSpace(proof.ChallengeID) != "" {
+			if err := verifyMfaReplaceStepUp(ctx, tx, organizationID, userID, proof, s.Clock.Now().UTC()); err != nil {
+				return err
+			}
+		}
 		user.MfaMethods = methods
 		if len(removedTypes) > 0 {
 			// A remembered MFA window must not outlive a removed factor. The next
@@ -221,7 +261,11 @@ func (s *Service) ReplaceUserMfaMethods(ctx context.Context, organizationID, use
 			user.ID,
 			"user",
 			"user.mfa.replaced",
-			map[string]any{"removedMethodTypes": removedTypes},
+			map[string]any{
+				"removedMethodTypes":  removedTypes,
+				"stepUpChallengeId":   strings.TrimSpace(proof.ChallengeID),
+				"stepUpOperationScope": mfachallengedomain.MfaReplaceMethodsOperationScope(userID),
+			},
 		); err != nil {
 			return err
 		}

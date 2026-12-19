@@ -83,11 +83,14 @@ func TestReplaceUserMfaMethods_DisabledPreservesExistingButDeniesReenable(t *tes
 
 	t.Run("existing row may be disabled", func(t *testing.T) {
 		svc, user, updates := newFixture(true)
-		err := svc.ReplaceUserMfaMethods(context.Background(), "org-1", user.ID, user.Revision, []ReplaceUserMfaMethodCommand{{
+		stepUpRepo := &fakeStepUpChallengeRepo{current: approvedMfaReplaceChallenge("org-1", user.ID, "policy-session", user.ID, svc.Clock.Now())}
+		setMfaChallengeRepo(t, svc, stepUpRepo)
+		err := svc.ReplaceUserMfaMethodsWithStepUp(context.Background(), "org-1", user.ID, user.Revision, []ReplaceUserMfaMethodCommand{{
 			ID: "method-totp", MethodType: "totp", Enabled: false,
-		}})
+		}}, mfaReplaceStepUpProof("org-1", user.ID, "policy-session", "challenge-step-up"), "policy-session")
 		require.NoError(t, err)
 		assert.Equal(t, 1, *updates)
+		assert.Equal(t, 1, stepUpRepo.consumed)
 	})
 
 	t.Run("disabled row cannot be re-enabled", func(t *testing.T) {

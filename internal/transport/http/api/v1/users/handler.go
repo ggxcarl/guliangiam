@@ -293,10 +293,17 @@ func (h Handler) ReplaceIdentities(ctx context.Context, organizationID, id strin
 
 func (h Handler) ReplaceMfaMethods(ctx context.Context, organizationID, id string, request ReplaceUserMfaMethodsRequest) error {
 	previousSessionID := ""
+	proof := appusers.ReplaceUserMfaMethodsStepUp{}
 	if session, ok := authtransport.SessionContextFromContext(ctx); ok {
 		previousSessionID = session.ID
+		proof = appusers.ReplaceUserMfaMethodsStepUp{
+			ActorOrganizationID: session.OrganizationID,
+			ActorUserID:         session.UserID,
+			SessionID:           session.ID,
+			ChallengeID:         strings.TrimSpace(request.StepUpChallengeID),
+		}
 	}
-	return h.Service.ReplaceUserMfaMethods(ctx, organizationID, id, request.Revision, request.toCommands(), previousSessionID)
+	return h.Service.ReplaceUserMfaMethodsWithStepUp(ctx, organizationID, id, request.Revision, request.toCommands(), proof, previousSessionID)
 }
 
 func (h Handler) UpdatePreferredMfa(ctx context.Context, organizationID, id string, request UpdateUserPreferredMfaRequest) error {

@@ -440,6 +440,7 @@ type svcTestUnitOfWork struct {
 	trusted       trusteddevicesdomain.Repository
 	rememberMe    remembermedomain.Repository
 	outbox        domainoutbox.Repository
+	mfaChallenges mfachallengedomain.Repository
 }
 
 func (u svcTestUnitOfWork) TrustedDevices() trusteddevicesdomain.Repository { return u.trusted }
@@ -479,7 +480,7 @@ func (u svcTestUnitOfWork) Consents() consentdomain.Repository              { re
 func (u svcTestUnitOfWork) Gateway() gatewaydomain.Repository               { return nil }
 func (u svcTestUnitOfWork) Groups() groupsdomain.Repository                 { return u.groups }
 func (u svcTestUnitOfWork) Invitations() invitationsdomain.Repository       { return nil }
-func (u svcTestUnitOfWork) MfaChallenges() mfachallengedomain.Repository    { return nil }
+func (u svcTestUnitOfWork) MfaChallenges() mfachallengedomain.Repository { return u.mfaChallenges }
 func (u svcTestUnitOfWork) Organizations() orgdomain.Repository {
 	if u.organizations == nil {
 		// Use cases that only read the organization for derived metadata (e.g.

@@ -273,16 +273,17 @@ export function useAccountPage() {
   });
 
   const mfaDisableMutation = useMutation({
-    mutationFn: async (methodType: string) => {
+    mutationFn: async (variables: { methodType: string; stepUpChallengeId?: string }) => {
       if (!userId) throw new Error(t("account.userNotLoaded"));
       const remaining = mfaMethods
-        .filter((m) => m.methodType !== methodType)
+        .filter((m) => m.methodType !== variables.methodType)
         .map((m) => ({
           methodType: m.methodType,
           enabled: m.enabled,
           displayName: m.displayName,
         }));
-      return replaceOwnMfaMethods(user?.revision ?? 0, remaining);
+      // The server requires a consumed step-up proof for the destructive removal.
+      return replaceOwnMfaMethods(user?.revision ?? 0, remaining, variables.stepUpChallengeId);
     },
     onSuccess: () => {
       message.success(t("account.mfaDisabled"));

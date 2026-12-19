@@ -620,10 +620,17 @@ export async function replaceUserMfaMethods(
   revision: number,
   items: ReplaceUserMfaMethodItem[],
   organizationId?: string,
+  stepUpChallengeId?: string,
 ) {
   await requestDocumentJson(withOrgQuery(USER_MFA_METHODS(id), organizationId), {
     method: "PUT",
-    body: JSON.stringify({ revision, items }),
+    // Destructive replacements (remove/disable a verified factor) require a
+    // one-time consumed step-up proof; non-destructive calls omit the field.
+    body: JSON.stringify({
+      revision,
+      items,
+      ...(stepUpChallengeId?.trim() ? { stepUpChallengeId: stepUpChallengeId.trim() } : {}),
+    }),
     headers: {
       "Content-Type": "application/json",
     },

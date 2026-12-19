@@ -2844,7 +2844,18 @@ def generate_component_schemas():
                 description: Whether the factor is enabled. The server rejects enabling a factor that has not completed the setup ceremony.
               displayName:
                 type: string
-                description: Human-readable label stored with the factor.""",
+                description: Human-readable label stored with the factor.
+        stepUpChallengeId:
+          type: string
+          description: |
+            One-time approved step_up challenge id returned by
+            POST /api/v1/auth/step-up/finish with operationScope
+            mfa.replace_methods:{targetUserId}. Required only when the
+            replacement removes or disables an existing verified factor; the
+            challenge is atomically consumed by the write and cannot be
+            replayed or reused concurrently. Missing/invalid/expired/replayed
+            proofs are rejected with 401 and error.details.reason
+            step_up_required or step_up_invalid.""",
         "UpdateUserPreferredMfaRequest": """      type: object
       properties:
         preferredMfa:

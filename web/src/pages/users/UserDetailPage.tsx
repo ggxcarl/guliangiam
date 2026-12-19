@@ -387,7 +387,9 @@ export default function UserDetailPage() {
     mfa: user ? (
       <UserMfaCollapse
         user={user}
-        onUpdateMfaMethods={(methods) => mfaMutation.mutate(methods)}
+        onUpdateMfaMethods={(methods, stepUpChallengeId) =>
+          mfaMutation.mutate({ items: methods, stepUpChallengeId })
+        }
         onSetPreferredMfa={(mfaType) => preferredMfaMutation.mutate(mfaType)}
         canWrite={canWrite}
         mfaPending={mfaMutation.isPending || preferredMfaMutation.isPending}

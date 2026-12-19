@@ -108,10 +108,13 @@ func TestService_ReplaceUserMfaMethods_DisableClearsDerivedCollections(t *testin
 		UOW:   mfaCollectionsTestUnitOfWork(userRepo),
 	}
 
-	err := svc.ReplaceUserMfaMethods(context.Background(), "org-1", "user-1", 1, []ReplaceUserMfaMethodCommand{
+	stepUpRepo := &fakeStepUpChallengeRepo{current: approvedMfaReplaceChallenge("org-1", "user-1", "actor-session", "user-1", svc.Clock.Now())}
+	setMfaChallengeRepo(t, &svc, stepUpRepo)
+	err := svc.ReplaceUserMfaMethodsWithStepUp(context.Background(), "org-1", "user-1", 1, []ReplaceUserMfaMethodCommand{
 		{ID: "method-1", MethodType: "app", Enabled: false},
-	})
+	}, mfaReplaceStepUpProof("org-1", "user-1", "actor-session", "challenge-step-up"), "actor-session")
 	require.NoError(t, err)
+	assert.Equal(t, 1, stepUpRepo.consumed)
 
 	assert.Empty(t, user.MfaItems, "disabled factor must leave no MfaItem mirror entry")
 	assert.Nil(t, user.MfaAccounts, "disabled factor must leave no MfaAccount mirror entry")

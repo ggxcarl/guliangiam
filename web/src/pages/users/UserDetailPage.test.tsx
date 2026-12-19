@@ -96,6 +96,21 @@ vi.mock("@/shared/api/iam/application", () => ({
 }));
 vi.mock("@/shared/lib/cloudauth-sdk", () => sdk);
 vi.mock("@/shared/api/iam/idv", () => idv);
+// 破坏性 MFA 变更会先弹 step-up；页面级测试用可控按钮替代真实 begin/finish 网络仪式。
+vi.mock("@/shared/ui/StepUpConfirmModal", () => ({
+  StepUpConfirmModal: ({
+    open,
+    onConfirmed,
+  }: {
+    open: boolean;
+    onConfirmed: (challengeId: string) => void;
+  }) =>
+    open ? (
+      <button type="button" onClick={() => onConfirmed("step-challenge")}>
+        step-up-confirm
+      </button>
+    ) : null,
+}));
 
 vi.mock("@/shared/hooks/usePrefetch", () => ({
   usePrefetch: () => ({ prefetchUserRelated: queries.prefetchUserRelated }),
@@ -1355,12 +1370,17 @@ describe("UserDetailPage MFA side effects", () => {
     expect(row).not.toBeNull();
     await user.click(within(row as HTMLElement).getByRole("switch"));
 
+    // 关闭已验证 TOTP 是破坏性变更：先过 step-up，确认后才发起替换 PUT。
+    expect(api.replaceUserMfaMethods).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: "step-up-confirm" }));
+
     await waitFor(() => expect(api.replaceUserMfaMethods).toHaveBeenCalledTimes(1));
     expect(api.replaceUserMfaMethods.mock.calls[0]).toEqual([
       "u-1",
       3,
       [{ methodType: "totp", enabled: false, displayName: "TOTP" }],
       "built-in",
+      "step-challenge",
     ]);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["user"] });
   });

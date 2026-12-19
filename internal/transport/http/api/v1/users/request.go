@@ -278,6 +278,11 @@ type ReplaceUserMfaMethodsRequest struct {
 	// instead of overwriting a concurrent change.
 	Revision int64                             `json:"revision"`
 	Items    []ReplaceUserMfaMethodItemRequest `json:"items"`
+	// StepUpChallengeID is the one-time approved challenge id returned by
+	// /api/v1/auth/step-up/finish. It is required only when the replacement
+	// removes or disables an existing verified factor; the challenge is
+	// atomically consumed by the write and cannot be replayed.
+	StepUpChallengeID string `json:"stepUpChallengeId,omitempty"`
 }
 
 type UpdateUserPreferredMfaRequest struct {

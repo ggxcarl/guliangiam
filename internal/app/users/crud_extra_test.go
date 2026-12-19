@@ -394,10 +394,13 @@ func TestService_ReplaceUserMfaMethods_RemovalRevokesSessionsAndTokens(t *testin
 		return 4, nil
 	}
 
-	err := svc.ReplaceUserMfaMethods(context.Background(), "org-1", "user-1", 1, []ReplaceUserMfaMethodCommand{
+	stepUpRepo := &fakeStepUpChallengeRepo{current: approvedMfaReplaceChallenge("org-1", "user-1", "operator-session", "user-1", svc.Clock.Now())}
+	setMfaChallengeRepo(t, &svc, stepUpRepo)
+	err := svc.ReplaceUserMfaMethodsWithStepUp(context.Background(), "org-1", "user-1", 1, []ReplaceUserMfaMethodCommand{
 		{ID: "method-2", MethodType: "push", Enabled: true},
-	}, "operator-session")
+	}, mfaReplaceStepUpProof("org-1", "user-1", "operator-session", "challenge-step-up"), "operator-session")
 	require.NoError(t, err)
+	assert.Equal(t, 1, stepUpRepo.consumed, "destructive replacement must consume the one-time proof")
 	assert.Equal(t, 1, sessionCalls)
 	assert.Equal(t, "user-1", sessionUser)
 	assert.Equal(t, "operator-session", excludedSession)
@@ -435,10 +438,13 @@ func TestService_ReplaceUserMfaMethods_DisableWithoutRemovalDoesNotRevoke(t *tes
 		return 0, nil
 	}
 
-	err := svc.ReplaceUserMfaMethods(context.Background(), "org-1", "user-1", 1, []ReplaceUserMfaMethodCommand{
+	stepUpRepo := &fakeStepUpChallengeRepo{current: approvedMfaReplaceChallenge("org-1", "user-1", "actor-session", "user-1", svc.Clock.Now())}
+	setMfaChallengeRepo(t, &svc, stepUpRepo)
+	err := svc.ReplaceUserMfaMethodsWithStepUp(context.Background(), "org-1", "user-1", 1, []ReplaceUserMfaMethodCommand{
 		{ID: "method-1", MethodType: "totp", Enabled: false},
-	})
+	}, mfaReplaceStepUpProof("org-1", "user-1", "actor-session", "challenge-step-up"), "actor-session")
 	require.NoError(t, err)
+	assert.Equal(t, 1, stepUpRepo.consumed)
 	assert.Zero(t, sessionCalls)
 	assert.Zero(t, refreshCalls)
 	assert.Zero(t, accessCalls)
@@ -454,8 +460,11 @@ func TestService_ReplaceUserMfaMethods_RevocationFailureAborts(t *testing.T) {
 		},
 	}
 	svc.UOW.(*svcTestUnitOfWork).sessions = sessions
+	stepUpRepo := &fakeStepUpChallengeRepo{current: approvedMfaReplaceChallenge("org-1", "user-1", "actor-session", "user-1", svc.Clock.Now())}
+	setMfaChallengeRepo(t, &svc, stepUpRepo)
 
-	err := svc.ReplaceUserMfaMethods(context.Background(), "org-1", "user-1", 1, nil)
+	err := svc.ReplaceUserMfaMethodsWithStepUp(context.Background(), "org-1", "user-1", 1, nil,
+		mfaReplaceStepUpProof("org-1", "user-1", "actor-session", "challenge-step-up"), "actor-session")
 	require.Error(t, err)
 	assert.Equal(t, apperrors.CodeInternal, apperrors.FromError(err).Code)
 	// The in-memory fake mutates the aggregate before the failing revocation;
@@ -478,9 +487,11 @@ func TestService_ReplaceUserMfaMethods_RemovedFactorClearsSecretMaterial(t *test
 
 	// 管理员把两个因子从清单里删掉（PUT 全量替换）：绑定材料必须一并失效，
 	// 否则已删除因子的口令材料仍留在用户行上。
-	err := svc.ReplaceUserMfaMethods(context.Background(), "org-1", "user-1", 1, []ReplaceUserMfaMethodCommand{
+	stepUpRepo := &fakeStepUpChallengeRepo{current: approvedMfaReplaceChallenge("org-1", "user-1", "actor-session", "user-1", svc.Clock.Now())}
+	setMfaChallengeRepo(t, &svc, stepUpRepo)
+	err := svc.ReplaceUserMfaMethodsWithStepUp(context.Background(), "org-1", "user-1", 1, []ReplaceUserMfaMethodCommand{
 		{MethodType: "sms", Enabled: false},
-	})
+	}, mfaReplaceStepUpProof("org-1", "user-1", "actor-session", "challenge-step-up"), "actor-session")
 	if err != nil {
 		t.Fatalf("ReplaceUserMfaMethods() error = %v", err)
 	}

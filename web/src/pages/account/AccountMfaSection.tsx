@@ -23,10 +23,15 @@ import type {
 } from "@/shared/api/iam/user-types";
 import { FormSection } from "@/shared/ui/FormSection";
 import { ProviderSelect } from "@/shared/ui/ProviderSelect";
+import { StepUpConfirmModal } from "@/shared/ui/StepUpConfirmModal";
+
+export type MfaDisableVariables = { methodType: string; stepUpChallengeId?: string };
 
 type AccountMfaSectionProps = {
   mfaMethods: UserMfaMethod[];
   preferredMfa: string | undefined;
+  /** Current account id; binds the step-up scope to this account. */
+  userId?: string;
   radiusProviderOptions?: { id: string; displayName: string }[];
   radiusProvidersLoading?: boolean;
   mfaSetupMutation: UseMutationResult<
@@ -44,7 +49,7 @@ type AccountMfaSectionProps = {
     Error,
     { mfaType: string; secret?: string; dest?: string; passcode: string; recoveryCodes: string[] }
   >;
-  mfaDisableMutation: UseMutationResult<void, Error, string>;
+  mfaDisableMutation: UseMutationResult<void, Error, MfaDisableVariables>;
   setPreferredMfaMutation: UseMutationResult<void, Error, string>;
 };
 
@@ -89,6 +94,7 @@ function renderScanStep({
 export function AccountMfaSection({
   mfaMethods,
   preferredMfa,
+  userId,
   radiusProviderOptions = [],
   radiusProvidersLoading = false,
   mfaSetupMutation,
@@ -100,6 +106,9 @@ export function AccountMfaSection({
   const { t } = useTranslation("resource");
   const { t: tc } = useTranslation("common");
   const { modal } = App.useApp();
+
+  // When set, the step-up modal is gating the removal of this method type.
+  const [stepUpMethod, setStepUpMethod] = useState<string | null>(null);
 
   const [setupOpen, setSetupOpen] = useState(false);
   const [setupStep, setSetupStep] = useState<SetupStep>("scan");
@@ -255,14 +264,14 @@ export function AccountMfaSection({
                         handleSetupTotp();
                       }
                     } else {
-                      // 关闭方向与 Actions 列的 Popconfirm 一致，先确认再禁用，
-                      // 避免开关绕过确认直接停用 MFA。
+                      // 关闭方向与 Actions 列的 Popconfirm 一致：先二次确认，
+                      // 再通过一次性 step-up 重新认证，避免开关绕过确认与 AAL 要求。
                       modal.confirm({
                         title: t("common:disableMfaConfirm"),
                         okText: t("account.disable"),
                         cancelText: t("common:cancel"),
                         okButtonProps: { danger: true },
-                        onOk: () => mfaDisableMutation.mutate(record.methodType),
+                        onOk: () => setStepUpMethod(record.methodType),
                       });
                     }
                   }}
@@ -292,7 +301,7 @@ export function AccountMfaSection({
               render: (v: string) => (
                 <Popconfirm
                   title={t("common:disableMfaConfirm")}
-                  onConfirm={() => mfaDisableMutation.mutate(v)}
+                  onConfirm={() => setStepUpMethod(v)}
                   okText={t("account.disable")}
                   cancelText={t("common:cancel")}
                 >
@@ -484,6 +493,18 @@ export function AccountMfaSection({
           </div>
         ) : null}
       </Modal>
+
+      <StepUpConfirmModal
+        open={stepUpMethod !== null}
+        targetUserId={userId ?? ""}
+        onCancel={() => setStepUpMethod(null)}
+        onConfirmed={(challengeId) => {
+          if (stepUpMethod) {
+            mfaDisableMutation.mutate({ methodType: stepUpMethod, stepUpChallengeId: challengeId });
+          }
+          setStepUpMethod(null);
+        }}
+      />
     </FormSection>
   );
 }

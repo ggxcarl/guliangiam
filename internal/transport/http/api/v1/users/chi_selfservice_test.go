@@ -363,6 +363,32 @@ func TestSelfService_ReplaceMfaMethods(t *testing.T) {
 	assert.JSONEq(t, `{"status":"updated","msg":"resource updated"}`, rec.Body.String())
 }
 
+func TestSelfService_ReplaceMfaMethods_DestructiveRequiresStepUp(t *testing.T) {
+	ctrl := gomock.NewController(t)
+	h := newSelfServiceHarness(ctrl)
+
+	user := selfSvcUser()
+	user.Revision = 1
+	user.MfaMethods = []userdomain.UserMfaMethod{
+		{ID: "m-1", UserID: selfSvcUserID, MethodType: "totp", Enabled: true, Verified: true},
+	}
+	h.users.EXPECT().GetByIDForOrganization(gomock.Any(), selfSvcUserID, selfSvcOrgID).Return(user, nil)
+	h.orgs.EXPECT().GetByID(gomock.Any(), selfSvcOrgID).Return(selfSvcOrg(), nil)
+	// No UpdateForOrganization / ReplaceMfaMethods expectation: the write must
+	// be rejected before any mutation when the one-time proof is absent.
+
+	body := `{"revision":1,"items":[{"id":"m-1","methodType":"totp","enabled":false}]}`
+	rec := h.serve(withSelfServiceSession(selfServiceRequest(http.MethodPut, "/api/v1/auth/mfa-methods", body)))
+
+	require.Equal(t, http.StatusUnauthorized, rec.Code, rec.Body.String())
+	var response httperr.ErrorResponse
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &response))
+	assert.Equal(t, string(apperrors.CodeUnauthorized), response.Error.Code)
+	assert.Equal(t, "step_up_required", response.Error.Details["reason"])
+	assert.Equal(t, "mfa.replace_methods:"+selfSvcUserID, response.Error.Details["operationScope"])
+	assert.Equal(t, response.Error.Details, response.Error.Meta)
+}
+
 func TestReplaceMfaMethods_RevisionPreconditionStatuses(t *testing.T) {
 	tests := []struct {
 		name            string

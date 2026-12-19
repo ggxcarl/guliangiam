@@ -78,6 +78,63 @@ export function readOrgMfaItems(settings: unknown): OrgMfaItem[] {
     }));
 }
 
+/** Minimal MFA row shape needed to judge whether a replacement weakens posture. */
+export type MfaReplacementMethod = {
+  methodType: string;
+  enabled: boolean;
+  verified?: boolean;
+};
+
+/**
+ * Canonical stored method type for diffing current vs next rows.
+ * Mirrors `normalizeExistingUserMfaMethodType` in the backend app/users
+ * package: the TOTP enrollment type `app` is stored on methods as `totp`.
+ * Comparison is case-insensitive on the client because every stored value is
+ * already normalized server-side; the server re-judges authoritatively.
+ */
+export function canonicalMfaMethodType(methodType: unknown): string {
+  const normalized = String(methodType ?? "")
+    .trim()
+    .toLowerCase();
+  return normalized === "app" ? "totp" : normalized;
+}
+
+/**
+ * Whether replacing the full MFA method list requires one-time step-up proof.
+ *
+ * Mirrors `mfaRequiresStepUp` in internal/app/users/mfa_step_up.go:
+ *  - removing any method row (the caller omits it from the next list) — destructive;
+ *  - turning an existing enabled+verified factor to `enabled:false` — destructive;
+ *  - renaming, enrolling a new row, or re-enabling a verified factor — not destructive.
+ *
+ * The backend enforces this independently; this predicate only drives the UX
+ * decision to present the re-authentication modal before issuing the PUT.
+ */
+export function isDestructiveMfaReplacement(
+  current: readonly MfaReplacementMethod[],
+  next: readonly MfaReplacementMethod[],
+): boolean {
+  const nextByType = new Map<string, MfaReplacementMethod>();
+  for (const method of next) {
+    const key = canonicalMfaMethodType(method.methodType);
+    if (key && !nextByType.has(key)) nextByType.set(key, method);
+  }
+  const nextTypes = new Set<string>(nextByType.keys());
+
+  for (const currentMethod of current) {
+    const key = canonicalMfaMethodType(currentMethod.methodType);
+    if (!key) continue;
+    // Absence from the replacement list is the delete path.
+    if (!nextTypes.has(key)) return true;
+    // Explicit enabled→false transition for a usable factor is the disable path.
+    if (currentMethod.enabled && currentMethod.verified) {
+      const replacement = nextByType.get(key);
+      if (replacement && !replacement.enabled) return true;
+    }
+  }
+  return false;
+}
+
 export function resolveAddableMfaTypes(
   orgItems: readonly OrgMfaItem[] | undefined,
   boundMethodTypes: readonly unknown[],

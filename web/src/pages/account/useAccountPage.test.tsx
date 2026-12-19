@@ -865,7 +865,10 @@ describe("useAccountPage", () => {
       });
 
       await act(async () => {
-        result.current.mfaDisableMutation.mutate("totp");
+        result.current.mfaDisableMutation.mutate({
+          methodType: "totp",
+          stepUpChallengeId: "ch-1",
+        });
       });
 
       await waitFor(() => {
@@ -874,6 +877,7 @@ describe("useAccountPage", () => {
       expect(mockReplaceOwnMfaMethods.mock.calls[0]).toEqual([
         3,
         [{ methodType: "sms", enabled: true, displayName: "SMS" }],
+        "ch-1",
       ]);
     });
   });

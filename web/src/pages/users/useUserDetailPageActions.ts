@@ -750,8 +750,18 @@ export function useUserDetailPageActions({
   });
 
   const mfaMutation = useMutation({
-    mutationFn: (items: { methodType: string; enabled: boolean; displayName?: string }[]) =>
-      replaceUserMfaMethods(id!, user?.revision ?? 0, items, user?.organizationId),
+    mutationFn: (variables: {
+      items: { methodType: string; enabled: boolean; displayName?: string }[];
+      /** One-time step-up proof required for destructive replacements. */
+      stepUpChallengeId?: string;
+    }) =>
+      replaceUserMfaMethods(
+        id!,
+        user?.revision ?? 0,
+        variables.items,
+        user?.organizationId,
+        variables.stepUpChallengeId,
+      ),
     onSuccess: () => {
       message.success(t("updateSuccess"));
       queryClient.invalidateQueries({ queryKey: ["user"] });

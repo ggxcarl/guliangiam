@@ -680,6 +680,7 @@ type testUnitOfWork struct {
 	faceTemplates      userdomain.FaceTemplateRepository
 	outbox             domainoutbox.Repository
 	webauthn           webauthndomain.Repository
+	mfaChallenges      mfachallengedomain.Repository
 }
 
 func (u testUnitOfWork) Applications() applications.Repository                  { return u.apps }
@@ -720,7 +721,7 @@ func (u testUnitOfWork) Consents() consentdomain.Repository                   { 
 func (u testUnitOfWork) Gateway() gatewaydomain.Repository                    { return nil }
 func (u testUnitOfWork) Groups() groupsdomain.Repository                      { return u.groups }
 func (u testUnitOfWork) Invitations() invitationsdomain.Repository            { return nil }
-func (u testUnitOfWork) MfaChallenges() mfachallengedomain.Repository         { return nil }
+func (u testUnitOfWork) MfaChallenges() mfachallengedomain.Repository { return u.mfaChallenges }
 func (u testUnitOfWork) Organizations() orgdomain.Repository                  { return u.organizations }
 func (u testUnitOfWork) Permissions() permissiondomain.Repository             { return nil }
 func (u testUnitOfWork) Providers() providerdomain.Repository                 { return nil }

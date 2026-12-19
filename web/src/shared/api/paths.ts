@@ -57,6 +57,8 @@ export const AUTH_SAML_ACS = "/api/v1/auth/saml/acs";
 export const AUTH_SAML_SP_ACS = (orgSlug: string, providerId: string) =>
   `/api/v1/auth/saml/acs/${encodeURIComponent(orgSlug)}/${encodeURIComponent(providerId)}`;
 export const AUTH_SSO_LOGOUT = "/api/v1/auth/sso-logout";
+export const AUTH_STEP_UP_BEGIN = "/api/v1/auth/step-up/begin";
+export const AUTH_STEP_UP_FINISH = "/api/v1/auth/step-up/finish";
 export const AUTH_TOKENS_EXCHANGE = "/api/v1/auth/tokens/exchange";
 export const AUTH_VERIFY_CODE = "/api/v1/auth/verify-code";
 export const AUTH_WEBAUTHN_REGISTRATION_BEGIN = "/api/v1/auth/webauthn/registration/begin";

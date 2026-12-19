@@ -18,6 +18,29 @@ vi.mock("react-i18next", () => ({
   Trans: ({ children }: { children: React.ReactNode }) => children,
 }));
 
+// 与 UserMfaTab 测试一致：把 step-up 弹窗替换成可控确认按钮，避免真实网络请求。
+vi.mock("@/shared/ui/StepUpConfirmModal", () => ({
+  StepUpConfirmModal: ({
+    open,
+    onCancel,
+    onConfirmed,
+  }: {
+    open: boolean;
+    onCancel: () => void;
+    onConfirmed: (challengeId: string) => void;
+  }) =>
+    open ? (
+      <div>
+        <button type="button" onClick={() => onConfirmed("step-challenge")}>
+          step-up-confirm
+        </button>
+        <button type="button" onClick={onCancel}>
+          step-up-cancel
+        </button>
+      </div>
+    ) : null,
+}));
+
 // ─────────────────────────────────────────────
 // Helpers
 // ─────────────────────────────────────────────
@@ -612,6 +635,79 @@ describe("AccountMfaSection", () => {
         { wrapper: createWrapper() },
       );
       expect(screen.getByText("totp")).toBeInTheDocument();
+    });
+  });
+
+  describe("destructive disable requires step-up", () => {
+    it("gates the Popconfirm disable action and passes the consumed challenge", async () => {
+      const mutate = vi.fn<(...args: unknown[]) => unknown>();
+      render(
+        <AccountMfaSection
+          mfaMethods={mockMfaMethods}
+          preferredMfa="totp"
+          userId="self-1"
+          mfaSetupMutation={createMockMutation<
+            UserMfaSetupInitiateResult,
+            { mfaType: string; providerId?: string }
+          >()}
+          mfaDisableMutation={createMockMutation<void, unknown>({ mutate })}
+          setPreferredMfaMutation={createMockMutation<void, string>()}
+        />,
+        { wrapper: createWrapper() },
+      );
+
+      const setup = userEvent.setup();
+      // 每行 Actions 列各有一个禁用按钮；点第一行（totp）。
+      const disableTriggers = screen.getAllByRole("button", { name: "account.disable" });
+      await setup.click(disableTriggers[0]);
+
+      // Popconfirm 确认前不得发起禁用。
+      expect(mutate).not.toHaveBeenCalled();
+      const popconfirmOk = document.querySelector(
+        ".ant-popconfirm-buttons .ant-btn-primary",
+      ) as HTMLElement;
+      await setup.click(popconfirmOk);
+
+      // 确认后进入 step-up 弹窗，仍未写。
+      expect(mutate).not.toHaveBeenCalled();
+      await setup.click(await screen.findByRole("button", { name: "step-up-confirm" }));
+
+      expect(mutate).toHaveBeenCalledTimes(1);
+      expect(mutate).toHaveBeenCalledWith({
+        methodType: "totp",
+        stepUpChallengeId: "step-challenge",
+      });
+    });
+
+    it("does not disable when the step-up dialog is cancelled", async () => {
+      const mutate = vi.fn<(...args: unknown[]) => unknown>();
+      render(
+        <AccountMfaSection
+          mfaMethods={mockMfaMethods}
+          preferredMfa="totp"
+          userId="self-1"
+          mfaSetupMutation={createMockMutation<
+            UserMfaSetupInitiateResult,
+            { mfaType: string; providerId?: string }
+          >()}
+          mfaDisableMutation={createMockMutation<void, unknown>({ mutate })}
+          setPreferredMfaMutation={createMockMutation<void, string>()}
+        />,
+        { wrapper: createWrapper() },
+      );
+
+      const setup = userEvent.setup();
+      await setup.click(screen.getAllByRole("button", { name: "account.disable" })[0]);
+      await setup.click(
+        document.querySelector(".ant-popconfirm-buttons .ant-btn-primary") as HTMLElement,
+      );
+      // 弹窗出现后取消：不得发起禁用，弹窗关闭。
+      await setup.click(await screen.findByRole("button", { name: "step-up-cancel" }));
+
+      expect(mutate).not.toHaveBeenCalled();
+      await waitFor(() =>
+        expect(screen.queryByRole("button", { name: "step-up-confirm" })).toBeNull(),
+      );
     });
   });
 });

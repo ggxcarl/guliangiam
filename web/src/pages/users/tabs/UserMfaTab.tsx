@@ -19,20 +19,34 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FormSection } from "@/shared/ui/FormSection";
+import { StepUpConfirmModal } from "@/shared/ui/StepUpConfirmModal";
 import WebAuthnCredentialsTab from "./WebAuthnCredentialsTab";
 import { listUserTrustedDevices, revokeUserTrustedDevice } from "@/shared/api/iam/user";
 import { serverErrorMessage } from "@/shared/lib/server-error";
 import { formatDateTime } from "./types";
-import { mfaTypeLabelKey, resolveAddableMfaTypes } from "./user-mfa-methods";
+import {
+  isDestructiveMfaReplacement,
+  mfaTypeLabelKey,
+  resolveAddableMfaTypes,
+} from "./user-mfa-methods";
 import type { MfaSetupType, OrgMfaItem } from "./user-mfa-methods";
 import type { UserDetail } from "./types";
 import type { TrustedDeviceItem, UserMfaMethod } from "@/shared/api/iam/user";
 
+export type UserMfaUpdateItem = {
+  methodType: string;
+  enabled: boolean;
+  displayName?: string;
+};
+
 interface UserMfaTabProps {
   user: UserDetail | undefined;
-  onUpdateMfaMethods: (
-    methods: { methodType: string; enabled: boolean; displayName?: string }[],
-  ) => void;
+  /**
+   * Full replacement list. Destructive changes (remove/disable a verified
+   * factor) are only emitted after the step-up modal completes, carrying the
+   * one-time consumed challengeId as the second argument.
+   */
+  onUpdateMfaMethods: (methods: UserMfaUpdateItem[], stepUpChallengeId?: string) => void;
   onSetPreferredMfa: (mfaType: string) => void;
   /** users:write：无写权限时所有写入口只读化，而不是等后端 403。 */
   canWrite?: boolean;
@@ -57,6 +71,20 @@ export default function UserMfaTab({
   const [renameTarget, setRenameTarget] = useState<UserMfaMethod | null>(null);
   const [renameForm] = Form.useForm<{ displayName: string }>();
   const [addType, setAddType] = useState<MfaSetupType | null>(null);
+  // Pending destructive replacement awaiting a completed step-up ceremony.
+  const [stepUpPending, setStepUpPending] = useState<{ methods: UserMfaUpdateItem[] } | null>(null);
+
+  // Single exit for every MFA replacement: non-destructive edits (rename,
+  // re-enable) go straight through; removals/disables of verified factors must
+  // pass the one-time step-up modal before the PUT is issued.
+  const commitMethods = (methods: UserMfaUpdateItem[]) => {
+    const current = user?.mfaMethods ?? [];
+    if (user?.id && isDestructiveMfaReplacement(current, methods)) {
+      setStepUpPending({ methods });
+      return;
+    }
+    onUpdateMfaMethods(methods);
+  };
 
   // 首选因子只能从「已启用且已验证」的方法中选择；后端同样拒绝其它类型。
   const verifiedMethods = (user?.mfaMethods ?? []).filter((m) => m.enabled && m.verified);
@@ -94,7 +122,7 @@ export default function UserMfaTab({
       enabled: m.enabled,
       displayName: m.methodType === renameTarget?.methodType ? values.displayName : m.displayName,
     }));
-    onUpdateMfaMethods(methods);
+    commitMethods(methods);
     setRenameTarget(null);
   };
 
@@ -135,7 +163,7 @@ export default function UserMfaTab({
               title: t("enabled", "Enabled"),
               dataIndex: "enabled",
               key: "enabled",
-              render: (v: boolean, record: UserMfaMethod, idx: number) => (
+              render: (v: boolean, record: UserMfaMethod) => (
                 <Tooltip
                   title={!record.verified && !v ? t("resource:user.mfaVerifyFirst") : undefined}
                 >
@@ -144,14 +172,14 @@ export default function UserMfaTab({
                     checked={v}
                     disabled={!canWrite || mfaPending || (!record.verified && !v)}
                     onChange={(checked) => {
-                      const methods = (user?.mfaMethods ?? []).map(
-                        (m: UserMfaMethod, i: number) => ({
-                          methodType: m.methodType,
-                          enabled: i === idx ? checked : m.enabled,
-                          displayName: m.displayName,
-                        }),
-                      );
-                      onUpdateMfaMethods(methods);
+                      // 按 methodType 定位目标行，避免依赖表格渲染索引。
+                      const targetType = record.methodType;
+                      const methods = (user?.mfaMethods ?? []).map((m: UserMfaMethod) => ({
+                        methodType: m.methodType,
+                        enabled: m.methodType === targetType ? checked : m.enabled,
+                        displayName: m.displayName,
+                      }));
+                      commitMethods(methods);
                     }}
                   />
                 </Tooltip>
@@ -198,7 +226,7 @@ export default function UserMfaTab({
                     okButtonProps={{ danger: true }}
                     disabled={mfaPending}
                     onConfirm={() =>
-                      onUpdateMfaMethods(
+                      commitMethods(
                         (user?.mfaMethods ?? [])
                           .filter((m: UserMfaMethod) => m.methodType !== record.methodType)
                           .map((m: UserMfaMethod) => ({
@@ -317,6 +345,17 @@ export default function UserMfaTab({
           </Form.Item>
         </Form>
       </Modal>
+
+      {/* ─── 破坏性 MFA 变更的一次性 step-up 确认 ─── */}
+      <StepUpConfirmModal
+        open={!!stepUpPending}
+        targetUserId={user?.id ?? ""}
+        onCancel={() => setStepUpPending(null)}
+        onConfirmed={(challengeId) => {
+          if (stepUpPending) onUpdateMfaMethods(stepUpPending.methods, challengeId);
+          setStepUpPending(null);
+        }}
+      />
     </Space>
   );
 }
