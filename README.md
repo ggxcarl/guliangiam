@@ -169,6 +169,5 @@ Database integration tests and migration replay require a fresh isolated databas
 
 ## License
 
-Copyright 2026 Beijing GuLiang Technology Co., Ltd.
-
-Licensed under the [Apache License 2.0](LICENSE).
+Copyright 2026 Beijing GuLiang Technology Co., Ltd. 
+This product is licensed under the [Apache License 2.0](LICENSE). 
